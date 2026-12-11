@@ -1,0 +1,1647 @@
+# Bookmarks Dashboard
+
+Extensión de Chrome (Manifest V3) que sustituye la página de nueva pestaña por
+un panel de marcadores con estética de dashboard: totales, añadidos recientes,
+vista general de carpetas y búsqueda.
+
+Sin servidor ni telemetría: todo se ejecuta localmente. La comprobación de
+enlaces usa la red **sólo si concedes el permiso opcional**, y el ayudante para
+leer los marcadores de otros navegadores es opcional y de sólo lectura.
+
+## Requisitos
+
+- Chrome 105 o superior.
+
+  El mínimo lo impone `_favicon?pageUrl=…`: en Chrome 104 ese parámetro aún
+  convivía con el antiguo `page_url`, y el comportamiento no era fiable hasta
+  la 105.
+
+## Instalación (descomprimida)
+
+1. Abrir `chrome://extensions`.
+2. Activar **Modo de desarrollador**.
+3. **Cargar descomprimida** y elegir esta carpeta.
+4. Abrir una pestaña nueva.
+
+Para verificar que quedó activa: el icono de la barra de herramientas abre el
+panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
+
+## Archivos
+
+| Archivo | Qué hace |
+| --- | --- |
+| `manifest.json` | Permisos, iconos, override de nueva pestaña, service worker, CSP. |
+| `index.html` | Estructura del panel. Sin scripts ni estilos inline. |
+| `theme-init.js` | Aplica tema, acento y fondo antes del primer pintado. Es además la **lista de opciones válidas y los topes** de la apariencia (`APARIENCIA_LIMITES`). |
+| `styles.css` | Estilos; los colores viven en tokens (`:root`, los `[data-theme]` y los `[data-accent]`). |
+| `app.js` | Toda la lógica: lectura de marcadores, render, búsqueda, navegación, cuentas de Google, gestión de extensiones e importación desde otros navegadores. |
+| `bookmarks-import.js` | Módulo puro: parsers de marcadores (HTML, JSON de Chromium, JSON de Firefox), detección de perfiles, normalización de URLs y deduplicación. Sin DOM ni API de Chrome. |
+| `link-check.js` | Módulo puro: reúne los enlaces del árbol de Chrome, traduce la respuesta del servidor a una severidad honesta, agrupa los problemas y lanza la cola de comprobación. Sin DOM ni `fetch` (la red se pasa por parámetros). |
+| `background.js` | Service worker: abre el panel al pulsar el icono. |
+| `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
+| `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
+
+## Decisiones que conviene no deshacer
+
+**Nada de `innerHTML` con datos de marcadores.** Títulos y URLs los controla el
+usuario, así que todo el DOM se construye con `createElement` + `textContent`.
+Cualquier vuelta a `innerHTML` reintroduce XSS. Tampoco hay atributos de evento
+inline (`onclick`, `onerror`): la CSP de MV3 los bloquea, así que todo va por
+`addEventListener`.
+
+**`urlSegura()`** es una lista blanca de protocolos (`http`, `https`, `chrome`,
+`chrome-extension`). Todo lo demás (`javascript:`, `data:`, `blob:`, y también
+`ftp:`, `file:` y `about:`) se descarta: los tres últimos son vectores de fuga
+hacia el sistema de archivos del usuario o no se guardan como favorito de verdad.
+Los marcadores descartados tampoco cuentan en los totales, así que el número de
+la tarjeta coincide siempre con lo que se ve.
+
+**Los enlaces `chrome://` y `chrome-extension://` se abren con
+`chrome.tabs.create`.** Chrome bloquea esos `href` desde páginas de extensión, y
+los bloquea *también con modificadores*: Ctrl+clic, Cmd+clic y clic medio no
+abren nada (o dejan una pestaña en blanco). Por eso `reforzarApertura()`
+intercepta siempre —clic izquierdo, `auxclick` del botón central y `Enter` con el
+enlace enfocado— y traduce el modificador a `active: false` para que "abrir en
+segundo plano" siga funcionando. El `href` se mantiene con la URL real, así que
+el menú contextual y "copiar enlace" siguen dando la dirección correcta.
+
+**La CSP incluye `img-src 'self' data:`** para que se vea el icono de respaldo
+(`FALLBACK_ICON` es una URL `data:`).
+
+**`theme-init.js` es un archivo externo y síncrono en `<head>`.** Tiene que ir
+antes de `styles.css` para fijar `data-theme`, `data-accent` y el fondo antes del
+primer pintado y evitar el flash: con el tema claro activo se vería un latigazo
+oscuro, y con un fondo de pantalla el latigazo del color plano más la foto
+entrando a destiempo. No puede convertirse en script inline: la CSP lo rechaza.
+
+**Las opciones válidas de la apariencia y sus topes viven sólo en `theme-init.js`.**
+Ese archivo se expone como `APARIENCIA_LIMITES` (claves de `localStorage`, listas
+de temas / acentos / fondos, modos, topes y el saneado de la imagen) y `app.js` se
+los lee para pintar sus controles: si una opción no está ahí, no se aplica ni
+aunque esté escrita a mano en `localStorage`, y no hay dos listas que puedan
+descuadrarse con lo que hay en la hoja.
+
+**El favicon del respaldo usa `addEventListener('error', …, { once: true })`.**
+Un `onerror` inline está bloqueado por la CSP, y sin `once: true` un fallo del
+propio icono de respaldo entraría en bucle.
+
+**`FALLBACK_ICON` es una constante única.** Antes el mismo base64 estaba
+duplicado en varios sitios.
+
+**Al ordenar, nunca se muta `estado.foldersList`.** Se copia primero
+(`[...estado.foldersList].sort(...)`).
+
+**El comparador es uno solo y está cacheado.** `compararTexto()` usa un
+`Intl.Collator` único (`COLADOR`) en vez de llamar a `localeCompare` (que crea
+un `Intl.Collator` nuevo en cada llamada). El orden es **exactamente** el mismo:
+la especificación define `localeCompare` como `new Intl.Collator(...).compare`.
+Con 5 000 carpetas son 3,2 ms en vez de 111,8 ms.
+
+**La jerarquía del árbol lateral se cachea.** `construirJerarquia()` reutiliza
+la anterior mientras la lista de carpetas no cambie (`estado.foldersVersion`
+sube con cada alta, baja o renombrado): antes, cada navegación la reconstruía
+y reordenaba entera (2,06 ms con 5 000 carpetas, una y otra vez).
+
+**`recorrerNodo()` ya no filtra por `id !== '0'`.** La raíz de `getTree()` se
+salta *estructuralmente*: `procesarArbol()` recorre sólo sus hijos. Filtrar por
+título dejaba fuera las carpetas creadas sin nombre, y filtrar por id convertía
+un detalle de implementación de Chrome en una regla de negocio.
+
+**`foldersList` y `foldersMap` se construyen siempre juntos**, a través de
+`fijarCarpetas()`. Antes el modo demo escribía la lista a mano y dejaba el mapa
+vacío, así que las subcarpetas mostraban `?` en lugar de su recuento real.
+
+**La red de la comprobación de enlaces está inyectada, no llamada.** `link-check.js`
+es lógica pura: recibe la función de red por parámetro (`solicitar`) y devuelve
+siempre objetos planos. Así el arnés simula un 404, un 500 o un vídeo borrado sin
+tocar la red real, y `app.js` es el único sitio donde hay `fetch`.
+
+**`fetch` a pelo, sin cabeceras propias.** `GET` con `credentials: 'omit'`,
+`cache: 'no-store'`, `redirect: 'follow'` y `referrerPolicy: 'no-referrer'`.
+Cualquier cabecera propia (un `User-Agent` "de navegador", un `Accept` raro)
+convierte la petición en un *preflight* CORS y el sitio se niega a contestar: la
+comprobación se volvería contra sí misma. El cuerpo **sólo se lee** si se pidió
+(`pedirTexto`) y si el `content-type` parece una página: los vídeos pesan
+gigabytes y el tope (`COMPROBACION_TOPE_TEXTO`, 200 000 caracteres) protege la
+memoria de la pestaña.
+
+**El permiso de acceso web es OPCIONAL y se pide con un clic.** Igual que
+`management`: se declara en `optional_host_permissions` del manifest, **no** en
+`permissions`, y `chrome.permissions.request()` se llama **sin ningún `await` por
+delante**, dentro del propio manejador del clic, porque Chrome solo admite el
+diálogo desde un gesto del usuario. Añadirlo a `permissions` volvería a instalar
+la extensión avisando de "leer y modificar datos en todos los sitios web".
+
+**Nunca se declara "roto" lo que no se ha comprobado.** Un 403 puede ser el sitio
+bloqueando al robot, un 5xx puede ser el servidor caído ayer y un `http:` sin
+respuesta puede ser que nunca tuvo HTTPS. Por eso hay severidades distintas
+(`roto`, `aviso`, `no-comprobable`) y el usuario decide con ellas qué se borra.
+La regla está escrita en `link-check.js`, no en la interfaz.
+
+**El tope de la comprobación no manda sobre la lista de vivos.**
+`idsDeMarcadoresVivos()` recorre el árbol **sin tope** (`MAX_SAFE_INTEGER`) porque
+esa lista decide qué resultados siguen sirviendo. Con el tope de la comprobación
+dentro, el marcador número 3001 aparecería como "ya no existe" y su problema
+guardado se tiraba de la lista aunque el marcador siguiera en Chrome.
+
+**El reparto de la columna se guarda como pesos, no como píxeles.** Cuatro
+paneles con `flex-grow` proporcional aguantan cualquier alto de ventana; cuatro
+alturas fijas en píxeles dejarían huecos o recortarían zonas al cambiar de
+pantalla. Los pesos se normalizan a suma 1 y, si la copia guardada está rota, se
+vuelve a los de fábrica: una columna sin reparto es peor que una con el reparto
+por defecto.
+
+## Columna izquierda: árbol de carpetas
+
+A la izquierda hay un árbol con la estructura de carpetas de los marcadores.
+
+- **El triángulo despliega; el nombre navega.** Igual que en cualquier
+  explorador de archivos. Pulsar el nombre va **directo** a esa carpeta: es
+  navegación absoluta (se construye el camino completo hasta ella), no un
+  nivel más, para no obligar a bajar nivel a nivel.
+- La carpeta abierta aparece marcada, y **su camino se despliega solo**.
+- El recuento de cada carpeta va a la derecha.
+- El botón `‹` de la cabecera pliega la columna a un raíl de 40 px. **El
+  plegado se recuerda** en `localStorage`: quien prefiere la columna recogida no
+  tiene que plegarla en cada pestaña nueva.
+
+**La columna son cuatro zonas redimensionables.** Debajo del árbol conviven
+Extensiones, otros navegadores y enlaces rotos: son cuatro paneles con un divisor
+de 8 px entre cada dos. Se arrastran con el ratón, se afinan con las flechas
+(`Shift` mueve 32 px) y el doble clic devuelve el reparto de fábrica. El reparto
+se guarda en `localStorage` (`sidebarPaneles`) **como pesos**, no como píxeles,
+así que al cambiar el alto de la ventana las cuatro zonas se reparten solas.
+Antes no había divisores y el árbol era la única zona que podía encogerse: en
+cuanto las otras tres crecieron, se quedó en un dedo de alto y las carpetas
+desaparecieron de la vista. El mínimo de cada zona es de 64 px y, si ni eso cabe,
+la columna se desplaza entera en vez de recortar una sección.
+
+**No hay llamadas a la API extra.** El árbol se reconstruye a partir de
+`estado.foldersList`, que ya guarda el `padreId` de cada carpeta (lo añade
+`recorrerNodo()` en la misma pasada que cuenta los marcadores). El panel
+principal ya paga el `getTree()`; no se duplica.
+
+**Pintado incremental.** Una carpeta plegada pinta **una** fila, no todas sus
+hijas: una cuenta con 300 subcarpetas no crea 300 nodos hasta que se despliega.
+Hay además un tope de 600 nodos por repintado, para que un árbol enorme no
+tumbe el hilo principal. Ese tope es **acumulativo y ampliable**: si quedan
+carpetas sin pintar aparece **Show more folders**, que añade otro tramo de 600.
+Antes sólo se avisaba de que había más, sin ninguna forma de llegar a ellas
+desde la columna lateral.
+
+**El foco sobrevive al repintado.** El árbol se reconstruye entero al navegar
+(y en cada repintado diferido), así que el nodo enfocado se recuerda por su
+`data-nodo-id` y se vuelve a enfocar después. Sin eso, navegar con el teclado
+mandaba el foco al `<body>` en cada paso.
+
+La navegación desde el árbol es una rama nueva, así que vacía el "adelante"
+igual que abrir una carpeta desde el panel.
+
+## Cuentas y aplicaciones de Google
+
+En la esquina superior derecha hay un avatar que abre un panel con las cuentas
+de Google y un acceso directo a 16 aplicaciones.
+
+**Lo que NO se puede replicar.** Chrome enseña su propio selector de cuenta en
+esa misma esquina, pero es **interfaz del navegador**: la dibuja el WebUI
+interno de `chrome://newtab`. Una extensión que reemplaza la página nueva
+sustituye ese WebUI entero, así que no puede dibujarlo ni recuperarlo. Y no
+hay ninguna API pública que devuelva la lista de cuentas del perfil.
+
+`chrome.identity.getProfileUserInfo()` es lo más parecido que hay, pero:
+
+- Exige el permiso `identity.email` (aviso de permisos al instalar).
+- Sólo devuelve la cuenta **principal** del perfil, nunca las secundarias.
+- Devuelve el correo y un id ofuscado, **no** el avatar.
+
+Por eso esta extensión **no pide ningún permiso nuevo**: las cuentas las
+configura el usuario, en el propio panel.
+
+**Cómo se decide qué cuenta se abre.** Google numera las cuentas del perfil
+(0 = la primera con la que se inició sesión) y acepta dos formas de pedirlas:
+
+| Forma | Servicios | Robustez |
+| --- | --- | --- |
+| `/u/N/` (ruta) | Gmail, Drive, Calendar, Photos | El índice cambia si se reordena el inicio de sesión. |
+| `?authuser=X` (query) | El resto | Admite un índice **o un correo**. |
+
+Si la cuenta tiene correo, se usa siempre `?authuser=correo`: es la forma
+robusta, porque no depende del orden. Sin correo se cae al índice. Es
+justamente el bug que arrastran los marcadores de Google guardados a mano
+("se abre con la cuenta equivocada").
+
+Las cuentas se guardan en `localStorage` (igual que el tema), así que no hace
+falta el permiso `storage`. "Manage accounts" abre el selector de cuentas real
+de Google, con las cuentas y los avatares de verdad.
+
+## Gestión de extensiones
+
+Debajo del árbol de carpetas, en la misma columna izquierda, hay una sección
+**Extensions** que lista las extensiones instaladas y permite gestionarlas:
+activar, desactivar, quitar, abrir sus opciones, ver su web y abrir su ficha en
+Chrome. Es, en todo lo que la API permite, el equivalente del menú de
+extensiones de `chrome://extensions`.
+
+### El permiso es opcional (a propósito)
+
+`management` está declarado en **`optional_permissions`**, no en `permissions`:
+
+```json
+"permissions": ["bookmarks", "favicon"],
+"optional_permissions": ["management"]
+```
+
+Chrome avisa de los permisos obligatorios **al instalar**. Con `management`
+como obligatorio, instalar la extensión mostraría *"Manage your apps,
+extensions, and themes"* aunque el usuario no quisiera usar esa función. Como
+permiso opcional, **no hay aviso al instalar** y Chrome pregunta sólo en el
+momento en que el usuario pulsa **Grant access…**, con su diálogo nativo.
+
+Hasta que se concede, la sección no inventa nada: explica qué hace falta y
+ofrece el botón. Al concederlo, se lee la lista y se registran los listeners
+de `chrome.management`.
+
+`management` **sí** puede ser opcional: no está en la lista de permisos que
+Chrome exige obligatorios (`debugger`, `declarativeNetRequest`, `devtools`,
+`experimental`, `geolocation`, `mdns`, `proxy`, `tts`, `ttsEngine`,
+`wallpaper`).
+
+### Qué acción hace cada botón
+
+| Acción | Cómo se hace | Limitación real |
+| --- | --- | --- |
+| Ver / gestionar | `chrome.management.getAll()` | — |
+| Activar / desactivar | `chrome.management.setEnabled()` | Exige un gesto del usuario y Chrome puede pedir confirmación. |
+| Quitar | `chrome.management.uninstall(id, {showConfirmDialog: true})` | Chrome enseña **su** diálogo nativo; si el usuario cancela, la promesa resuelve con `false` y no se quita nada. |
+| Página de opciones | `chrome.management.openExtensionOptionsPage()` | Sólo si la extensión tiene `optionsUrl`. |
+| Ficha en Chrome | `chrome.tabs.create({url: 'chrome://extensions/?id=…'})` | Si el navegador lo bloquea, se avisa en vez de fingir que se abrió. |
+| Web de la extensión | Se abre su `homepageUrl`. | Sólo si la tiene. |
+| Lanzar app | `chrome.management.launchApp()` | Sólo para `app` y `hosted_app`. |
+| **Añadir** | Abre la **Chrome Web Store** con la búsqueda escrita | **No hay API para instalar extensiones.** El usuario tiene que pulsar "Add to Chrome". |
+| Avisos de permisos | `getPermissionWarningsById()` | Sólo lectura. |
+
+### Lo que NO se puede hacer (y no se simula)
+
+- **Instalar** una extensión: no existe API. "Añadir" abre la Chrome Web Store.
+- **Fijar** una extensión en la barra de herramientas: no existe API.
+- **Reparar** ("reload") otra extensión: `chrome.runtime.reload()` recarga
+  **esta** extensión, no las demás.
+- **Cambiar** los permisos, el acceso a sitios o el modo incógnito de otra
+  extensión: `ExtensionInfo.permissions`, `hostPermissions` e `incognito` son de
+  **sólo lectura**. Se muestran en el modal y se cambian desde "Details in
+  Chrome".
+
+Estas carencias son de la API, no de la implementación: el botón **Details in
+Chrome** lleva a la página donde sí se pueden hacer.
+
+### Detalles de implementación
+
+- **Icono propio.** El `iconUrl` de otra extensión apunta a recursos
+  `chrome://` o `chrome-extension://` de **otro origen**: la CSP
+  (`img-src 'self' data:`) no deja cargarlos. Por eso cada fila usa una pieza
+  de puzzle dibujada con `createElementNS`.
+- **`setEnabled` desde el `click`, no desde el `change`.** Chrome exige un
+  gesto del usuario, y en el `change` ya no lo hay: el `click` sí (y el
+  navegador ya ha actualizado `checked` antes de dispararlo).
+- **La propia extensión no se puede gestionar.** Aparece marcada con `this`,
+  sin interruptor y sin botón de quitar: una extensión no puede desactivarse ni
+  desinstalarse a sí misma.
+- **Los eventos** `onInstalled`, `onUninstalled`, `onEnabled` y `onDisabled`
+  refrescan la lista sin recargar la página. Sólo existen con el permiso
+  concedido, así que se registran en ese momento y sólo una vez.
+- **Sin `chrome.tabs`:** `chrome.tabs.create()` no necesita ese permiso, así
+  que abrir la ficha de una extensión no añade ningún permiso nuevo.
+
+## Marcadores de otros navegadores
+
+La tercera sección de la columna izquierda (**Other Browsers**) permite ver,
+explorar e importar los marcadores que el usuario tiene en **otros
+navegadores** instalados en el equipo.
+
+### Cómo se leen (y qué permiso hace falta)
+
+Una extensión de Chrome **no puede enumerar el disco**: no hay `fs`, ni
+`chrome.fileSystem`, ni ninguna API que devuelva los marcadores de otro
+navegador. Chrome tiene su propio importador (`chrome://settings/importData`),
+pero una extensión no puede dispararlo ni decidir qué se duplica.
+
+La lectura se hace con **File System Access**: el usuario elige **una** carpeta
+con el diálogo nativo del sistema y el navegador entrega un *handle* para
+recorrerla. No es una ruta arbitraria: es exactamente la carpeta que el usuario
+acaba de autorizar.
+
+**Pero Chrome no deja autorizar cualquier carpeta.** Su lista de bloqueo
+(`chrome_file_system_access_permission_context.cc`) prohíbe `%LOCALAPPDATA%` y
+`%APPDATA%` **con todo su contenido** (`kBlockAllChildren`), la carpeta del
+usuario y, por ser padres de una ruta bloqueada, también `C:\Users` y `C:\`.
+Elegir `…\AppData` en el selector moderno abre el diálogo *"No se puede abrir
+esta carpeta — contiene archivos del sistema"* y no hay forma de saltarlo desde
+una extensión.
+
+El proceso es **automático**: no hay que buscar ninguna carpeta de navegador.
+El camino principal es el ayudante nativo, y el único otro camino es importar
+un **fichero** concreto (una exportación o el `Bookmarks` suelto):
+
+| Camino | Qué se elige | Qué lee |
+| --- | --- | --- |
+| **Ayudante nativo** (instalación única) | Nada, nunca: se instala una vez | Todos los navegadores y todos sus perfiles |
+| **Import a file…** | Un fichero: el `Bookmarks`, un `.jsonlz4` o un HTML exportado | Ese fichero (también vale arrastrarlo encima) |
+
+El ayudante es un pequeño ejecutable local (`native-host/`, ver su README) que
+habla con la extensión por **native messaging**: mira las rutas habituales de
+cada navegador y le pasa los ficheros. Es de sólo lectura y no acepta rutas del
+exterior. Una vez instalado, acercarse a la sección escanea solo (primer gesto
+sobre el panel, con la caché de 6 horas como cortafuegos) y el botón
+**Find browsers on this computer** reescanea sin abrir ningún diálogo.
+
+Sin ayudante **no se abre ningún selector de carpetas**: la sección enseña la
+instalación única (Setup, con el comando exacto ya puesto) y deja
+**Import a file…** y el importador de Chrome como alternativas.
+
+- **Permisos**: `bookmarks`, `favicon` y `nativeMessaging`. Este último sólo
+  sirve para hablar con el ayudante; sin él instalado no se usa para nada. No
+  hay `downloads` ni `fileSystem`.
+- Si el navegador está instalado **fuera** de `AppData`, da igual: con el
+  ayudante no hay que elegir ninguna carpeta, esté donde esté (su lista de
+  rutas fijas cubre los canales y variantes habituales).
+
+### El ayudante: detección de un clic
+
+Instalación (una vez, sin administrador):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\native-host\install.ps1
+```
+
+Compila el ejecutable con el `csc.exe` que ya trae Windows, descubre el ID de
+la extensión leyendo las Preferencias de Chrome/Edge y registra el host en
+`HKCU` para Chrome, Edge, Chromium, Brave, Vivaldi y Opera. Después hay que
+**recargar la extensión** (el manifest cambia) y la sección muestra
+**Helper active**.
+
+- La extensión sólo manda `ping` y `detect`; el host busca en su lista fija de
+  rutas y contesta con los ficheros troceados (Chrome limita a 1 MB cada
+  mensaje del host).
+- Sólo lee el **usuario actual**, y sólo marcadores: nada de cookies,
+  contraseñas ni historial.
+- Si no está instalado, la sección lo dice y enseña directamente el **Setup**
+  con el comando exacto, incluido el ID de la extensión. Nada se rompe: quedan
+  **Import a file…** y el importador de Chrome.
+- Si falla a mitad, se avisa con el motivo y se ofrece **Check again**; no se
+  finge una detección que no ha ocurrido.
+- Una vez que ha respondido bien en este equipo, la detección se reanuda sola
+  al abrir la pestaña cuando la caché supera las 6 h (sin la marca de «ya
+  funcionó», no se despierta nada hasta el primer gesto). Si su versión no es
+  la esperada por el protocolo, la sección lo dice y enseña la actualización,
+  sin dejar de detectar.
+- **Los avisos del host llegan.** El host manda cada aviso con la etiqueta
+  `evento: "aviso"` (sin ella, el cliente lo descartaba y se perdían *todos*:
+  son el "por qué tu Firefox no aparece"). Y el cliente ya no depende de que
+  el host se acuerde: un mensaje sin `evento` pero con `mensaje` se acepta
+  como aviso. Perder la explicación es peor que aceptar un mensaje de más.
+- `-NoBuild` **no compila**: usa el ejecutable que ya haya y, si no lo hay, lo
+  dice con claridad en vez de compilarlo igualmente (que es lo que hacía antes,
+  con lo que el interruptor no servía para nada).
+
+### Por qué hace falta instalar algo (y por qué no se puede evitar)
+
+Saber dónde está cada navegador **no** es lo mismo que poder leerlo. Una
+extensión de Chrome corre en un **sandbox** y no tiene ninguna API que le
+permita abrir un fichero por su ruta:
+
+| Vía | ¿Sirve para leer una ruta conocida? |
+| --- | --- |
+| `<input type="file">` | **No**: el usuario tiene que elegir el fichero. |
+| `showDirectoryPicker()` | **No**: devuelve un *handle* de lo que el usuario eligió, no una ruta. |
+| `fetch("file:///C:/…")` | **No**: `file://` está bloqueado para las extensiones. |
+| `chrome.fileSystem` | **No existe**: era de las Chrome Apps y se eliminó hace años. |
+| `chrome.downloads` | Descarga **hacia** una ruta; no lee de ella. |
+| `chrome.management` | Lista extensiones, no ficheros del disco. |
+| `navigator.storage.getDirectory()` | Es el sistema de ficheros **privado de la extensión**, no el disco real. |
+| Native messaging | **Sí**: exige instalar un programa local. Es lo que hace `native-host/` (opcional) para la detección de un clic. |
+
+Y hay una razón de fondo: si una extensión pudiera leer cualquier ruta por su
+cuenta, cualquier extensión maligna podría leer tus perfiles de navegador
+(cookies, contraseñas, sesiones) sin que hagas nada. Por eso la **autorización
+va siempre por delante**: o instalas tú el ayudante (sólo lectura, sólo rutas
+fijas de marcadores, sin aceptar rutas del exterior), o eliges tú el fichero
+concreto en el diálogo nativo.
+
+**Lo que sí es automático**, una vez instalado el ayudante:
+
+- Al acercarse a la sección (primer gesto sobre el panel) se comprueba el
+  ayudante y, si la caché no es fresca, **se reescanea solo**: cada navegador
+  con todos sus perfiles (`Default`, `Profile 1`, `Profile 2`…), sin entrar
+  perfil por perfil ni pegar ninguna ruta.
+- Lo detectado se **cachea** 6 horas, así que la lista sigue en el panel al
+  abrir una pestaña nueva aunque el disco no se vuelva a leer.
+- El botón **Find browsers on this computer** (y el **Rescan** de la línea de
+  estado) fuerzan el reescaneo sin abrir ningún diálogo.
+
+En resumen: **una** instalación, y después ningún paso manual.
+
+### Detección: qué se elige y qué encuentra
+
+La sección tiene un botón (**Find browsers on this computer**) y ninguna
+ruta que teclear ni carpeta que buscar:
+
+1. **Con el ayudante instalado**, al acercarse a la sección (primer gesto sobre
+   el panel) —o al pulsar el botón— el ayudante lee todos los navegadores y
+   todos sus perfiles, y cada fuente llega ya identificada (navegador, clave,
+   perfil y ruta completa los pone su meta).
+2. **Sin él**, el botón no abre ningún diálogo: enseña la instalación única
+   (Setup, con el comando exacto) y el aviso lo dice en una línea. Los caminos
+   que quedan son **Import a file…** (un fichero suelto: el `Bookmarks` de un
+   perfil, un `.jsonlz4` de Firefox o un HTML exportado, también arrastrándolo
+   encima) y el botón **Chrome's importer**, que abre el importador nativo de
+   Chrome —el único capaz de leer `places.sqlite` de Firefox—.
+
+Si el escaneo no encuentra nada, la sección **lo dice** y enumera qué rutas
+miró el ayudante. Es lo que distingue «este navegador no se ha detectado» de
+«hay un problema de instalación».
+
+
+**No sólo la versión estable.** La misma detección cubre los canales y las
+variantes que la gente tiene instalados de verdad: Chrome Beta / Dev / Canary
+(`Chrome SxS`), Edge Beta / Dev / Canary (`Edge SxS`), Brave Beta / Nightly,
+Vivaldi Snapshot, Chromium, Yandex, Opera GX, y Waterfox / LibreWolf en la
+familia de Firefox. También las rutas de Linux (`~/.config/...`, `~/.mozilla`,
+`~/.waterfox`, `~/.librewolf`) y las de macOS.
+
+**Opera no tiene carpeta `Default`.** Su fichero `Bookmarks` está en la raíz
+de `Opera Stable` / `Opera GX Stable`, al lado de `Cache`. El ayudante mira
+también la raíz de cada navegador, no sólo sus subcarpetas; antes Opera no se
+detectaba **nunca** por esa vía.
+
+### Sin selectores de carpetas (a propósito)
+
+Hubo una época en la que el botón principal abría un selector para que el
+usuario buscara la carpeta de cada navegador (`showDirectoryPicker()` o el
+input clásico). Se eliminó entero, por tres motivos acumulados:
+
+1. **Era justo el paso a eliminar.** Encontrar `…\User Data` o `…\Profiles` de
+   cada navegador es exactamente la búsqueda que el usuario no debería hacer.
+2. **Chrome bloquea esas rutas en su selector moderno** (`AppData`, la carpeta
+   del usuario, `C:\Users`, `C:\`): el diálogo se abre y se rechaza antes de
+   que la extensión vea nada.
+3. **El selector moderno además falla dentro de las extensiones** (bug
+   conocido de Chromium, issue 347647398): el diálogo no aparece o aborta.
+
+Regla general: **ningún error se traga y ningún paso manual se disfraza de
+automático**. Si el ayudante está, la detección es suya (rutas fijas, sin
+diálogos); si no está, la sección enseña la instalación única en vez de abrir
+un selector que obligue a buscar carpetas.
+
+### La lista sobrevive a las recargas
+
+Los navegadores detectados se **cachean en IndexedDB** (el árbol de marcadores
+es JSON plano, así que se serializa sin problema; el fichero original no se
+guarda, sólo sus datos ya interpretados).
+
+Sin esto, la sección aparecía **vacía en cada pestaña nueva**: la página de
+nueva pestaña se recarga en cada pestaña que se abre, y las fuentes vivían sólo
+en memoria. Ahora, al abrir la página, la lista está ahí al instante y el
+escaneo sólo hace falta para refrescarla.
+
+La caché es **fresca durante 6 horas** (`IMPORT_TTL_ESCANEO_MS`). Antes se
+reescaneaba el disco en **cada** pestaña nueva aunque los datos fueran de hacía
+un segundo: decenas de lecturas en segundo plano, sin indicador y sin que nada
+hubiera cambiado. Pasado ese plazo, o al pulsar **Rescan**, se vuelve a leer.
+
+Las dos entradas (el escaneo automático del ayudante y el fichero suelto)
+**guardan la caché**, así que la lista nunca se pierde por el camino usado.
+
+El escaneo es **dirigido**, no una búsqueda ciega: el ayudante va directo a las
+rutas donde cada navegador guarda sus marcadores (Edge, Brave, Opera, Vivaldi,
+Yandex, Chromium, los perfiles de Chrome y sus canales, y Firefox y sus
+variantes, en Windows, macOS y Linux). No se toca `node_modules` ni el resto
+del árbol, así que es rápido. Y si no hay nada que importar, se dice qué se
+buscó en vez de dejar la lista vacía sin explicación.
+
+### El id de una fuente lleva navegador y ruta
+
+El fichero se llama `Bookmarks` en todos los navegadores Chromium, y dos
+perfiles de Firefox pueden llamarse igual (`abc123.default-release`) estando en
+cuentas distintas. Sin el navegador **y la ruta completa** en el id de la
+fuente, una pisaría a la otra al añadirlas a la lista. Por eso cada fuente del
+ayudante lleva un id `clave:ruta` (y cada aviso, su perfil y su ruta), y la
+identidad ya no se deduce de rutas relativas de ningún diálogo: la pone la
+meta que devuelve el ayudante.
+
+**Consultar no es importar.** Al pulsar una fuente se abre el explorador con
+el árbol completo del otro navegador: se puede recorrer, buscar y contar
+**sin escribir nada en Chrome**. El botón de importar sólo hace falta si al
+final se quiere copiar algo.
+
+### Formatos que se leen
+
+| Origen | Fichero | ¿Se puede leer? |
+| --- | --- | --- |
+| Chrome, Edge, Brave, Opera, Vivaldi, Yandex | `Bookmarks` (JSON del perfil) | Sí, entero. |
+| Firefox | `bookmarkbackups/*.jsonlz4` | Sí: hay que descomprimirlo (ver abajo). |
+| Firefox | `places.sqlite` | **No**: es una base de datos binaria. Se le avisa al usuario y se le dice que exporte a HTML. |
+| Cualquiera | Exportación HTML (formato Netscape) | Sí, es el formato universal. |
+
+### El formato de Firefox: LZ4
+
+Las copias de seguridad de Firefox **no** son JSON plano ni `.gz`: Firefox las
+comprime con **LZ4** en ficheros que se llaman
+`bookmarks-<fecha>_<ms>_<hash>=.jsonlz4`, con una cabecera propia:
+
+```
+"mozLz40\0"  (8 bytes)
+uint32 LE    (tamaño del texto sin comprimir)
+bloque LZ4   (el resto del fichero)
+```
+
+No hay ninguna API del navegador para descomprimir LZ4, así que
+`bookmarks-import.js` la implementa (el formato de bloque de LZ4 son tokens
+de 4 bits: longitud de literales y longitud de coincidencia). Con una copia
+de 287 KB se recuperan los 814 marcadores tal cual.
+
+La descompresión escribe en un `Uint8Array` reservado por adelantado (y
+ampliado por potencias cuando hace falta, con un tope de 32 MB), no byte a
+byte en un `Array`: para 2 MB son 1,9 ms y 2 MB de memoria, en vez de 14,5 ms
+y unos 15 MB. El base64 que envuelve los trozos usa `atob` nativo cuando lo
+hay, con el decodificador propio como reserva.
+
+Este detalle es la diferencia entre "Firefox no aparece" y "Firefox aparece
+con todos sus marcadores": es fácil asumir que el fichero es JSON y no
+mirarse el nombre.
+
+### Rutas: las del ayudante son fijas
+
+El ayudante no acepta rutas del exterior: su lista es **fija** (las rutas
+habituales de cada navegador para el usuario actual, en Windows, macOS y
+Linux, incluidos canales Beta/Dev/Canary y variantes). Si no encuentra nada,
+la sección dice qué rutas miró. Con un fichero suelto no hay rutas que acertar:
+vale el `Bookmarks` de cualquier perfil, una copia `.jsonlz4` de Firefox o una
+exportación HTML, elegidos con **Import a file…** o arrastrados encima.
+
+Los caminos de entrada reales son **el ayudante** (automático, todas las rutas),
+**Import a file…** (un fichero suelto, que también se puede arrastrar y soltar
+encima) y el importador nativo de Chrome para el caso de Firefox
+(`places.sqlite`). Cada fuente del ayudante llega identificada (clave, perfil y
+ruta), así que se sabe de quién es cada fuente sin deducirla de ningún diálogo.
+
+### Explorar e importar
+
+Al elegir una fuente se abre un explorador con el árbol completo: cada
+carpeta y cada marcador con su casilla. Al marcar una carpeta se marca todo
+su contenido, y el pie dice **cuántos son nuevos y cuántos se van a
+descartar** antes de importar nada.
+
+**El título de un marcador es un enlace.** Se puede abrir en una pestaña nueva
+para comprobar qué es antes de importarlo; la **casilla** es lo que lo marca
+para importar. Antes el título sólo marcaba/desmarcaba y parecía que el clic no
+hacía nada. Las carpetas y los enlaces no importables (`javascript:`, `file:…`)
+siguen siendo texto que selecciona.
+
+**Deduplicación.** Un marcador se descarta si su URL **ya existe en Chrome**.
+La comparación es por URL normalizada:
+
+- el protocolo y el host en minúsculas,
+- sin `#fragmento`,
+- sin `/` final,
+- **sin parámetros de seguimiento** (`utm_*`, `fbclid`, `gclid`, `mc_cid`…),
+  porque son la misma página con distinto código.
+
+Los parámetros que sí distinguen una página (`?id=3` frente a `?id=4`) se
+conservan, así que no se confunden dos páginas distintas.
+
+El descarte se hace **dos veces**: contra lo que ya había en Chrome y contra
+lo que se importa en la misma tanda (si la fuente repite una URL, sólo entra
+una vez).
+
+**Marcar un enlace basta.** Una carpeta se crea si cuelga **algo seleccionado**
+de ella, no si la carpeta en sí está marcada. Antes se exigían las dos cosas, y
+el caso más normal —desplegar una carpeta y marcar un solo enlace— no
+importaba **nada**, aunque el resumen dijera "N new". La casilla de una carpeta
+tiene tres estados: vacía, marcada y a medias (`indeterminate`); marcar o
+desmarcar un hijo actualiza el estado del padre sin dejar `checked` e
+`indeterminate` a la vez.
+
+**Marcar no reconstruye el árbol.** Al marcar o desmarcar, sólo se actualizan
+**en sitio** las casillas del nodo, sus descendientes y sus ancestros: el resto
+de las filas no se tocan (antes se reconstruían hasta 2 000 filas en cada clic).
+Y el estado de cada casilla sale de un **recuento** que se lleva al día, no de
+recorrer el subárbol de la carpeta en cada repintado.
+
+**Las carpetas vacías no se quedan.** Antes se creaban y luego se retiraban con
+`chrome.bookmarks.remove` (dos llamadas por carpeta inútil); ahora, como la
+importación se calcula **por delante** (un "plan"), una carpeta que sólo tiene
+duplicados **ni se crea**. Si no entró **nada** en toda la importación, tampoco
+se crea la carpeta "Imported from…" y el explorador se queda abierto diciéndolo,
+en vez de cerrarse como si hubiera funcionado.
+
+El plan previo es también lo que permite **crear en tandas**: se decide primero
+qué se crea y en qué orden (el primero que aparece gana, que es el criterio de
+deduplicación de siempre) y después se lanzan las creaciones de 8 en 8, en vez
+de esperar una por una.
+
+Todo lo importado cae en una **carpeta nueva** ("Imported from Firefox") dentro
+del destino elegido: queda ordenado y se puede borrar de una vez si no era lo
+que se quería. El destino **se recuerda** al cerrar y reabrir el explorador:
+importar de varios navegadores seguidos es lo normal, y antes cada apertura
+volvía a la carpeta por defecto.
+
+Al terminar, el panel se refresca **sin sacar al usuario de la carpeta en la
+que estaba**. Antes se llamaba a `loadBookmarks()`, que siempre vuelve a la
+raíz: el contenido era el de la raíz pero el título y el breadcrumb seguían
+apuntando a la carpeta anterior.
+
+### Lo que NO se puede hacer
+
+- **Detectar los navegadores sin instalar nada.** Una extensión no puede
+  enumerar el disco ni el registro: no hay `fs`, ni `chrome.fileSystem`, ni API
+  de programas instalados. Con el **ayudante nativo** (una instalación de un
+  programa local de sólo lectura) la detección es automática; sin él no hay
+  detección automática posible, y por eso la sección no abre ningún selector
+  de carpetas: enseña la instalación única y deja **Import a file…**.
+- **Detectar una instalación fuera de la lista fija del ayudante** (una ruta
+  portable exótica, por ejemplo). El host sólo mira las rutas habituales del
+  usuario actual; si un navegador no está ahí, no aparecerá y habrá que usar
+  **Import a file…** con su fichero `Bookmarks`. Lo que sí sobrevive a todo es
+  la **lista ya detectada** (caché en IndexedDB): consultar los marcadores
+  sigue funcionando aunque el botón no pueda volver a leer el disco.
+- **Leer `places.sqlite` de Firefox.** Es una base de datos binaria y no hay
+  API ni forma de interpretarla en el navegador. (Chrome **sí** puede:
+  su importador es código nativo. Una extensión no.) Se usan las copias
+  comprimidas que el propio Firefox guarda (`.jsonlz4`, ver arriba), o la
+  exportación HTML.
+- **Importar con el importador nativo de Chrome** desde la extensión: la
+  página `chrome://settings/importData` se puede abrir, pero no se puede
+  lanzar desde una extensión ni elegir qué duplicados se saltan. Chrome
+  detecta ahí los navegadores instalados, pero esa lista no se puede leer
+  desde una extensión. Por eso hay un botón **Chrome's importer** en la
+  sección: es el plan B para el caso de Firefox, que su importador nativo sí
+  sabe leer.
+
+### Detalles de implementación
+
+- `bookmarks-import.js` es un módulo **puro**: ni DOM ni API de Chrome. Los
+  parsers y la normalización de URLs se prueban solos; `app.js` sólo pinta y
+  llama a la API. La detección en disco es del ayudante nativo, que conoce las
+  rutas fijas de cada navegador.
+- **Scripts clásicos por sección** (orden fijo en `index.html` y en el arnés):
+  `theme-init.js` (arranque de apariencia, bloqueante), `bookmarks-import.js`
+  (parsers puros), `link-check.js` (comprobación de enlaces), `deshacer.js`
+  (pila de Undo), `papelera.js` (historial de borrados), `ayudante.js`
+  (protocolo nativo), `ajustes.js` (copia y sincronización) y `paleta.js`
+  (paleta de comandos y atajos) se cargan **antes** de `app.js`, que conserva
+  el núcleo (estado, pintado, navegación, búsqueda, importación y salud) y
+  usa todo lo demás en tiempo de ejecución. Ninguna extracción cambia
+  nombres: la suite pasó intacta tras cada una, y una guarda final comprueba
+  que los `id` de `index.html` y los del DOM simulado coinciden y que el orden
+  de scripts es el mismo en ambos sitios.
+- El conjunto de URLs de Chrome (`estado.urlsChrome`) **no se construye al
+  arrancar**: en la misma pasada que cuenta los marcadores (`recorrerNodo`) sólo
+  se guardan las URLs **crudas**, que es un `push` por marcador. El conjunto
+  normalizado sale bajo demanda (`catalogoUrlsChrome()`), cuando el importador
+  lo necesita, y los cambios que meanwhile lleguen por evento se aplican como
+  un delta. Así la deduplicación sigue sin costar ninguna llamada extra a la
+  API, pero el arranque no normaliza ni una URL que nadie va a mirar.
+- El destino de la importación sale de `estado.foldersList` (las carpetas raíz
+  de Chrome y las de primer nivel del usuario): tampoco hace falta pedir el
+  árbol otra vez.
+- Las carpetas del árbol importado salen **plegadas**: una cuenta con 300
+  marcadores no crea 300 nodos hasta que se despliega. Hay un tope de 2000
+  nodos pintados de una vez.
+- Los `accept` de los dos `<input type="file">` están puestos a propósito: el
+  de archivos exportados admite `.html`, `.htm`, `.json`, `.jsonlz4` y `.gz`, y
+  el del `Bookmarks` de Chromium **no lleva filtro**, porque ese fichero se
+  llama exactamente `Bookmarks`, sin extensión, y un filtro por extensión lo
+  esconde justo cuando el usuario va a buscarlo.
+- La caché en IndexedDB usa la base `bookmarks-dashboard` (versión 2) con dos
+  almacenes: `carpetas` (el `FileSystemDirectoryHandle`) y `fuentes` (los
+  árboles ya parseados). El handle guardado **se valida al leerlo**
+  (`typeof handle.queryPermission === 'function'`): si una entrada quedó
+  corrupta o es de otra versión, se descarta en vez de dejar al usuario
+  atascado pidiendo permisos para siempre. La lista guardada se reutiliza tal
+  cual durante 6 horas; el botón "Rescan" siempre fuerza una lectura nueva.
+- El estado de la sección es siempre explícito: "No browsers found yet",
+  "N browsers found", "Watching X — browsers are detected automatically",
+  "Access to X needs to be granted again" o el aviso de error concreto,
+  **más** la hora del último escaneo y el botón "Rescan" (dentro de la línea)
+  o el botón grande "Try automatic detection" / "Allow access again". Nunca hay
+  un estado mudo en el que no se sepa si el botón falló o es que no hay nada
+  que leer.
+
+## Comprobar los enlaces de los marcadores
+
+La columna izquierda tiene una sección **Broken links**: pide las URLs de los
+marcadores, dice cuáles ya no existen (un vídeo borrado, una página que pasó a
+otro dominio, un sitio caído) y permite borrarlos de uno en uno o por grupos.
+Es la única forma de limpiar una biblioteca grande sin ir enlace por enlace.
+
+### Un solo botón, y cada vez manda una cosa
+
+El mando de la sección cambia según el estado en que esté:
+
+| Estado | Botón | Qué hace |
+| --- | --- | --- |
+| Sin comprobar todavía | **Check links now** | Lanza la pasada. |
+| Comprobación en marcha | **Stop checking** | Corta la cola de peticiones (`aria-busy="true"` en el botón). |
+| Con problemas en la lista | **Review N problems** | Abre el explorador de problemas; **no** vuelve a pedir todas las URLs. |
+| Pasada hecha, sin problemas | **Check links again** | Vuelve a comprobar. |
+
+La línea de estado cuenta **todos** los enlaces de la pasada, incluidos los no
+comprobables: `Checked 37 bookmarks: 4 broken · 2 suspect · 30 ok · 1 skipped`.
+Mientras dura la pasada hay progreso (`4 / 37`). Si se corta, el aviso dice lo que
+**sí** se comprobó (`Stopped after 4 of 37 addresses.`), no lo que quedaba por
+comprobar.
+
+**Una dirección privada no se comprueba por red, ni se lee.** Un enlace a
+`localhost`, `192.168.x.x`, `[fd00::1]`, `fe80::…` o CGNAT (`100.64/10`) se queda
+en *Cannot be checked*: no se le hace **ninguna** petición (`red-local`). Antes se
+le hacía un `GET` y sólo se evitaba leer el cuerpo, así que un marcador
+manipulado o importado de un HTML ajeno podía sondear la LAN. La misma guardia se
+aplica a la URL **final** de un redirect (`solicitarDeRed`), por si un enlace
+público acaba en un router interno. Las pruebas 97a y 96h lo cubren.
+
+El progreso **no repinta una vez por dirección**: `alAvanzar` suena por cada URL
+distinta (hasta 3 000) y cada repintado volvía a agrupar la lista entera. Se
+pinta como mucho cada `REFRESCO_PROGRESO_MS` (150 ms) y el último aviso en cola
+se cancela al cerrar la pasada, que es donde se pinta el resultado final. La
+prueba 94g lo mide con los contadores (`llamadas` vs `pintados`).
+
+### El permiso de red se pide con un gesto, como todo lo demás
+
+`chrome.permissions.request({ origins: [...] })` se llama **dentro del clic**, sin
+ningún `await` por delante, por el mismo motivo que `setEnabled` en la gestión de
+extensiones: Chrome solo admite el diálogo desde un gesto del usuario. Si lo
+deniega, el aviso es `Chrome did not allow web access, so nothing was checked.` y
+**no se manda ni una petición**: la sección no puede fingir una comprobación sin
+permiso. Con la concesión pendiente, la ayuda lo dice
+(`Chrome asks for web access before a link can be checked.`).
+
+**Se piden los orígenes concretos de los marcadores** (`https://host/*`), no el
+acceso a todas las webs, cuando hay 20 hosts distintos o menos; si hay más, o el
+árbol aún no está cargado, se pide el comodín. Es el mínimo privilegio posible
+sin convertir la concesión en un diálogo con cincuenta nombres.
+
+### Severidades, no un "sí o no"
+
+| Severidad | Cuándo | Motivos (etiqueta en la interfaz) |
+| --- | --- | --- |
+| `roto` | La respuesta dice que el elemento ya no está. | `no-encontrado` (404), `borrado` (410), `bloqueado-legal` (451), `contenido-eliminado` (lo confirma el endpoint del anfitrión), `sin-conexion` (fallo de red en un `https:`). |
+| `aviso` | Puede estar bien o estar roto: el sitio no lo aclara. | `acceso-denegado` (401/403), `error-4xx`, `servidor` (5xx), `tiempo-limite`, `pagina-de-error` (200 con título de error), `red-privada` (una dirección de casa o de la LAN que no contesta). |
+| `no-comprobable` | No hay forma de preguntarle por red. | `chrome://`, `chrome-extension://`, `file://`, `about:`, `data:`, `javascript:` y `red-local` (localhost, LAN o IPv6 privada: no se envía nada). |
+| `sano` | Contesta con un 2xx. | `sano`. El reenvío a otro dominio se cuenta en el detalle (`Now at https://…`), no como problema. |
+
+Sólo lo `roto` y lo `aviso` entran en la lista de borrado, y lo `no comprobable`
+queda aparte: meterlo en el recuento haría que el número mintiera. La tabla de
+motivos vive en `link-check.js` (`MOTIVOS`), que es el único sitio donde se
+decide la severidad; la interfaz se limita a pintarla.
+
+**Un `http://` que no contesta es roto.** La petición de la extensión **no** se
+sube a `https`: `upgrade-insecure-requests` no toca `fetch` (comprobado con el
+CSP real, en cabecera y en `<meta>`). Antes se marcaba como aviso «sin-https» y
+un sitio sólo-HTTP caído no aparecía como roto; las entradas antiguas con ese
+motivo se reclasifican al recuperarlas.
+
+**Un 403 no está roto.** Suele ser el sitio filtrando al robot, no el elemento
+desaparecido. Lo mismo un 5xx (el servidor cayó ayer) o un `http:` sin respuesta
+(puede que nunca tuvo HTTPS). Por eso hay severidades separadas y decide el
+usuario.
+
+**Una dirección de casa tampoco.** `localhost`, una IP privada (`192.168.x`,
+`10.x`, `127.x`, `172.16-31.x`, `169.254.x`) o un nombre sin puntos (`impresora`)
+pueden estar en la LAN y simplemente apagadas, fuera de la WiFi o con el VPN sin
+tirar. Ahí el motivo es `red-privada` (aviso, `Not answering on the network`), no
+`sin-conexion` (roto): invitar a borrar un marcador que funciona es peor de lo
+que parece. Además **a ese anfitrión no se le baja su HTML** (`pedirTexto: false`):
+el contenido de un dispositivo interno no se lee en la pestaña nueva, y el cuerpo
+de un router o una impresora rara vez es una página.
+
+**El bucle local IPv6 y los nombres `.local` también son "de casa".** Un
+servidor propio en `http://[::1]:8080/` o en `http://nas.local/` está en la
+LAN igual que `192.168.1.10`, sólo que escrito de otra manera. Antes no se
+reconocían y acababan en la lista de "borrar", que es lo peor que puede pasarle
+a un marcador que funciona. Ahora `esDominioLocal()` reconoce:
+
+| Forma | Ejemplos |
+| --- | --- |
+| Bucle local | `localhost`, `127.0.0.1`, `[::1]`, `::1` |
+| IP privada | `192.168.x`, `10.x`, `172.16-31.x`, `169.254.x` |
+| Nombres de casa | `impresora` (sin puntos), `.local`, `.internal`, `.lan`, `.home` |
+
+### Los vídeos, por el endpoint del anfitrión
+
+Una página de YouTube borrada sigue dando **200**: YouTube contesta con un
+reproductor de error. Lo que dice la verdad es su endpoint oEmbed, que da 404 si
+el vídeo ya no está. Por eso se pregunta **primero** ahí y solo si el anfitrión no
+se moja se comprueba la página.
+
+Tienen punto de verificación (`puntoDeVerificacion()`): YouTube (`watch?v=`,
+`embed`, `shorts`, `live`, `v` y `youtu.be`), Vimeo, Dailymotion (también
+`dai.ly`), SoundCloud y TikTok. No lo tienen las URLs que no apuntan a un
+elemento concreto (canales, listas de reproducción, búsquedas), que es justo
+donde el endpoint falla por diseño y no se puede decir nada.
+
+Con el endpoint por delante, un `watch?v=` repetido en dos carpetas se pide **una
+sola vez**: la unidad de trabajo es la URL distinta, no el marcador.
+
+Al anfitrión de verificación se le manda la **URL canónica** (protocolo + dominio
++ camino, sin la consulta ni el fragmento), que es con la que localiza la pieza:
+en la consulta viajan rastreadores (`utm_source`, `si`, `t`, `sec_uid`) y a veces
+tokens de sesión. No hay por quédárselos a Vimeo, SoundCloud o TikTok.
+
+### Borrar: individual y por grupos
+
+El explorador agrupa los problemas por **dominio**, **carpeta** o **tipo de
+problema** —el selector `Group by` del pie del modal (`dominio` / `carpeta` /
+`problema`)— y el botón `Select all` marca todos los problemas (si ya lo estaban
+todo, desmarca). La casilla del grupo marca o desmarca a todos
+sus hijos y queda `indeterminate` si solo una parte está marcada —el mismo
+patrón del árbol de importación. El pie dice siempre cuántos se van a borrar
+(`Remove 2. 4 listed (2 broken, 2 suspect). Nothing is removed until you press
+Remove.`) y el botón `Remove` está desactivado hasta que hay algo marcado. Al
+abrir el explorador la selección viene **vacía**: nada premarcado, porque la
+decisión de qué se borra es del usuario, no de la extensión.
+
+Antes de borrar se comprueba que el marcador **sigue ahí**: si alguien lo movió o
+lo borró en otra ventana, ese resultado se descarta y el aviso lo dice con
+claridad (`Removed 1 bookmark · 1 already gone.`). No se borra a ciegas ni se
+inventa un éxito. `chrome.bookmarks.remove` no admite confirmación, así que la
+selección explícita del usuario es lo único que dice qué se va.
+
+Los borrados salen **en tandas de 8** (`TOPE_BORADO_PARALELO`): `remove` es una
+llamada asíncrona por marcador y esperar de una en una hacía que borrar 500
+resultados tardara 500 rondas. El orden de las tandas es el de la selección, así
+que el aviso sigue contando lo mismo.
+
+Marcar una casilla **no vuelve a construir la lista**: las casillas se llevan
+apuntadas en `casillasDeEnlaces` y lo que se actualiza es su estado (`checked` /
+`indeterminate`), el resumen del pie y el botón. Con 3000 problemas cada clic
+costaba reconstruir 3000 filas y el foco se caía al `body`. Reconstruir se sigue
+haciendo cuando cambia la estructura: agrupar, plegar, borrar.
+
+### Los resultados sobreviven a la recarga
+
+Esta página es la pestaña nueva: una recarga la borra entera. Los problemas se
+guardan en `localStorage` (`enlacesComprobados`, solo problemas, tope de 500 y
+vida de 7 días). Al abrir otra vez la pestaña se recuperan descartando lo que ya
+no existe en Chrome, y **la fecha que se muestra es la de la comprobación**
+(`3 d ago`), no la de ahora: decir "just now" de una lista guardada hace seis
+días sería inventarse el estado de los enlaces.
+
+La copia **se repasa al recuperarla** (`sanearProblemasGuardados` en
+`link-check.js`): puede haberla escrito otra versión del programa o alguien a
+mano. Se descartan las entradas que no son objetos válidos, las que no tienen id
+o URL, y las que no son `roto` / `aviso`; el dominio se vuelve a sacar de la URL
+(en vez de fiarse del campo guardado) y los textos entran con su tope. Sin este
+repaso una entrada rara acababa siendo el id que `chrome.bookmarks.remove`
+intentaba borrar.
+
+Al limpiar la sección (el botón `✕` de la cabecera, `link-refresh`) se borra la
+copia guardada y la lista vuelve a cero.
+
+### Por qué es un módulo aparte
+
+`link-check.js` es lógica pura: reúne los enlaces del árbol, traduce cada
+respuesta del servidor a una severidad y agrupa los problemas. No llama a `fetch` —recibe la función de red por parámetro— y por eso
+el arnés puede simular un 404, un 500 y un vídeo borrado sin tocar la red real.
+Lo único que hay en `app.js` es el envoltorio de red (`solicitarDeRed`), el
+pintado y el cableado del botón.
+
+Ver los topes de la comprobación en **Límites conocidos**.
+
+## Apariencia: temas, color de adorno y fondo de pantalla
+
+El botón **"Appearance"** de la cabecera abre un diálogo con tres mandos: presets
+de tema, color de adorno y fondo. El interruptor rápido de siempre (el
+`checkbox` oscuro/claro) no es otro sistema de tema: es un atajo que cambia el
+tema por su **equivalente de modo**.
+
+**Seis temas**, todos en `[data-theme="…"]` del `<html>`: `dark` (Midnight, el de
+siempre), `light` (Paper, el de siempre), `pitch`, `slate`, `sepia` y `forest`.
+Cada tema declara sus **triples RGB** (`--bg-base-rgb`, `--bg-panel-rgb`,
+`--bg-panel-hover-rgb`) y en `:root` se componen las superficies:
+
+```css
+--bg-panel: rgba(var(--bg-panel-rgb), var(--panel-alpha));
+```
+
+Así sólo hay que cambiar los triples para montar un tema nuevo, y con un fondo
+puesto basta con subir `--panel-alpha` (0.82) y `--panel-hover-alpha` (0.92) para
+que los paneles se vuelvan translúcidos y el dibujo se vea. Los temas claro y
+oscuro declaran su `color-scheme`, así que los controles del navegador (barra de
+progreso, `select`, `::-webkit-scrollbar`) van a su aire.
+
+**Seis colores de adorno** (`blue`, `teal`, `green`, `purple`, `pink`, `amber`) en
+`[data-accent="…"]`. Van **después** de los bloques de tema en la hoja: los dos
+selectores miden `(0,1,0)` y gana el último escrito, de lo contrario el acento
+elegido no podría con el `--accent-primary` que trae el tema. Cada acento lleva
+además su **par oscuro** (`[data-theme="light"][data-accent="teal"]`), porque un
+verde bonito sobre fondo oscuro pierde contraste sobre fondo claro.
+
+**Fondo de pantalla**: cuatro presets (`wave`, `aurora`, `ember`, `mesh`) y la
+**foto propia** del usuario. Los presets son degradados compuestos con los triples
+del tema, así que un tema oscuro sigue siendo oscuro y el claro no se convierte en
+un cuadro de noche. La capa es `#fondo-capa`, la **primera hija del `body`** con
+`position: fixed` y `z-index: -1`: el color del `body` se propaga al lienzo del
+navegador y un hijo con z-index negativo se pinta después del lienzo y antes del
+contenido, así que el dibujo se ve a través de los paneles sin tapar nada. Sobre
+el dibujo hay un velo (`::after` con `--fondo-veil-alpha`) para que el texto siga
+siendo legible: el mando *Background strength* lo ajusta (de 10 % a 90 %).
+
+**La foto propia es una `data:` URL, y la lista que la admite es estrecha a
+propósito.** Entra por el `<input type="file">` del diálogo, y la lista blanca de
+`theme-init.js` sólo acepta `data:image/(png|jpe?g|webp);base64,…` con el alfabeto
+base64 de siempre: **el SVG no entra** (un SVG puede llevar `<script>` y
+`foreignObject`, y eso es código ejecutable en la pestaña nueva). Al no caber
+comillas, paréntesis, espacios ni punto y coma dentro del base64, es imposible
+cerrar el `url("…")` y colar otra propiedad CSS: por eso no hace falta escapar
+nada. Lo que no pasa por la lista se descarta, y la foto se recomprime con
+`canvas` (lado máximo 1920 px y JPEG calidad 0.82) antes de guardarla: una foto de
+móvil de 4 MB no cabe en `localStorage`. El saneado se repone **también al
+recuperar**, así que quien escriba a mano en `localStorage` tampoco se salta la
+lista.
+
+**Lo que se escribe, se escribe por CSSOM.** La CSP de MV3 no permite atributos
+`style` ni `<style>` inline, así que `--fondo-image` y `--fondo-veil-alpha` los
+fijan `theme-init.js` (antes del pintado) y `app.js` (al cambiar). Las muestras
+del diálogo se pintan con los tokens **del propio botón** (`data-theme`,
+`data-accent` y `data-fondo` puestos en el botón, y la hoja compone con
+`rgb(var(--bg-panel-rgb))`): si la hoja heredara `--bg-panel` —que está resuelto
+en `:root`— las muestras enseñarían siempre el tema activo, no el que se ofrece.
+
+- **`ninguno` no deja un fondo roto**: `personal` sin imagen sana se queda sin
+  atributo, y `data-fondo="ninguno"` no pinta la capa.
+- El diálogo usa clases propias (`.ap-*`, `z-index: 120`) para no herir los
+  modales de importación y de enlaces, que ya tienen las suyas.
+- El estado se guarda en `localStorage`, en las claves de siempre y unas nuevas:
+  `theme` (la del tema de toda la vida, sin tocar), `themeAccent`,
+  `themeWallpaper`, `themeWallpaperImage`, `themeWallpaperVeil`, `themeModeDark` y
+  `themeModeLight`. "Restablecer" borra las nuevas y reescribe `theme` con su
+  valor; no hay nada escrito en la página que no se pueda borrar ahí.
+- La capa de fondo no recibe foco ni contenido legible (`aria-hidden`): la imagen
+  se la ha puesto el usuario, no es información.
+- **Las rejillas se actualizan en sitio, no se reconstruyen.** Elegir una opción
+  cambia `aria-pressed` y los tokens de las muestras; el botón pulsado sigue
+  siendo el mismo nodo, así que el foco no se pierde. Antes se sustituía el botón
+  y `document.activeElement` acababa en `<body>`, dentro de un `aria-modal`.
+- **El diálogo tiene trampa de foco.** `Tab` desde el último control vuelve al
+  primero y `Shift+Tab` desde el primero salta al último. `aria-modal="true"` sin
+  eso era una promesa falsa: el `Tab` se iba al interruptor de tema de la
+  cabecera (comprobado en Chrome real).
+- **La foto no se reescribe si no ha cambiado.** `guardarApariencia()` recuerda la
+  última data URL escrita y la que está puesta en `--fondo-image`; el arrastre del
+  mando de intensidad guarda el velo, pero no vuelve a serializar 1,5 millones de
+  caracteres por evento. Quitar el fondo o restablecer invalida esa memoria, para
+  que volver a subir la misma foto sí la escriba.
+- **`theme-init.js` publica las listas antes de aplicar** y envuelve la aplicación
+  en un `try/catch`: si el CSSOM o `matchMedia` fallan en el arranque, `app.js`
+  sigue teniendo los seis temas y las seis opciones, y rehace la apariencia en su
+  `init()`. Sin eso, una excepción en el `<head>` dejaba a `app.js` con dos temas.
+- **El fondo queda `inert` mientras hay un diálogo abierto.** `aria-modal` no lo
+  respetan igual todos los lectores; `inert` en los hermanos del diálogo evita
+  que sigan recorriendo la cabecera o la rejilla de detrás. Se repone al cerrar y
+  la trampa de foco entiende también `tabindex="0"`.
+
+## Rendimiento: qué se midió y qué se cambió
+
+Todo lo de esta sección está **medido**, no supuesto. Las cifras salen de
+cargar el código real en un `vm` (`capturas-bookmarks-dashboard/medir-ronda-2.js`)
+o de comparar las dos implementaciones sobre los mismos datos
+(`verificar-rendimiento.js`).
+
+| # | Qué pasaba | Qué hay ahora | Medido |
+| --- | --- | --- | --- |
+| P1 | `localeCompare` en cada comparación de nombres (crea un `Intl.Collator` por llamada). | Un `Intl.Collator` cacheado (`COLADOR`) y un `compararTexto()` que lo usa. El orden es **idéntico**: `localeCompare` está definido como `new Intl.Collator(...).compare`. | 5 000 carpetas: **111,8 ms → 3,2 ms** |
+| P2 | Un `new URL()` por marcador al comprobar si una URL es válida. | `urlSegura()` tiene una vía rápida por prefijo (`http:`, `https:`, `chrome:`, `chrome-extension:`) **que sólo se aplica si detrás del esquema queda algo**; si no, cae al `new URL()` de siempre. | 20 000 URLs: **8,1 ms → 1,7 ms** |
+| P3 | El catálogo de URLs de Chrome se construía en cada arranque y en cada refresco del árbol, normalizando un URL por marcador, aunque nadie abriera el importador. | Se guardan las URLs **crudas** y el catálogo normalizado se construye **cuando el importador lo pide** (`catalogoUrlsChrome()`). Los eventos que llegan mientras tanto se guardan como **delta** y se aplican al construirlo, así que un marcador recién creado en Chrome nunca sale como "new". | 10 000 marcadores: recorrido **14,7 ms → 4,7 ms**; el catálogo (17,5 ms) se paga **una vez**, sólo si se abre el importador |
+| P4 | Cada navegación (abrir, atrás, adelante, migas) reconstruía y reordenaba **toda** la jerarquía de carpetas. | La jerarquía se cachea y se reutiliza mientras la lista de carpetas no cambie (`estado.foldersVersion`). | 5 000 carpetas: **2,06 ms → 0,01 ms** por navegación |
+| P5 | Cada clic en una casilla del explorador **reconstruía** el árbol entero (hasta 2 000 filas). | Las casillas se actualizan **en sitio**: sólo se tocan las filas del nodo, sus descendientes y sus ancestros. | Sin reconstruir: la casilla marcada sigue siendo **el mismo elemento** |
+| P6 | El estado de cada casilla se calculaba recorriendo su subárbol, y eso se hacía al **pintar cada fila**. | Se lleva un **recuento** al día de los descendientes marcados de cada nodo; la casilla es un `Map.get()`. | 2 001 filas, árbol profundo: **13,2 ms → 0,4 ms** por repintado |
+| P7 | Un `await` por marcador al importar: 500 enlaces = 500 idas y vueltas al navegador. | Las creaciones van en **tandas de 8**, como el borrado. Además se calcula un **plan** antes de crear, lo que permite mantener la deduplicación (el primero que aparece gana) y **no crear** las carpetas que se quedarían vacías. | 500 marcadores: **4 904 ms → 878 ms** (5,6×) |
+| P8 | El base64 se decodificaba carácter a carácter con `indexOf` en una tabla. | `atob` nativo cuando existe, con el decodificador propio como reserva. | 1,5 MB: **20,4 ms → 2,6 ms** |
+| P9 | La descompresión LZ4 iba escribiendo byte a byte en un `Array` (con `push`). | Se reserva un `Uint8Array` del tamaño que hace falta (ampliándolo por potencias, con el tope de 32 MB) y se devuelve una vista de lo escrito. | 2 MB: **14,5 ms → 1,9 ms** y ~15 MB → 2 MB de memoria |
+| P10 | Elegir tema, acento o fondo reconstruía las tres rejillas del diálogo (`replaceChildren`) en cada clic. | Se montan una vez y se **actualizan en sitio** (`aria-pressed` y los tokens de cada muestra). | Clic de tema: **12,8 ms → 5,5 ms**; el foco se queda en el botón |
+| P11 | Cada evento del mando de intensidad reescribía la data URL de la foto y volvía a serializar `--fondo-image`. | Memoria de la última foto escrita/aplicada: sólo se reescribe si cambia. | Con una foto de 1.200.000 caracteres: **8,7 ms → 0,85 ms** por evento |
+| P12 | `faviconUrl()` construía una `URL` con `searchParams` por icono y por repintado (dos veces por marcador). | Memo por `tamaño + página`, con corte a 2.000 entradas. | Una construcción por combinación, no una por tarjeta |
+| P13 | `dominioDe()` analizaba la misma URL varias veces por enlace y por unidad. | Memo con corte a 5.000 entradas (el fallo también se memoiza). | Una construcción por cadena |
+
+**Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
+carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
+deduplicación es la misma y los enlaces que se marcan como "in Chrome" son los
+mismos. Lo que cambia es **cuándo** se hace el trabajo y **cuánto** se hace
+por iteración. Las comprobaciones de equivalencia están en la suite: el bloque 100
+compara el orden del `Collator` con el de `localeCompare`, el 103 comprueba que
+el estado de las casillas acaba igual que antes (marcado, a medias, sin
+marcar) y el 104 que las tanda no se pasan de ocho.
+
+## Productividad: paleta, accesos rápidos, duplicados y deshacer
+
+**Paleta de comandos (`Ctrl/Cmd+K` o `/`).** Un cuadro único para buscar
+marcadores y ejecutar acciones sin moverse de la carpeta: abrir Apariencia,
+cambiar oscuro/claro, volver a la raíz, buscar duplicados, comprobar enlaces,
+ir al importador o borrar el histórico de accesos. Se navega con `↑`/`↓`,
+`Enter` ejecuta, `Esc` cierra y el foco vuelve a donde estaba. `/` no se
+intercepta mientras se escribe en un campo.
+
+**Accesos rápidos.** La página cuenta en `localStorage` qué marcadores abres
+(`n`, última vez y título; nada de contenido ni de red) y muestra en la raíz una
+fila con los 8 más usados. Se puede borrar con **Clear** y sólo aparece en la
+vista de carpetas. Con `Undo` y este histórico no se envía nada fuera del
+equipo.
+
+**Duplicados.** El botón **⧉** de *Broken Links* agrupa por URL normalizada (la
+misma de la importación: sin `utm_*`, sin `/` final, sin `#`). De cada grupo se
+marca por defecto todo menos la primera copia; el botón dice cuántas se van y
+**Undo** las recrea en su carpeta e índice originales.
+
+**Deshacer.** Borrar enlaces rotos o duplicados deja un aviso de 10 s con
+**Undo**: guarda `parentId`, `index`, título y URL antes de borrar y los vuelve
+a crear con `chrome.bookmarks.create`. El deshacer es una **pila de 10
+niveles**: cada acción se apila y el botón va deshaciendo una a una (borra dos
+cosas y recupera las dos), con el aviso pasando al siguiente pendiente. Un
+doble clic no deshace dos niveles a la vez: mientras una restauración está en
+vuelo, el botón no acepta otra. Si la ventana de Undo caduca, nada se pierde
+tampoco: todo lo borrado queda **30 días en la papelera** (botón **Trash** de la
+cabecera o comando de la paleta), con sus notas y colores fotografiados, y se
+puede restaurar desde ahí o borrar para siempre. No hay permiso nuevo:
+`bookmarks` ya estaba concedido.
+
+**Privacidad.** El histórico de accesos y el estado de la UI viven en
+`localStorage`; el contador de uso no sale del equipo y se puede borrar desde
+la propia fila o desde la paleta.
+
+**Orden y filtros.** La cabecera del panel tiene un selector de orden (Default,
+A → Z, Z → A, recientes) y tres filtros: *All*, *Untitled* y *Broken links*.
+Cada ámbito (raíz y carpetas) recuerda su elección en `localStorage`; el filtro
+de enlaces rotos usa el resultado de la última comprobación. Si el filtro no
+deja nada, el panel lo dice en vez de parecer vacío.
+
+**Multiselección.** Dentro de una carpeta, **Select** convierte las tarjetas en
+seleccionables (clic para marcar, `aria-pressed` y marca visible). La barra
+permite **Select all**, abrir lo marcado en pestañas en segundo plano (hasta 30)
+o cancelar. Cambiar de carpeta o volver a la raíz cancela la selección.
+
+**Se recuerda la última carpeta.** Al cerrar y volver a abrir la pestaña se
+restaura la carpeta abierta, el tramo de paginación que estaba desplegado y la
+posición del scroll. Se guarda en cada pintado y al hacer scroll (con retardo);
+si la carpeta ya no existe, se abre la raíz. El scroll se devuelve una sola vez,
+después de que el nivel esté pintado.
+
+**Densidad y tamaño.** En Apariencia, **Density** (Comfortable/Compact) y
+**Card size** (Small/Default/Large) cambian el aire de las tarjetas y el mínimo
+de la rejilla. Se aplican con `data-densidad`/`data-rejilla` en el `<html>` y se
+guardan en `localStorage`; se aplican al arrancar, antes de pintar.
+
+**Copiar enlace.** Cada tarjeta de marcador lleva un botón de copiar al pasar el
+ratón o al enfocarla. Usa `navigator.clipboard` y, si no está, un `textarea`
+temporal; anuncia el resultado en una región viva. El botón va **fuera** del
+`<a>` (un `button` dentro de un enlace es HTML inválido).
+
+**Omnibox `bm`.** Escribe `bm` en la barra de direcciones: sugiere marcadores
+(hasta 6, sin repetidos ni `chrome://`) y, al pulsar Enter, abre la URL elegida o
+la primera coincidencia. No añade permisos: la clave `omnibox` del manifest y
+`chrome.bookmarks.search` bastan.
+
+**Color por carpeta.** Dentro de una carpeta, la fila **Folder colour** permite
+pintarla con seis colores (o quitarlo con ×). Se guarda en `localStorage`
+(`coloresCarpetas`) y el color aparece como barra lateral en la tarjeta y como
+punto en el árbol. Es sólo local: Chrome no tiene un campo de color de carpeta.
+Las entradas de carpetas borradas no se acumulan para siempre: si el borrado se
+deshace, el color migra al id nuevo; y si no, se retira pasado el margen del
+Undo (y al arrancar se barre lo que dejó una página cerrada).
+
+**Salud de la biblioteca.** El botón **i** de *Broken Links* (o el comando
+*Library health* de la paleta) abre un resumen: totales, marcadores sin título,
+grupos de duplicados y enlaces rotos de la última comprobación. Incluye atajos
+**Find duplicates** y **Check links**. El recuento de duplicados cede el hilo
+cada 1.000 nodos, como el explorador de duplicados.
+
+**Búsqueda con operadores.** Además del texto libre, el buscador entiende
+`site:ejemplo.com`, `folder:nombre`, `is:untitled`, `has:broken`, `tag:etiqueta`
+y `note:texto`; se pueden combinar (`react site:github.com`). Un operador
+desconocido se busca como texto. Las consultas lanzadas con Enter quedan en un
+`datalist` de recientes (máximo 8) y se ofrecen al enfocar el cuadro. Con sólo
+operadores, se recorre el árbol de marcadores en vez de pedirle a Chrome un texto
+que no existe.
+
+**Abrir en la pestaña actual.** En Apariencia, **Links** permite elegir
+**New tab** (como siempre) o **Same tab**. En modo pestaña actual, los clics
+normales (y la búsqueda/paleta) navegan esta pestaña con
+`chrome.tabs.getCurrent` + `update`; `Ctrl`/`Cmd`/`Shift` siguen abriendo fuera,
+y **Open selected** fuerza siempre pestañas nuevas para no perder el panel.
+
+**Exportar.** El botón **Export** del panel descarga la vista como **CSV** o
+**Markdown**: si hay una búsqueda abierta, esos resultados; dentro de una
+carpeta, sus marcadores; en la raíz, toda la biblioteca. El CSV lleva BOM y
+escapa comas/comillas; el Markdown usa enlaces y añade la ruta de la carpeta.
+
+**Títulos vacíos.** La salud de la biblioteca ofrece **Fix untitled**: pone como
+título el dominio (sin `www.`) de cada marcador sin nombre, en tandas de 8 y con
+**Undo** para devolver los títulos originales.
+
+**Búsquedas guardadas.** La **☆** junto al buscador guarda la consulta actual
+(hasta 10, sin duplicados). Aparecen en la paleta como `Search: …` y hay un
+comando para borrarlas. Se combinan con los operadores (`site:`, `folder:`…).
+
+**Notas y etiquetas.** Cada tarjeta tiene un botón **✎** que abre un editor de
+etiquetas (separadas por comas) y nota libre. Todo se guarda en `localStorage`
+(`notasMarcadores`, máximo 2.000 marcadores; 10 etiquetas y 1.000 caracteres por
+nota) y se muestra en la tarjeta: hasta 3 etiquetas y una marca ✎. No sale del
+equipo. Los operadores `tag:algo` y `note:texto` buscan en esos metadatos, y la
+exportación CSV/Markdown los incluye. Al **deshacer un borrado** (de un
+marcador suelto, de la selección, de enlaces rotos o duplicados, o de una
+carpeta entera) la nota sigue al marcador recreado a su id nuevo; y si no se
+deshace, se retira pasada la ventana de Undo, igual que los colores.
+
+**Mover arrastrando.** Arrastra una **tarjeta de marcador** a una carpeta de la
+rejilla o a un nodo del árbol para moverla con `chrome.bookmarks.move`. El
+destino se resalta al pasar por encima y **Undo** la devuelve a su carpeta e
+índice originales. En modo selección las tarjetas no seleccionadas no se
+arrastran; una **seleccionada** arrastra toda la selección. Las **carpetas**
+también se arrastran, con comprobación de descendientes: nunca se puede meter
+una carpeta dentro de sí misma o de una subcarpeta suya. Las carpetas
+**permanentes** (*Bookmarks bar*, *Other bookmarks*) ni siquiera empiezan a
+arrastrarse: no se pueden mover, y un arrastre que acabase en el rechazo de la
+API sería sólo ruido. La **papelera 🗑** de la cabecera es un destino de
+borrado: soltar allí un marcador o una carpeta llama a `remove`/`removeTree`
+con el mismo aviso y **Undo**. Y es un **botón enfocable**: activarla con
+`Enter`/`Espacio` explica el camino de teclado (enfocar una tarjeta y pulsar
+`Delete`), porque con teclado no se puede "soltar".
+
+**Mover sin ratón.** En la barra de selección, **Move to…** despliega las
+carpetas y **Move** lleva allí todos los marcadores marcados; el resultado deja
+un Undo con la posición original de cada uno. Para mover a la raíz, elige la
+carpeta de primer nivel (*Bookmarks bar* / *Other bookmarks*).
+
+**Reordenar en la carpeta.** Soltar una tarjeta **sobre otra** de la misma
+carpeta la coloca antes o después según la mitad de la tarjeta destino (una
+línea guía marca el lado), con `move` al índice final deseado, una verificación
+contra el árbol real con una única corrección si Chrome lo aplicó desplazado, y
+Undo a la posición original. Con selección múltiple no se reordena: eso arrastra
+el grupo a otra carpeta, como siempre.
+
+**Borrar y atajos.** **Delete** en la barra borra los marcadores seleccionados, y
+la tecla `Delete` sobre una tarjeta enfocada borra esa; ambos con aviso y
+**Undo** que los recrea en su carpeta e índice. Y pasada esa ventana, la
+**papelera histórica** (30 días, en IndexedDB) conserva lo borrado —marcadores
+sueltos, de la selección, de enlaces rotos y duplicados, y carpetas enteras con
+su subárbol— para restaurarlo desde el botón **Trash** de la cabecera o desde la
+paleta, devolviendo también notas y colores desde la foto guardada al borrar.
+Vaciarla pide dos clics. Sobre una **carpeta** (tarjeta o
+nodo del árbol), `Delete` borra con `removeTree` la carpeta entera —subcarpetas
+y marcadores— y el aviso dice cuántos marcadores se llevó; **Undo** vuelve a
+crear el subárbol en su carpeta e índice originales **y conserva el color de la
+carpeta y las notas/etiquetas de sus marcadores**: Chrome asigna ids nuevos al
+recrear, así que el panel los migra del id viejo al nuevo en vez de perderlos
+(sin migrar, además, las entradas viejas quedarían huérfanas en
+`localStorage`). Si la carpeta contenedora desapareció entretanto (borrada en
+otra ventana), el Undo lo avisa en lugar de fallar en silencio. Las carpetas
+permanentes de Chrome (*Bookmarks bar*, *Other bookmarks*) no se borran (el
+panel avisa y no llama a la API) ni se mueven arrastrándolas. El aviso y su
+**Undo** son una **pila**: borrar dos cosas y deshacer las dos, una a una. En
+**modo selección**, `Delete` manda sobre la barra y las carpetas quedan a
+salvo (un solo golpe de tecla no borra las dos cosas a la vez); un doble
+`Delete` rápido tampoco lanza dos borrados en carrera. Con una tarjeta
+enfocada:
+`N` abre su nota, `M` entra en selección con esa tarjeta y lleva el foco al
+desplegable de destino, y `Delete` borra con Undo. El comando **Keyboard
+shortcuts…** de la paleta lista todos los atajos en un panel.
+
+**Copia de ajustes y sincronización.** En Apariencia, **Export settings**
+descarga un JSON con apariencia (incluida tu foto), densidad, preferencias de
+vista, colores de carpeta, notas/etiquetas y búsquedas guardadas; **Import
+settings…** lo restaura en otro equipo *saneando cada campo* con los mismos
+validadores del arranque (un fichero a mano no puede colar un tema inexistente
+ni notas sobre los topes) y *reemplazando* notas, colores y búsquedas. Y el
+botón **Sync settings** activa —pidiendo el permiso `storage` en ese clic, la
+instalación sigue sin aviso de permisos— la sincronización entre equipos de
+apariencia (sin la foto), preferencias, vista y colores, vía `chrome.storage.sync`:
+gana lo más reciente y aplicarlo no lo vuelve a subir. Las notas quedan fuera de
+la cuota de 100 KB a propósito: para ellas está la copia exportable.
+
+## Versionado
+
+**`manifest.json` es la única fuente de verdad de la versión.** El número se ve
+en la esquina inferior izquierda del panel, pero no está escrito en el HTML ni
+duplicado en el código: `app.js` lo lee en tiempo de ejecución con
+`chrome.runtime.getManifest().version`. Por eso el número que ves en pantalla y
+el que Chrome enseña en la ficha de la extensión no pueden desincronizarse.
+
+**Regla: todo cambio sube la versión.** Antes de dar por buena una tanda de
+modificaciones, edita el campo `version` de `manifest.json`:
+
+| Tipo de cambio | Versión |
+| --- | --- |
+| Corrección de un fallo | `1.1.0` → `1.1.1` (parche) |
+| Función o arreglo de comportamiento | `1.1.0` → `1.2.0` (menor) |
+| Cambio incompatible o reorganización | `1.1.0` → `2.0.0` (mayor) |
+
+La subida es **una por tanda de cambios**, no una por edición: corregir tres
+bugs en la misma revisión no obliga a pasar por 1.1.1, 1.1.2 y 1.1.3. Lo que
+no puede pasar es publicar una tanda sin subir la versión, porque entonces el
+número que ves en la esquina no dice qué build tienes.
+
+No hay nada más que actualizar: el badge, la ficha de Chrome y la etiqueta de
+la extensión leen el mismo campo. El test 26 comprueba que lo que se ve en
+pantalla es exactamente lo que dice el manifest, y que no existe una constante
+`VERSION` duplicada en `app.js` que pudiera quedarse vieja.
+
+Fuera de la extensión (abriendo `index.html` tal cual, sin contexto de Chrome)
+no hay manifest que leer, así que el badge se oculta en vez de mostrar un hueco
+o un `undefined`.
+
+## Actualización ante cambios
+
+El panel se mantiene al día sin recargar la página, y lo hace por dos caminos:
+
+**Actualización dirigida** (`eventoCreado`, `eventoEliminado`,
+`eventoCambiado`). Aplica al estado sólo lo que el evento demuestra, sin releer
+el árbol. Cada manejador devuelve `false` en cuanto el caso no es seguro, y
+entonces `alCambiar()` cae al refresco completo:
+
+| Evento | Tratamiento |
+| --- | --- |
+| `onCreated` | Dirigido: suma 1 al total y al recuento del padre. |
+| `onRemoved` | Dirigido **sólo si es un bookmark**. Borrar una carpeta borra todo su subárbol: restarla sola inflaría los totales y dejaría fantasmas en `foldersMap`. |
+| `onChanged` | Dirigido si cambia el título (sincroniza toda la pila, no sólo la cima). |
+| `onMoved` | Refresco completo: `moveInfo` no trae el nodo movido. |
+| `onChildrenReordered` | Repinta sólo el nivel abierto: cambia el orden, no los totales. |
+
+El repintado dirigido lleva su propio debounce (`REPINTADO_DEBOUNCE_MS`, 120 ms),
+más corto que el del refresco completo pero existente: una sincronización que
+crea cientos de marcadores, o renombrar uno letra a letra, disparan un evento
+por cambio.
+
+**Watchdog de importación.** `onImportBegan` activa el flag `importando` y
+`onImportEnded` lo desactiva. Si éste último no llega (importación cancelada o
+fallida), un temporizador de 10 s devuelve el panel a la normalidad; sin él el
+flag se quedaría en `true` y el panel congelado hasta recargar la pestaña.
+
+## Navegación
+
+El panel tiene su propio historial, independiente del de la pestaña:
+
+- **Botones laterales del ratón.** El botón *atrás* (`button === 3`) sube un nivel,
+  igual que el botón "Back" del panel; el botón *adelante* (`button === 4`) baja
+  otro. Esto funciona porque la URL de la pestaña **nunca cambia** —toda la
+  navegación es estado interno—, así que el historial del navegador está vacío y
+  su botón atrás es un no-op. No hay que pelear con el navegador: basta detectar
+  la pulsación.
+- **Anti-repetición.** Chrome emite un mismo clic lateral por `auxclick` y por
+  `mouseup` (según versión y botón). Se escuchan los dos y se descarta el
+  duplicado por `timeStamp`, con una ventana de 50 ms: los dos eventos de un
+  clic van separados por menos de 1 ms, mientras que dos pulsaciones
+  intencionadas distintas van separadas por más de 100 ms.
+- **Con el buscador abierto, atrás lo cierra** en lugar de navegar, que es lo que
+  haría el botón del navegador en cualquier otra página.
+- El "adelante" se inválida (se vacía `estado.futuro`) en cuanto se abre una
+  carpeta o se salta por el breadcrumb, porque eso abre otra rama y ya no hay
+  nada a lo que volver.
+
+## Límites conocidos
+
+- **Renderizado paginado.** Cada nivel pinta un tramo y ofrece "mostrar más":
+  100 carpetas en la raíz, y 60 subcarpetas + 100 bookmarks dentro de una
+  carpeta. Son presupuestos **independientes**: antes compartían uno único y las
+  subcarpetas lo agotaban, así que una carpeta con 200+ subcarpetas no mostraba
+  ni un bookmark. El aviso se auto-carga al entrar en el viewport
+  (`IntersectionObserver`), con un mínimo de 250 ms entre cargas para no
+  recorrer la lista entera de golpe.
+- **"Mostrar más" añade nodos, no repinta.** El aviso y su botón se crean una
+  vez por nivel y sólo se actualizan, así que el foco de teclado sobrevive al
+  ampliar y el coste es lineal en lugar de cuadrático.
+- **El foco sobrevive a los repintados de la rejilla.** Las tarjetas llevan
+  `data-nodo-id`/`data-nodo-rol` y, al reconstruir la rejilla por un evento de
+  otra ventana, se devuelve el foco a la tarjeta equivalente (antes caía en
+  `<body>`). El árbol lateral ya lo hacía.
+- **Un fichero de importación no se lee si pasa de 64 MB** (y un `.gz` no puede
+  descomprimir más de 128 MB): un "Bookmarks" enorme ya no deja la pestaña sin
+  memoria. Se pueden soltar **varios ficheros a la vez** (hasta 20); antes sólo
+  entraba el primero y el resto se perdía en silencio.
+- **El ayudante nativo no se arranca al abrir la pestaña** salvo que ya haya
+  funcionado en este equipo. Esta página es la pestaña nueva: antes cada una
+  lanzaba un proceso nativo (y, con la caché vieja, leía los marcadores de todos
+  los navegadores) aunque el usuario no fuera a importar nada. Ahora, sin la
+  marca de «ya funcionó», se comprueba al primer gesto sobre la sección; con la
+  marca, se reanuda solo si la caché supera las 6 h. La caché sí se restaura al
+  instante en ambos casos.
+- **El árbol lateral también pagina.** Pinta 600 nodos y ofrece "Show more
+  folders" para ampliar por tramos. Antes el tope cortaba el árbol en silencio:
+  las carpetas del final no se podían alcanzar desde la columna.
+- **La búsqueda usa `chrome.bookmarks.search`** (coincidencias por título y URL),
+  no un buscador de texto completo. Mínimo 2 caracteres, 15 resultados. Como
+  complemento, un índice local cacheado por versión del árbol exige **cada token**
+  en título o URL (sin distinguir acentos), ordena por relevancia (título > URL,
+  empezar por el token > contenerlo) y añade lo que Chrome no devolvió, sin
+  duplicar —y solo corre cuando puede aportar algo (varios tokens o ningún
+  resultado)—. El título pinta la coincidencia con `<mark>` construido nodo a nodo.
+- **El último árbol leído se reutiliza como snapshot** mientras no haya eventos
+  que lo invaliden (`versionContenido`): la búsqueda local, el explorador de
+  importados, la paleta, duplicados, salud y la exportación leen de él en vez de
+  pedir el árbol entero a Chrome en cada uso. Lo que decide borrados
+  (`idsDeMarcadoresVivos`) sigue pidiendo el árbol fresco a propósito. Con más de
+  3.000 marcadores, un `onMoved` ajeno se aplica dirigido con un solo `get()`
+  (recuentos y padre actualizados a mano) en vez de releer el árbol entero; si
+  algo no cuadra, cae al refresco completo. Y `?perf=1` en la URL vuelca por
+  consola los tiempos de cada paso de `init()`.
+- **`getRecent` devuelve los marcadores añadidos más recientemente** (por
+  `dateAdded`, no los abiertos). La API no documenta su orden, así que se
+  ordena explícitamente por `dateAdded` descendente.
+- El número de la tarjeta de una carpeta es el de sus **hijos directos**, no el
+  total recursivo.
+- Las carpetas sin título se muestran como `(untitled)`.
+- **Los favicon se cargan en diferido** (`loading="lazy"`,
+  `decoding="async"`): una página pinta hasta 100 tarjetas y cada una pide el
+  suyo a `_favicon/`.
+- **Las extensiones no se pueden instalar ni gestionar de verdad desde la API.**
+  Ver la sección "Gestión de extensiones": lo que Chrome no expone (instalar,
+  fijar en la barra, reparar, cambiar permisos) no se simula, se documenta y
+  se llega desde la ficha de la extensión en `chrome://extensions`.
+- **Los marcadores de otros navegadores se leen de ficheros**, no por API: ver
+  la sección "Marcadores de otros navegadores". En concreto, `places.sqlite`
+  de Firefox no se puede leer, y **Chrome bloquea `AppData` y la carpeta del
+  usuario** en su selector: hay que elegir la carpeta de cada navegador (o su
+  fichero `Bookmarks`).
+- **`showDirectoryPicker()` no es fiable dentro de las extensiones** (bug
+  347647398 de Chromium) **y además bloquea `AppData`**. La extensión tiene un
+  camino de reserva (el input clásico) que funciona siempre, pero sin handle no
+  se puede releer el disco sin volver a elegir la carpeta.
+- **El ayudante es opcional y hay que instalarlo**: no viene con la extensión
+  (una extensión no puede escribir un ejecutable ni una clave de registro). Sin
+  él se siguen usando los dos caminos manuales.
+- **El ayudante sólo lee el usuario actual** de Windows: no otras cuentas del
+  equipo, y no lee `places.sqlite` de Firefox (usa sus copias `.jsonlz4`).
+- **La comprobación de enlaces tiene sus propios topes**, todos en `link-check.js`:
+  `COMPROBACION_TOPE_ENLACES` (3000 enlaces comprobables por pasada),
+  `COMPROBACION_CONCURRENCIA` (6 peticiones a la vez) y
+  `COMPROBACION_TEMPORIZADOR_MS` (12 s por respuesta). Cuando la biblioteca pasa
+  de 3000, el aviso lo dice (`Checked the first 3,000 links of 8,500 (the
+  limit).`) y no se finge una pasada completa: el resto se puede comprobar
+  volviendo a lanzar la sección.
+- **El cuerpo descargado no pasa de 200 000 caracteres**
+  (`COMPROBACION_TOPE_TEXTO`) y sólo se lee si el `content-type` parece una
+  página. Un vídeo de 800 MB se mira por dentro en la pestaña nueva: eso reventaría
+  la memoria, así que se lee la cabecera y no el cuerpo.
+- **La copia de los problemas en `localStorage` está topada:** se guardan los
+  primeros `TOPE_ALMACEN_COMPROBACION` (500) de cada pasada y la copia se pisa en
+  cada pasada, con la fecha de esa pasada. Al recuperar se acepta una edad máxima
+  de `VIDA_COMPROBACION_DIAS` (7 días). Con 2000 problemas, la pestaña recién
+  abierta enseña los 500 primeros; la pasada en curso sí los enseña todos.
+- **Los textos explicativos llevan tope.** El detalle de un problema no pasa de
+  `COMPROBACION_TOPE_DETALLE` (200 caracteres), y el título de una página de error
+  se guarda en 240. Sin eso, una URL reenviada kilométrica o un mensaje largo de
+  Chrome llenaban la copia de `localStorage` y el `title` de cada fila.
+- **El `<title>` se busca en línea, con ventana de 4096 caracteres**
+  (`COMPROBACION_TOPE_BUSQUEDA_TITULO`) y 40 intentos. Con una expresión
+  `[\s\S]*?`, un cuerpo de 200 000 caracteres con muchos `<title` sin cerrar
+  reescaneaba el patrón en cada posición: trabajo cuadrático y segundos de
+  bloqueo por página.
+- **Al anfitrión de verificación no le llega la consulta ni el fragmento** de la
+  URL (`urlLimpiaDeVerificacion`): ahí viajan `utm`, `si`, `t`, `sec_uid` y a
+  veces tokens de sesión.
+- **A un anfitrión de red local o privada no se le baja su HTML** y no contesta
+  se queda en aviso (`red-privada`), no en roto.
+- **El progreso de la pasada se refresca como mucho cada 150 ms**
+  (`REFRESCO_PROGRESO_MS`): `alAvanzar` suena por cada dirección distinta y cada
+  repintado volvía a agrupar y a rehacer la columna entera.
+- **El borrado sale en tandas de 8 direcciones a la vez**
+  (`TOPE_BORADO_PARALELO`), en el orden de la selección.
+- **Marcar casillas en el modal no reconstruye la lista**: las casillas están
+  apuntadas en `casillasDeEnlaces` y sólo se sincronizan su estado, el pie y el
+  botón.
+- **La copia guardada se sanea al recuperarla** (`sanearProblemasGuardados`):
+  entradas que no son objeto, sin id o sin URL, severidades raras y dominios
+  escritos a mano fuera.
+- **La columna lateral enseña un resumen por grupo, no el detalle:** 12 grupos y
+  luego el aviso de cuántos faltan (`plus 40 more groups`). El detalle con las
+  casillas está en el modal, que es lo que abre cada fila.
+- El recuento de la cabecera del modal dice en cuántos **dominios** están los
+  problemas, no cuántos marcadores: `4 problems across 3 hosts`.
+- **Cada zona de la columna tiene un mínimo de 64 px** (`ALTO_MINIMO_PANEL`, el
+  mismo `min-height` del CSS). Si la ventana es tan baja que las cuatro no caben
+  con ese mínimo, la columna entera se desplaza: mejor eso que dejar el árbol de
+  carpetas otra vez en un dedo de alto.
+- **El arrastre del divisor mide el alto de la columna una vez por arrastre**, no
+  por `pointermove`: medirlo en cada movimiento obligaba al navegador a
+  reorganizar la columna (reflow) unas 60 veces por segundo.
+- **La apariencia tiene sus topes en `theme-init.js`** (`APARIENCIA_LIMITES`) y no
+  se inventan desde `app.js`: `pesoDeFicheroBytes` (8 MB, lo que se acepta por el
+  `input` antes de tocarlo), `caracteresDeImagen` (1 500 000 caracteres de la
+  `data:` URL guardada — `localStorage` ronda 5 MB por origen y aquí se guardan
+  caracteres sueltos), `ladoMaximoAlRecomprimir` (1920 px) y
+  `calidadAlRecomprimir` (0.82). Con un fichero que no cabe se avisa
+  (`That picture is too heavy…`) y no se guarda nada a medias.
+- **El recompresión es una mejora, no un arreglo**: si el navegador no tiene
+  `canvas` o la imagen no carga, se deja la `data:` URL de entrada y arriba decide
+  el tope de caracteres. No depende del entorno de pruebas para existir.
+- **El velo de legibilidad está tasado**: de `veloMinimo` (0.1) a `veloMaximo`
+  (0.9), con `veloPorDefecto` (0.55). El mando del HTML va de 10 a 90 de *fuerza*
+  y lo guardado es la vuelta (la opacidad del velo), en centésimas: el slider no
+  necesita más precisión y así lo guardado y lo pintado son el mismo número. **Sin
+  tecla guardada el velo es el valor propio**: la clave ausente de `localStorage`
+  llega como `null` y `Number(null)` es 0, un número finito que el rango colaba en
+  el extremo de abajo (con el velo al mínimo, la foto se veía sin capa y el texto
+  del panel quedaba ilegible).
+- **Sin `theme-init.js` (el arranque se bloquea), `app.js` se queda con los dos
+  temas de siempre y sin imagen propia**: no hay lista prestada donde elegir las
+  opciones nuevas, y el aviso lo cuenta en vez de dejar mandos que no pintan nada.
+
+## Accesibilidad
+
+- Las opciones del buscador son `role="option"` **sin** descendientes
+  interactivos: un `<a>` dentro es ARIA inválido. La etiqueta es un `<span>` y la
+  activación se gestiona en el `<li>`; el foco permanece en el `input` mediante
+  `aria-activedescendant`.
+- Tres regiones vivas (`role="status"`, `aria-live="polite"`) anuncian el número
+  de resultados de búsqueda y los dos totales. Los totales se anuncian desde
+  `updateStats()` y no con `aria-live` sobre el número, porque la animación
+  escribiría cada valor intermedio.
+- **Los modales atrapan el foco y lo devuelven.** `aria-modal="true"` sólo se
+  lo cuenta a los lectores de pantalla: el navegador no impide tabular a los
+  controles de detrás. `trampaDeFoco()` encierra `Tab` / `Shift+Tab` dentro del
+  diálogo, y al cerrarlo el foco vuelve a la ficha o al botón que lo abrió (si
+  no, se caía al `<body>` y quien usa el teclado volvía al principio).
+- Las casillas del árbol de importación usan `indeterminate` para las carpetas
+  marcadas a medias y siempre exponen su estado real (`checked` XOR
+  `indeterminate`), no los dos a la vez.
+- **Los divisores de la columna son separadores de verdad**
+  (`role="separator"`, `aria-valuenow`), se alcanzan con `Tab` y se mueven con
+  las flechas (`Shift` = 32 px): el reparto de las zonas no depende del ratón.
+- **El diálogo de la apariencia es un diálogo de verdad**: `role="dialog"` con
+  `aria-modal="true"`, `aria-labelledby` en el diálogo y en cada grupo de opciones
+  (`ap-tema-titulo`, `ap-acento-titulo` y `ap-fondo-titulo`), `aria-expanded` en
+  el botón de la cabecera y `aria-pressed` en cada opción. `Escape` lo cierra y
+  devuelve el foco al botón que lo abrió; con la cruz pasa lo mismo. El mando de
+  intensidad lleva `aria-valuetext` (`Background strength 70%`) para que un lector
+  no lea un número suelto.
+- **La capa del fondo está fuera del alcance de un lector** (`aria-hidden` en
+  `#fondo-capa`): es un adorno puesto por el usuario, no información.
+
+## Desarrollo
+
+No hay build ni dependencias: son archivos estáticos. Tras editar, recargar en
+`chrome://extensions`.
+
+Comprobaciones rápidas:
+
+```powershell
+node --check app.js          # sintaxis
+node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'))"
+
+# Ayudante nativo: compila y habla el protocolo sin abrir el navegador.
+powershell -ExecutionPolicy Bypass -File .\native-host\install.ps1 -NoRegistry
+powershell -ExecutionPolicy Bypass -File .\native-host\probar-host.ps1
+```
+
+## Pruebas
+
+`test/logica.test.js` carga el `app.js` **real** dentro de un contexto `vm`, con
+un mini-DOM y una API de Chrome simulada, y comprueba el comportamiento
+observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
+
+```powershell
+node test\logica.test.js
+```
+
+Al final imprime el total: hoy son **139 secciones y 1475 comprobaciones**, todas
+en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
+página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
+(qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
+los dos temas de siempre).
+
+Cubre expresamente los bugs que ya estuvieron en este código, y que conviene no
+reintroducir:
+
+| Prueba | Evita reintroducir |
+| --- | --- |
+| Presupuestos de paginación independientes | Que 200+ subcarpetas oculten todos los bookmarks. |
+| "Mostrar más" con append incremental | El repintado completo O(n²) y el foco perdido. |
+| El aviso y su botón son el mismo elemento | Que el botón se recree y el foco caiga al `body`. |
+| La etiqueta dice el próximo tramo real | Que anuncie `PAGINA_CARPETAS` siempre. |
+| Watchdog de importación | Que `importando` se quede en `true` y el panel se congele. |
+| Borrar una carpeta → refresco completo | Contadores inflados y fantasmas en `foldersMap`. |
+| Borrar carpeta con `getSubTree` + `removeTree` + recreación | Que un borrado accidental se lleve subcarpetas y marcadores sin camino de vuelta. |
+| Las carpetas permanentes de Chrome no se intentan borrar | Que `Delete` en *Bookmarks bar* acabe en un error de la API. |
+| La papelera de la cabecera acepta marcadores y carpetas | Que soltar fuera de una carpeta no haga nada. |
+| En modo selección, `Delete` no borra carpetas | Que una sola tecla borre la carpeta enfocada **y** toda la selección de golpe. |
+| El Undo de carpeta migra color y notas al id nuevo | Que la carpeta recuperada salga sin color y sus marcadores sin nota, con entradas huérfanas en `localStorage`. |
+| El respaldo sin `getSubTree` también captura y deshace | Que el camino de respaldo (`getTree` + recorrido) reviente sin haberse probado nunca. |
+| Undo con el padre desaparecido avisa y no crea nada | Que el subárbol se pierda en silencio porque la carpeta contenedora ya no existe. |
+| Una carpeta permanente no se intenta mover | Que arrastrar *Bookmarks bar* acabe en el error genérico de `bookmarks.move`. |
+| Un doble `Delete` rápido sólo borra una vez | Que el segundo `removeTree` falle ("ya no existe") y avise de un fallo que no lo es. |
+| La pila de Undo deshace una a una (y con tope) | Que la segunda acción pise el Undo de la primera, o que una tanda enorme crezca sin límite. |
+| La limpieza de colores espera a la ventana de Undo | Que el color se retire antes de que la restauración pueda migrarlo al id nuevo. |
+| La limpieza de colores no pisa lo ya migrado | Que deshacer y limpiar compitan por la misma entrada y el color se pierda igual. |
+| Al arrancar se barren los colores de ids muertos | Que lo que dejó una página cerrada viva en `localStorage` para siempre. |
+| Una carpeta permanente ni siquiera arrastran | Que el arrastre empiece y acabe en el rechazo (o el error) de `bookmarks.move`. |
+| La papelera explica el camino de teclado | Que un elemento `role="button"` no diga nada al activarse, o que en selección `Delete` no mande la barra. |
+| El Undo de un marcador suelto migra su nota | Que deshacer el borrado devuelva el marcador sin nota, en los tres caminos (`borrar`, rotos y duplicados). |
+| La limpieza de notas espera a la ventana de Undo | Que la nota se retire antes de poder migrarla, o que sin deshacer quede huérfana hasta el tope de 2.000. |
+| La limpieza de notas no pisa lo ya migrado | Que deshacer y limpiar compitan por la misma entrada y la nota migrada desaparezca. |
+| Un doble clic en Undo no deshace dos veces a la vez | Que dos niveles se restauren entrelazados con el botón aceptando otra llamada en vuelo. |
+| `foldersMap` poblado en modo demo | Subcarpetas con `?` en lugar de su recuento. |
+| Apertura con Ctrl+clic / clic medio / Enter | Pestañas `about:blank` en marcadores `chrome://`. |
+| `renderRecent` ordenado por `dateAdded` | Depender de un orden que la API no documenta. |
+| Auto-scroll con guardia de 250 ms | Que el `IntersectionObserver` recorra la lista de golpe. |
+| Repintado dirigido con debounce | Un `getChildren` + `getRecent` por evento. |
+| `role="option"` sin `<a>` dentro | ARIA inválido en el buscador. |
+| Botón atrás/adelante del ratón | Que dos eventos del mismo clic suban dos niveles, o que el "adelante" sobreviva a un cambio de rama. |
+| El observer se suelta al vaciar la rejilla | Que "mostrar más" lance `insertBefore: referencia no hija` con un aviso huérfano. |
+| `nivel.version` sincronizada en la raíz | Que "mostrar más" amplíe sobre un array de carpetas viejo. |
+| Temporizador propio para "recientes" | Que un reordenado se coma el `getRecent` y la lista quede vieja. |
+| `aria-activedescendant` limpio al buscar | Que apunte al resultado de la búsqueda anterior. |
+| La versión visible es la del manifest | Que el número se duplique en el código y se desincronice. |
+| El SVG de respaldo es XML válido | Que un atributo duplicado deje todos los favicons en imagen rota. |
+| Cuentas de Google sin permisos nuevos | Que el panel exija `identity` o `identity.email` para funcionar. |
+| `?authuser=correo` en vez del índice | Que un enlace de Google se abra con la cuenta equivocada. |
+| El árbol se construye sin otro `getTree()` | Que la columna lateral duplique la llamada más cara de la extensión. |
+| Una carpeta plegada pinta una fila | Que 300 subcarpetas se pinten al cargar la página. |
+| `management` como permiso **opcional** | Que instalar la extensión avise de "Manage your apps, extensions, and themes". |
+| Sin permiso no se inventa ninguna extensión | Que la lista se pinte vacía o con datos inventados. |
+| `setEnabled` desde el `click` | Que la API se llame fuera del gesto del usuario y Chrome la rechace. |
+| `uninstall` con `showConfirmDialog: true` | Que se quite una extensión sin que Chrome pida confirmación. |
+| Cancelar la confirmación no quita nada | Que la extensión desapareciera de la lista sin haberlo pedido el usuario. |
+| La propia extensión no se puede quitar ni desactivar | Que el panel se desinstalara a sí mismo en mitad de una sesión. |
+| El `<DL>` raíz no crea una carpeta fantasma | Que TODO el contenido del HTML importado acabe dentro de una carpeta sin nombre. |
+| Los parámetros de seguimiento se quitan, los demás no | Que dos páginas distintas se fusionen, o que un duplicado se cuele al importar. |
+| Los duplicados se descartan dos veces | Que una URL repetida dentro de la propia fuente se importe dos veces. |
+| La importación no pide permisos nuevos | Que la extensión acceda al disco sin que el usuario lo autorice. |
+| El escaneo va directo a las rutas conocidas | Que se recorra todo el árbol y se meta en `node_modules`. |
+| Sin ayudante no se abre ningún selector de carpetas | Que el botón obligue a buscar la carpeta de cada navegador. |
+| Las copias de Firefox son LZ4, no JSON ni gzip | Que Firefox no aparezca en la lista. |
+| La identidad la pone la meta del ayudante | Que haya que deducir el navegador de una ruta relativa de un diálogo. |
+| Si no se encuentra nada, se dice qué se buscó | Que el usuario no sepa si el botón falló o es que no hay nada. |
+| Si el ayudante falla, se avisa con el motivo y no se pisa con otro aviso | Que un fallo de detección se disfrace de "instala el ayudante" sin decir qué pasó. |
+| La instalación del ayudante se enseña directamente | Que haya que desplegar un Setup para ver lo único que hay que hacer una vez. |
+| La lista detectada se cachea en IndexedDB | Que la sección aparezca vacía en cada pestaña nueva. |
+| El `id` lleva el navegador | Que el `Bookmarks` de Edge pise al de Chrome en la lista. |
+| Dos perfiles con el mismo nombre son fuentes distintas | Que dos Firefox de cuentas distintas se pisen por compartir nombre de perfil. |
+| Sin botones por navegador ni rutas que teclear | Que el camino vuelva a ser copiar rutas de `AppData` a mano. |
+| La página no tiene ningún selector de carpetas | Que vuelva la búsqueda manual de carpetas de perfil. |
+| `times.json` no es un backup de Firefox | Que Firefox desaparezca de la lista por un fichero que no es suyo. |
+| El mismo navegador no se lista dos veces | Que Edge aparezca como "Microsoft Edge" y como "Chromium profile" a la vez. |
+| El ayudante sólo acepta `ping` y `detect` | Que una página pueda pedirle una ruta arbitraria del disco. |
+| Los ficheros del ayudante van en trozos de 384 KB | Que un `Bookmarks` grande supere el límite de 1 MB por mensaje y se pierda. |
+| El manifiesto se escribe sin BOM y con el ID real | Que Chrome no encuentre el host aunque esté instalado. |
+| Sin ayudante, el botón enseña la instalación única | Que abra un selector de carpetas o falle en silencio. |
+| Con la marca de «ya funcionó», la detección se reanuda sola al abrir | Que haya que tocar la sección para que se reescanee tras la caché. |
+| Un host con versión vieja se anuncia y enseña a actualizarlo | Que un protocolo desfasado se enseñe como «active» sin más. |
+| La papelera conserva 30 días y restaura notas y colores | Que pasado el Undo de 10 s un borrado sea imposible de recuperar. |
+| Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
+| La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
+| Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |
+| La copia de ajustes se sana campo a campo al importar | Que un fichero a mano cuele un tema inexistente o notas sin tope. |
+| La copia importada reemplaza notas/colores y se persiste | Que restaurar un respaldo fusione duplicados en vez de dejar el equipo como estaba. |
+| La sincronización es opcional y sin bucle | Que se pida `storage` al instalar, o que aplicar lo remoto lo vuelva a subir. |
+| La búsqueda local exige cada token y ordena por título | Que «doc a» no encuentre nada o que el orden sea arbitrario. |
+| El resaltado no distingue acentos y conserva el texto | Que «configuracion» no marque «Configuración» o que el texto se altere. |
+| El panel de atajos lista lo que los manejadores cumplen | Que los atajos existan pero no haya dónde descubrirlos. |
+| El snapshot evita releer el árbol entero en cada uso | Que abrir salud o buscar cueste un `getTree` completo por vez. |
+| El índice normalizado se reconstruye solo al cambiar la versión | Que cada búsqueda pague normalizar miles de títulos y URLs. |
+| `onMoved` dirigido en árboles grandes, sin `getTree` | Que mover un marcador en otra ventana relea 20.000 nodos para pintar dos recuentos. |
+| Guarda anti-deriva entre index.html y el arnés | Que un id nuevo exista solo en un sitio y los tests prueben un DOM que no es el real. |
+| Las secciones viven en scripts clásicos separados | Que `app.js` siga creciendo como monolito sin fronteras claras entre secciones. |
+| El anfitrión puede más que la página del vídeo | Que un `watch?v=` borrado siga apareciendo como "sano" porque la página da 200. |
+| Sin id concreto no hay punto de verificación | Que el 404 de un canal o una lista de reproducción borre algo que está bien. |
+| Los enlaces del árbol salen con su `id` y su ruta | Que un problema no se pudiera borrar: sin id no hay `bookmarks.remove`. |
+| Severidad honesta (403, 5xx, `http:` caído) | Que se borre un marcador por un sitio que solo filtró al robot. |
+| La unidad de la cola es la URL distinta | Que la misma URL en diez carpetas se pida diez veces. |
+| Agrupar con el mismo orden siempre | Que la lista cambie de sitio sola entre dos pasadas. |
+| `fetch` sin cabeceras propias | Que un `User-Agent` "de navegador" dispare el preflight CORS y todos los sitios digan 403. |
+| El cuerpo sólo si el `content-type` es de página | Que un vídeo de 800 MB se baje a la memoria de la pestaña nueva. |
+| `AbortController` sólo cuando hay temporizador | Que una petición colgada se coma la pasada entera, o que se corte antes de tiempo. |
+| Flujo completo con la interfaz de la página | Que el botón siga siendo "comprobar" cuando ya hay problemas que repasar. |
+| La copia guardada vuelve con su fecha | Que una lista de hace 3 días se enseñe como "just now". |
+| `idsDeMarcadoresVivos()` va sin tope | Que el marcador 3001 pareciera borrado y su problema desapareciera de la lista. |
+| Un marcador que ya no está, se avisa | Que se anuncie un éxito de borrado sobre un marcador que ya no existía. |
+| Sin permiso de red no se pide nada | Que salgan peticiones a los sitios sin que Chrome lo haya autorizado. |
+| Parar la pasada a mitad | Que el aviso contara lo que quedaba por comprobar, en vez de lo comprobado. |
+| Cuatro zonas de columna con mínimo y reparto proporcional | Que el árbol de carpetas vuelva a quedarse sin alto en cuanto crezcan las otras secciones. |
+| Arrastrar el divisor respeta el mínimo | Que una zona desaparezca al arrastrar el divisor de más. |
+| El reparto guardado son pesos, no píxeles | Que al reabrir la pestaña (u otra pantalla) la columna salga sin reparto o con huecos. |
+| Una copia de `sidebarPaneles` rota cae a fábrica | Que una entrada corrupta deje la columna sin ninguna zona visible. |
+| Una dirección de casa que no contesta es `red-privada` (aviso) | Que se invite a borrar un marcador que funciona porque el router estaba apagado. |
+| El anfitrión de verificación pide la URL canónica | Que el `utm_source` o el token de sesión de un marcador viajen a Vimeo, SoundCloud o TikTok. |
+| `tituloDePagina` busca en línea y con ventana | Que un cuerpo de 200 000 caracteres con `<title` sueltos bloquee la pestaña (trabajo cuadrático). |
+| Los detalles van recortados a 200 caracteres | Que un rebote kilométrico o un error largo de Chrome llenen la copia de `localStorage`. |
+| `sanearProblemasGuardados` antes de usar la copia | Que una entrada corrupta acabe siendo el id que `bookmarks.remove` intenta borrar. |
+| `refrescoDeProgreso` cuenta `llamadas` y `pintados` | Que la pasada repinte 3 000 veces y la pestaña deje de responder. |
+| Marcar una casilla deja los mismos nodos en pantalla | Que cada clic reconstruya 3 000 filas y el foco caiga al `body`. |
+| Borrar 20 sale en tandas y respeta el orden | Que borrar resultados fuera una espera por marcador, y que el aviso contara mal. |
+| El alto útil de la columna se mide una vez por arrastre | Que cada `pointermove` obligue al navegador a reorganizar la columna. |
+| Coherencia hoja ↔ listas de la apariencia | Que un preset o un tema de la lista no tenga bloque en `styles.css` y el botón enseñe un cuadro vacío. |
+| Los acentos, después de los bloques de tema | Que el acento elegido no pueda con el `--accent-primary` del tema y el panel siga en azul. |
+| El par oscuro de cada acento en `light` y `sepia` | Que un adorno elegante sobre fondo claro deje el texto sin contraste. |
+| Las muestras con sus tokens locales | Que las seis muestras de tema se pinten todas con el color del tema activo. |
+| El interruptor rápido cambia de modo, no de tema | Que volver de Sepia a oscuro se coma el Slate o el Pitch que se estaba usando. |
+| El fondo se aplica antes del primer pintado | El latigazo del color plano y la foto entrando a destiempo en cada pestaña. |
+| `themeWallpaperImage` se sanea al recuperarla | Que lo escrito a mano en `localStorage` se cuele en el CSS de la pestaña nueva. |
+| La lista blanca de la imagen de fondo | Que un PNG con mayúsculas en base64 se descarte, o que un SVG con `<script>`, un `data:text/html` o un payload que cierra el `url("…")` acaben en la hoja. |
+| El tope de largo de la `data:` URL | Que una foto kilométrica se trague el cupo de `localStorage` y la pestaña tarde en abrir. |
+| El mando de intensidad, en enteros y en centésimas | Que el velo guardado salga con colas de coma flotante y el CSS no cuadre con lo probado. |
+| El valor propio del velo cuando la tecla no está escrita | Que `Number(null) === 0` colara el velo en el mínimo del rango: la foto se veía sin capa de legibilidad y el texto del panel quedaba ilegible. |
+| El panel de apariencia con teclado | Que `Escape` deje el foco en un elemento oculto o que no haya forma de cerrarlo. |
+| Quitar y restablecer: sin fondo ni imagen montados | Que apagar el fondo deje la `data:` URL y el atributo puestos. |
+| Sin `theme-init.js`, dos temas y aviso claro | Que los controles ofrezcan opciones que no existen en la hoja. |
+
+Para añadir un caso, copia el patrón de cualquiera de los bloques numerados del
+archivo: `cargar()` monta un sandbox limpio y `leer(ctx, 'expresión')` evalúa
+en él.

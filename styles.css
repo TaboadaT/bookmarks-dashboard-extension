@@ -1,0 +1,3875 @@
+/* =========================================================================
+   Bookmarks Dashboard — styles.css
+   Los colores viven en tokens (:root y un bloque [data-theme="…"] por tema).
+   No usar literales de color fuera de estos bloques: los blancos
+   translúcidos se volvían invisibles en el tema claro.
+   ========================================================================= */
+
+/*
+ * ------------------------------------------------------------ Token de tema
+ *
+ * Un tema es SU MAPA DE TOKENS: `data-theme` en el <html> elige el bloque y
+ * ningún selector de componente necesita saber qué tema hay detrás. Los temas
+ * nuevos se añaden aquí, sin tocar el resto de la hoja.
+ *
+ * CADA TEMA DECLARA SUS TRIPLES RGB (--bg-*-rgb) y de ahí se compone el color
+ * plano (:root, más abajo). Con fondo de pantalla los paneles necesitan ese
+ * mismo color con transparencia; sin los triples habría que duplicar el color
+ * de cada tema dos veces, y ahí es donde los temas se descuadran.
+ *
+ * ORDEN EN LA HOJA (los tests de coherencia lo comprueban):
+ *   1) :root, que aporta la composición de superficies y el tema de respaldo.
+ *   2) Un bloque [data-theme] por tema.
+ *   3) Los acentos, DESPUÉS de los temas: comparten especificidad y gana el
+ *      que va más tarde. Si se sube este bloque, el acento elegido por el
+ *      usuario deja de poder con el acento propio del tema.
+ */
+
+:root {
+    /* Superficies: se componen con el triple que aporte el tema activo. Con
+       --panel-alpha a 1 el color queda sólido (como siempre); con fondo de
+       pantalla el valor sube y los paneles se vuelven translúcidos. */
+    --panel-alpha: 1;
+    --panel-hover-alpha: 1;
+    --bg-base: rgb(var(--bg-base-rgb));
+    --bg-panel: rgba(var(--bg-panel-rgb), var(--panel-alpha));
+    --bg-panel-hover: rgba(var(--bg-panel-hover-rgb), var(--panel-hover-alpha));
+
+    /* Capa de fondo de pantalla (ver .fondo-capa más abajo).
+       --fondo-image lo fija el propio usuario con su imagen (CSSOM) o lo aporta
+       un preset por atributo; --fondo-velo es el velo de legibilidad. */
+    --fondo-image: none;
+    --fondo-veil-alpha: 0.55;
+    --fondo-velo: rgba(var(--bg-base-rgb), var(--fondo-veil-alpha));
+
+    /* Respaldo: el tema de siempre, por si el <html> no llegara con atributo
+       (la hoja pinta aunque theme-init.js se quede bloqueado). */
+    --bg-base-rgb: 17, 18, 23;
+    --bg-panel-rgb: 24, 27, 31;
+    --bg-panel-hover-rgb: 30, 34, 40;
+    --bg-subtle: rgba(255, 255, 255, 0.02);
+    --bg-chip: rgba(255, 255, 255, 0.05);
+
+    /* Texto */
+    --text-primary: #e0e0e0;
+    --text-secondary: #8e99a4;
+
+    /* Bordes */
+    --border-color: #2c3235;
+    --border-hover: #4a5568;
+
+    /* Acentos (el color de adorno elegido con data-accent) */
+    --accent-primary: #3274d9;
+    --accent-primary-light: #5794f2;
+    --accent-orange: #ff9830;
+
+    /* Foco */
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(87, 148, 242, 0.35);
+
+    --panel-radius: 4px;
+    --transition-speed: 0.2s;
+}
+
+/* Midnight: el tema de siempre. Tal cual estaba antes de los presets. */
+[data-theme="dark"] {
+    color-scheme: dark;
+
+    --bg-base-rgb: 17, 18, 23;
+    --bg-panel-rgb: 24, 27, 31;
+    --bg-panel-hover-rgb: 30, 34, 40;
+    --bg-subtle: rgba(255, 255, 255, 0.02);
+    --bg-chip: rgba(255, 255, 255, 0.05);
+
+    --text-primary: #e0e0e0;
+    --text-secondary: #8e99a4;
+
+    --border-color: #2c3235;
+    --border-hover: #4a5568;
+
+    --accent-primary: #3274d9;
+    --accent-primary-light: #5794f2;
+    --accent-orange: #ff9830;
+
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(87, 148, 242, 0.35);
+}
+
+/* Paper: el tema claro de siempre. */
+[data-theme="light"] {
+    color-scheme: light;
+
+    --bg-base-rgb: 244, 245, 245;
+    --bg-panel-rgb: 255, 255, 255;
+    --bg-panel-hover-rgb: 249, 249, 249;
+    --bg-subtle: rgba(0, 0, 0, 0.02);
+    --bg-chip: rgba(0, 0, 0, 0.05);
+
+    --text-primary: #24292e;
+    --text-secondary: #586069;
+
+    --border-color: #e1e4e8;
+    --border-hover: #cbd0d6;
+
+    --accent-primary: #1f5fbf;
+    --accent-primary-light: #2f6fd0;
+    --accent-orange: #f66a0a;
+
+    --focus-ring: #2f6fd0;
+    --focus-shadow: rgba(47, 111, 208, 0.3);
+}
+
+/* Pitch: negro puro. Para pantallas OLED y para quien quiere menos luz. */
+[data-theme="pitch"] {
+    color-scheme: dark;
+
+    --bg-base-rgb: 0, 0, 0;
+    --bg-panel-rgb: 11, 12, 14;
+    --bg-panel-hover-rgb: 19, 21, 24;
+    --bg-subtle: rgba(255, 255, 255, 0.03);
+    --bg-chip: rgba(255, 255, 255, 0.07);
+
+    --text-primary: #d6d9dc;
+    --text-secondary: #868d96;
+
+    --border-color: #23272c;
+    --border-hover: #39424c;
+
+    --accent-primary: #3b7dd9;
+    --accent-primary-light: #63a0f5;
+    --accent-orange: #ffa045;
+
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(99, 160, 245, 0.35);
+}
+
+/* Slate: azul acero. Menos negro que Midnight y más luz entre paneles. */
+[data-theme="slate"] {
+    color-scheme: dark;
+
+    --bg-base-rgb: 30, 35, 44;
+    --bg-panel-rgb: 39, 45, 55;
+    --bg-panel-hover-rgb: 48, 55, 68;
+    --bg-subtle: rgba(255, 255, 255, 0.03);
+    --bg-chip: rgba(255, 255, 255, 0.06);
+
+    --text-primary: #dde3ea;
+    --text-secondary: #99a4b3;
+
+    --border-color: #3c4553;
+    --border-hover: #566274;
+
+    --accent-primary: #4f8ff0;
+    --accent-primary-light: #7cabf7;
+    --accent-orange: #ffa051;
+
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(124, 171, 247, 0.35);
+}
+
+/* Sepia: papel cálido con tinta marrón. Baja el contraste sin volverse gris. */
+[data-theme="sepia"] {
+    color-scheme: light;
+
+    --bg-base-rgb: 246, 240, 230;
+    --bg-panel-rgb: 255, 253, 248;
+    --bg-panel-hover-rgb: 250, 245, 236;
+    --bg-subtle: rgba(80, 60, 30, 0.04);
+    --bg-chip: rgba(80, 60, 30, 0.08);
+
+    --text-primary: #3a3226;
+    --text-secondary: #6d6152;
+
+    --border-color: #e0d8c6;
+    --border-hover: #c8bda5;
+
+    --accent-primary: #1f5fbf;
+    --accent-primary-light: #2f6fd0;
+    --accent-orange: #d4630a;
+
+    --focus-ring: #2f6fd0;
+    --focus-shadow: rgba(47, 111, 208, 0.3);
+}
+
+/* Forest: verde oscuro, tirando a bosque por la tarde. */
+[data-theme="forest"] {
+    color-scheme: dark;
+
+    --bg-base-rgb: 12, 22, 18;
+    --bg-panel-rgb: 18, 31, 26;
+    --bg-panel-hover-rgb: 25, 41, 34;
+    --bg-subtle: rgba(210, 255, 230, 0.03);
+    --bg-chip: rgba(210, 255, 230, 0.07);
+
+    --text-primary: #d8e3dc;
+    --text-secondary: #8ba396;
+
+    --border-color: #294035;
+    --border-hover: #3f5c4d;
+
+    --accent-primary: #38b26f;
+    --accent-primary-light: #5fce8d;
+    --accent-orange: #ff9d4d;
+
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(95, 206, 141, 0.35);
+}
+
+/*
+ * --------------------------------------------------------------- Los acentos
+ *
+ * `data-accent` elige el color de adorno (botones, bote del buscador, chip de
+ * selección, foco y enlaces). Se pinta con un mapa aparte para que un tema no
+ * tenga que llevar cinco variantes de su acento.
+ *
+ * Van DESPUÉS de los bloques de tema: ambos miden (0,1,0) y gana el último.
+ * Antes del arreglo de orden, el acento del tema se comía al elegido.
+ */
+
+[data-accent="blue"] {
+    --accent-primary: #3274d9;
+    --accent-primary-light: #5794f2;
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(87, 148, 242, 0.35);
+}
+
+[data-accent="teal"] {
+    --accent-primary: #16a29a;
+    --accent-primary-light: #38c9bc;
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(56, 201, 188, 0.35);
+}
+
+[data-accent="green"] {
+    --accent-primary: #2f9e5f;
+    --accent-primary-light: #57c37f;
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(87, 195, 127, 0.35);
+}
+
+[data-accent="purple"] {
+    --accent-primary: #7c56d9;
+    --accent-primary-light: #a37cf2;
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(163, 124, 242, 0.35);
+}
+
+[data-accent="pink"] {
+    --accent-primary: #d6478f;
+    --accent-primary-light: #f36fb0;
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(243, 111, 176, 0.35);
+}
+
+[data-accent="amber"] {
+    --accent-primary: #c9792b;
+    --accent-primary-light: #f0a44f;
+    --focus-ring: var(--accent-primary-light);
+    --focus-shadow: rgba(240, 164, 79, 0.35);
+}
+
+/*
+ * En tema claro el acento del modo oscuro desaparece sobre el panel blanco, así
+ * que cada acento lleva su par más oscuro para los dos temas claros. Esos pares
+ * van DESPUÉS de los acentos oscuros para poder con ellos en el mismo sitio.
+ */
+[data-theme="light"][data-accent="blue"],
+[data-theme="sepia"][data-accent="blue"] {
+    --accent-primary: #1f5fbf;
+    --accent-primary-light: #2f6fd0;
+    --focus-ring: #2f6fd0;
+    --focus-shadow: rgba(47, 111, 208, 0.3);
+}
+
+[data-theme="light"][data-accent="teal"],
+[data-theme="sepia"][data-accent="teal"] {
+    --accent-primary: #0f7d76;
+    --accent-primary-light: #0f8f86;
+    --focus-ring: #0f8f86;
+    --focus-shadow: rgba(15, 143, 134, 0.3);
+}
+
+[data-theme="light"][data-accent="green"],
+[data-theme="sepia"][data-accent="green"] {
+    --accent-primary: #1e7d46;
+    --accent-primary-light: #22874c;
+    --focus-ring: #22874c;
+    --focus-shadow: rgba(34, 135, 76, 0.3);
+}
+
+[data-theme="light"][data-accent="purple"],
+[data-theme="sepia"][data-accent="purple"] {
+    --accent-primary: #5b34b8;
+    --accent-primary-light: #6339c6;
+    --focus-ring: #6339c6;
+    --focus-shadow: rgba(99, 57, 198, 0.3);
+}
+
+[data-theme="light"][data-accent="pink"],
+[data-theme="sepia"][data-accent="pink"] {
+    --accent-primary: #a82562;
+    --accent-primary-light: #b52a6a;
+    --focus-ring: #b52a6a;
+    --focus-shadow: rgba(181, 42, 106, 0.3);
+}
+
+[data-theme="light"][data-accent="amber"],
+[data-theme="sepia"][data-accent="amber"] {
+    --accent-primary: #9a5a15;
+    --accent-primary-light: #a76217;
+    --focus-ring: #a76217;
+    --focus-shadow: rgba(167, 98, 23, 0.3);
+}
+
+/* ------------------------------------------------------------------ Base */
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    /* Sin @font-face remoto: se usa la pila del sistema (render inmediato y sin red). */
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background-color: var(--bg-base);
+    color: var(--text-primary);
+    transition: background-color var(--transition-speed), color var(--transition-speed);
+    min-height: 100vh;
+}
+
+/* Utilidad de ocultación (sustituye a los estilos inline). */
+.is-hidden {
+    display: none !important;
+}
+
+/*
+ * Sólo para lectores de pantalla: invisible en pantalla y fuera del flujo, pero
+ * presente en el árbol de accesibilidad. Necesaria para las regiones vivas que
+ * anuncian resultados de búsqueda y totales sin mover el foco.
+ */
+.sr-only {
+    position: absolute !important;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* Foco visible para navegación por teclado. */
+a:focus-visible,
+button:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+    border-radius: var(--panel-radius);
+}
+
+.dashboard-container {
+    max-width: 1400px;
+    margin: 0 auto;
+    padding: 20px;
+}
+
+/* ---------------------------------------------------------------- Header */
+
+.dashboard-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 24px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.header-title {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.header-title h1 {
+    font-size: 20px;
+    font-weight: 600;
+}
+
+.header-icon {
+    color: var(--accent-primary-light);
+    flex-shrink: 0;
+}
+
+/* ------------------------------------------------------------ Search bar */
+
+.header-search-wrapper {
+    position: relative;
+    flex: 1;
+    max-width: 500px;
+    margin: 0 24px;
+    display: flex;
+    align-items: center;
+}
+
+.search-icon {
+    position: absolute;
+    left: 12px;
+    color: var(--text-secondary);
+    pointer-events: none;
+}
+
+.header-search-input {
+    width: 100%;
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    padding: 8px 30px 8px 36px;
+    border-radius: var(--panel-radius);
+    font-family: inherit;
+    font-size: 14px;
+    transition: border-color var(--transition-speed), box-shadow var(--transition-speed);
+}
+
+.header-search-input:focus {
+    outline: none;
+    border-color: var(--accent-primary-light);
+    box-shadow: 0 0 0 2px var(--focus-shadow);
+}
+
+.search-results-dropdown {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    margin-top: 4px;
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: var(--panel-radius);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    list-style: none;
+    max-height: 400px;
+    overflow-y: auto;
+    z-index: 100;
+    display: none;
+}
+
+.search-results-dropdown.active {
+    display: block;
+}
+
+.search-results-dropdown li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-color);
+    cursor: pointer;
+}
+
+.search-results-dropdown li:last-child {
+    border-bottom: none;
+}
+
+.search-results-dropdown li:hover,
+.search-results-dropdown li.is-selected {
+    background-color: var(--bg-panel-hover);
+}
+
+.search-results-dropdown li.search-empty {
+    justify-content: center;
+    color: var(--text-secondary);
+    cursor: default;
+}
+
+/*
+ * Las opciones del desplegable ya no son <a>: role="option" no admite
+ * descendientes interactivos (ARIA inválido), así que la etiqueta es un <span>
+ * y la activación se gestiona en el <li>.
+ */
+.search-option-label {
+    color: var(--text-primary);
+    text-decoration: none;
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    min-width: 0;
+}
+
+.search-results-dropdown li[role="option"]:hover .search-option-label,
+.search-results-dropdown li[role="option"].is-selected .search-option-label {
+    color: var(--accent-primary-light);
+}
+
+.resultado-marca {
+    background: transparent;
+    color: var(--accent-primary);
+    font-weight: 600;
+}
+
+/* ----------------------------------------------------------- Theme switch */
+
+.theme-switch-wrapper {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.theme-icon {
+    font-size: 16px;
+}
+
+.theme-switch {
+    position: relative;
+    display: inline-block;
+    width: 44px;
+    height: 24px;
+    flex-shrink: 0;
+}
+
+.theme-switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.slider {
+    position: absolute;
+    cursor: pointer;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: var(--border-hover);
+    transition: background-color 0.4s;
+}
+
+.slider::before {
+    position: absolute;
+    content: "";
+    height: 18px;
+    width: 18px;
+    left: 3px;
+    bottom: 3px;
+    background-color: #ffffff;
+    transition: transform 0.4s;
+}
+
+/* Selector acotado al switch: antes era global (input:checked + .slider). */
+.theme-switch input:checked + .slider {
+    background-color: var(--accent-primary);
+}
+
+.theme-switch input:checked + .slider::before {
+    transform: translateX(20px);
+}
+
+.theme-switch input:focus-visible + .slider {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+
+.slider.round {
+    border-radius: 24px;
+}
+
+.slider.round::before {
+    border-radius: 50%;
+}
+
+/* ------------------------------------------------------------ Grid layout */
+
+.dashboard-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    grid-auto-rows: minmax(100px, auto);
+    gap: 16px;
+}
+
+/* ---------------------------------------------------------------- Panels */
+
+.panel {
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: var(--panel-radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    transition: transform var(--transition-speed), border-color var(--transition-speed);
+}
+
+.panel:hover {
+    border-color: var(--border-hover);
+    transform: translateY(-2px);
+}
+
+.panel-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 12px;
+}
+
+/* ------------------------------------------------------------ Stat panels */
+
+.stat-panel {
+    grid-column: span 1;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+}
+
+.stat-value {
+    font-size: 48px;
+    font-weight: 700;
+    color: var(--accent-primary-light);
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+}
+
+.stat-sparkline {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 4px;
+}
+
+.stat-sparkline.green { background-color: var(--accent-primary-light); }
+.stat-sparkline.orange { background-color: var(--accent-orange); }
+
+/* ---------------------------------------------------------- Recent panel */
+
+/*
+ * Antes: grid-column: span 2 + grid-row: span 2. Ese span de 2 filas dejaba
+ * las celdas de la fila 2 (columnas 1-2) completamente vacías, porque el
+ * panel principal necesita las 4 columnas y no cabía en la fila 2.
+ */
+.recent-panel {
+    grid-column: span 2;
+}
+
+.bookmark-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    max-height: 300px;
+}
+
+.bookmark-list li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px;
+    border-radius: 4px;
+    background-color: var(--bg-subtle);
+    transition: background-color 0.2s;
+}
+
+.bookmark-list li:hover {
+    background-color: var(--bg-panel-hover);
+}
+
+.bookmark-list li.empty-state,
+.bookmark-list li.empty-state:hover {
+    background-color: transparent;
+    justify-content: center;
+    text-align: center;
+}
+
+.bookmark-list a {
+    color: var(--text-primary);
+    text-decoration: none;
+    font-size: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    min-width: 0;
+}
+
+.bookmark-list a:hover {
+    color: var(--accent-primary-light);
+    text-decoration: underline;
+}
+
+.favicon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------- Main panel */
+
+.main-panel {
+    grid-column: span 4;
+}
+
+.panel-header-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    margin-bottom: 12px;
+}
+
+.panel-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.panel-header-row .panel-title {
+    margin-bottom: 0;
+}
+
+/* ------------------------------------------------------------- Breadcrumb */
+
+.breadcrumb {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    min-width: 0;
+}
+
+.breadcrumb:empty {
+    display: none;
+}
+
+.breadcrumb-item {
+    appearance: none;
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: var(--text-secondary);
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.breadcrumb-item:hover {
+    color: var(--accent-primary-light);
+}
+
+.breadcrumb-item.is-current {
+    color: var(--text-primary);
+    font-weight: 600;
+    text-decoration: none;
+    cursor: default;
+}
+
+.breadcrumb-sep {
+    color: var(--text-secondary);
+    opacity: 0.6;
+}
+
+/* ------------------------------------------------------------ Back button */
+
+.back-button {
+    appearance: none;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    padding: 4px 12px;
+    border-radius: var(--panel-radius);
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    transition: background-color 0.2s, color 0.2s;
+}
+
+.back-button:hover {
+    background-color: var(--bg-panel-hover);
+    color: var(--text-primary);
+}
+
+/* ---------------------------------------------------- Columna lateral / árbol */
+
+.dashboard-body {
+    display: grid;
+    grid-template-columns: 264px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+}
+
+/* Colapsada: la columna se reduce a un raíl con el botón de expandir. */
+.dashboard-body.is-sidebar-colapsada {
+    grid-template-columns: 40px minmax(0, 1fr);
+}
+
+.sidebar {
+    position: sticky;
+    top: 16px;
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 32px);
+    max-height: calc(100vh - 32px);
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    overflow-x: hidden;
+    /* Si la ventana es tan baja que no caben los cuatro mínimos, la columna
+       entera se desplaza en vez de recortar una zona. */
+    overflow-y: auto;
+}
+
+/*
+ * Una zona = una sección de la columna. Se reparten con `flex-grow`, que pone
+ * app.js desde los pesos guardados, así que al cambiar el alto de la ventana
+ * ninguna se queda sin sitio. El mínimo es el mismo que ALTO_MINIMO_PANEL y
+ * evita que una zona desaparezca al arrastrar el divisor de al lado.
+ */
+.sidebar-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 64px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+/* El divisor es la zona de agarre: 8 px de alto, línea fina en el centro. */
+.sidebar-divisor {
+    position: relative;
+    flex: 0 0 8px;
+    cursor: row-resize;
+    touch-action: none;
+}
+
+.sidebar-divisor::before {
+    content: "";
+    position: absolute;
+    top: 3px;
+    right: 12px;
+    left: 12px;
+    height: 2px;
+    border-radius: 1px;
+    background-color: var(--border-color);
+    transition: background-color 0.15s;
+}
+
+.sidebar-divisor:hover::before,
+.sidebar-divisor:focus-visible::before,
+.sidebar-divisor.is-arrastrando::before {
+    background-color: var(--accent-primary);
+}
+
+.sidebar-divisor:focus-visible {
+    outline: none;
+}
+
+.dashboard-body.is-sidebar-colapsada .sidebar-title,
+.dashboard-body.is-sidebar-colapsada .folder-tree {
+    display: none;
+}
+
+/* Plegada sólo queda el raíl con el botón: las demás zonas y sus divisores
+   desaparecen (el reparto guardado se aplica igual al volver a abrir). */
+.dashboard-body.is-sidebar-colapsada .sidebar-panel {
+    display: none;
+}
+
+.dashboard-body.is-sidebar-colapsada .sidebar-panel:first-of-type {
+    display: flex;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.dashboard-body.is-sidebar-colapsada .sidebar-divisor {
+    display: none;
+}
+
+.sidebar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex: 0 0 auto;
+    padding: 10px 10px 8px 12px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.dashboard-body.is-sidebar-colapsada .sidebar-head {
+    justify-content: center;
+    padding: 10px 0;
+}
+
+.sidebar-title {
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.sidebar-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.sidebar-toggle:hover {
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+}
+
+/*
+ * El árbol ocupa lo que le deja su panel y se desplaza dentro: la cabecera
+ * "Folders" se queda quieta arriba. Las demás listas hacen lo mismo dentro de
+ * su zona (ver .sidebar-panel).
+ */
+.folder-tree {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 6px 6px 10px;
+}
+
+.tree-vacio {
+    padding: 10px 6px;
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.tree-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+/* Cada nivel anidado suma su propio sangrado: no hace falta un estilo inline
+ * con la profundidad (la CSP bloquea los atributos style). */
+.tree-list .tree-list {
+    padding-left: 13px;
+}
+
+.tree-row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 2px;
+    border-radius: 4px;
+}
+
+.tree-row:hover {
+    background-color: var(--bg-panel-hover);
+}
+
+.tree-row.is-actual {
+    background-color: var(--bg-chip);
+}
+
+.tree-row.is-actual .tree-name {
+    color: var(--accent-primary-light);
+    font-weight: 600;
+}
+
+.tree-twisty {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 1;
+    cursor: pointer;
+    transition: transform var(--transition-speed);
+}
+
+.tree-twisty.is-expandido {
+    transform: rotate(90deg);
+}
+
+.tree-twisty:disabled {
+    opacity: 0.25;
+    cursor: default;
+}
+
+.tree-name {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 4px;
+    background: none;
+    border: none;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.tree-name:hover {
+    color: var(--accent-primary-light);
+}
+
+.tree-count {
+    flex-shrink: 0;
+    padding: 0 5px;
+    border-radius: 8px;
+    background-color: var(--bg-chip);
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 15px;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------- Sección de extensiones (sidebar) */
+
+/* La línea de separación la dibuja el divisor (.sidebar-divisor), no la
+   cabecera: si no, salían dos rayas a 8 px una de otra. */
+.sidebar-head-ext {
+    border-top: none;
+}
+
+.sidebar-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.sidebar-icon-btn:hover {
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+}
+
+/* La lista llena su zona; el desplazamiento lo lleva ella dentro del panel.
+   El mínimo evita que, con la zona en su tope, la lista quede en 0 px y su
+   contenido no se pueda ni ver ni alcanzar. */
+.ext-list {
+    flex: 1 1 auto;
+    min-height: 64px;
+    overflow-y: auto;
+    padding: 6px 6px 4px;
+}
+
+/* Colapsada: la lista y el pie se van; sólo queda el botón de refresco. */
+.dashboard-body.is-sidebar-colapsada .ext-list,
+.dashboard-body.is-sidebar-colapsada .ext-pie {
+    display: none;
+}
+
+.ext-fila {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px;
+    border-radius: 4px;
+}
+
+.ext-fila:hover {
+    background-color: var(--bg-panel-hover);
+}
+
+.ext-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: var(--text-secondary);
+}
+
+.ext-fila.is-habilitada .ext-icon {
+    color: var(--accent-primary-light);
+}
+
+.ext-nombre {
+    flex: 1;
+    min-width: 0;
+    padding: 2px 3px;
+    background: none;
+    border: none;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12px;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.ext-nombre:hover {
+    color: var(--accent-primary-light);
+}
+
+.ext-fila.is-deshabilitada .ext-nombre {
+    color: var(--text-secondary);
+}
+
+.ext-etiqueta {
+    flex-shrink: 0;
+    padding: 0 5px;
+    border-radius: 8px;
+    background-color: var(--bg-chip);
+    color: var(--text-secondary);
+    font-size: 9px;
+    line-height: 15px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+/* Interruptor por extensión (activar / desactivar). */
+.ext-switch {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.ext-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.ext-slider {
+    display: block;
+    width: 26px;
+    height: 14px;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 7px;
+    background-color: var(--bg-chip);
+    cursor: pointer;
+    transition: background-color var(--transition-speed), border-color var(--transition-speed);
+}
+
+.ext-slider::before {
+    content: '';
+    display: block;
+    width: 10px;
+    height: 10px;
+    margin-top: 1px;
+    margin-left: 1px;
+    border-radius: 50%;
+    background-color: var(--text-secondary);
+    transition: transform var(--transition-speed), background-color var(--transition-speed);
+}
+
+.ext-switch input:checked + .ext-slider {
+    background-color: var(--accent-primary);
+    border-color: var(--accent-primary);
+}
+
+.ext-switch input:checked + .ext-slider::before {
+    transform: translateX(12px);
+    background-color: #ffffff;
+}
+
+.ext-switch input:disabled + .ext-slider {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.ext-switch input:focus-visible + .ext-slider {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+
+/* Aviso cuando falta el permiso "management" (o cuando no se puede usar). */
+.ext-aviso {
+    padding: 6px 6px 8px;
+}
+
+.ext-aviso-titulo {
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.ext-aviso-texto {
+    margin-top: 3px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.45;
+}
+
+.ext-aviso-boton {
+    margin-top: 8px;
+    padding: 5px 10px;
+    border: 1px solid var(--accent-primary);
+    border-radius: 4px;
+    background-color: var(--accent-primary);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.ext-aviso-boton:hover {
+    background-color: var(--accent-primary-light);
+    border-color: var(--accent-primary-light);
+}
+
+.ext-aviso-boton.is-neutro {
+    background-color: transparent;
+    border-color: var(--border-color);
+    color: var(--text-primary);
+}
+
+.ext-aviso-boton.is-neutro:hover {
+    background-color: var(--bg-chip);
+    border-color: var(--border-hover);
+}
+
+/* Pie de la sección: búsqueda en la tienda y página de extensiones. */
+.ext-pie {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-top: 1px solid var(--border-color);
+}
+
+.ext-buscar-form {
+    display: flex;
+    gap: 6px;
+}
+
+.ext-buscar {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    background-color: var(--bg-base);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11px;
+}
+
+.ext-buscar:focus {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+
+.ext-pie-btn {
+    padding: 5px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.ext-pie-btn:hover {
+    background-color: var(--bg-panel-hover);
+    border-color: var(--border-hover);
+}
+
+.ext-pie-btn-ancho {
+    width: 100%;
+}
+
+/* --------------------------------------------------- Modal de detalle (ext) */
+
+.ext-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background-color: rgba(0, 0, 0, 0.55);
+}
+
+.ext-modal {
+    width: min(540px, 100%);
+    max-height: 82vh;
+    overflow-y: auto;
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.ext-modal-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.ext-modal-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    color: var(--accent-primary-light);
+}
+
+.ext-modal-titulos {
+    flex: 1;
+    min-width: 0;
+}
+
+.ext-modal-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.ext-modal-sub {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.ext-modal-cerrar {
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.ext-modal-cerrar:hover {
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+}
+
+.ext-modal-body {
+    padding: 12px 16px;
+}
+
+.ext-dato {
+    display: flex;
+    gap: 10px;
+    padding: 4px 0;
+    font-size: 12px;
+}
+
+.ext-dato-clave {
+    flex: 0 0 132px;
+    color: var(--text-secondary);
+}
+
+.ext-dato-valor {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+
+.ext-dato-valor.is-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+}
+
+.ext-dato-valor.is-apagado {
+    color: var(--text-secondary);
+}
+
+.ext-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.ext-tag {
+    padding: 1px 6px;
+    border-radius: 8px;
+    background-color: var(--bg-chip);
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 16px;
+    overflow-wrap: anywhere;
+}
+
+.ext-modal-seccion {
+    margin: 12px 0 4px;
+    color: var(--text-secondary);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.ext-modal-acciones {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--border-color);
+}
+
+.ext-accion {
+    padding: 6px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.ext-accion:hover {
+    background-color: var(--bg-panel-hover);
+    border-color: var(--border-hover);
+}
+
+.ext-accion.is-principal {
+    background-color: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: #ffffff;
+}
+
+.ext-accion.is-principal:hover {
+    background-color: var(--accent-primary-light);
+    border-color: var(--accent-primary-light);
+}
+
+.ext-accion.is-peligro {
+    color: var(--accent-orange);
+    border-color: var(--accent-orange);
+    background-color: transparent;
+}
+
+.ext-accion.is-peligro:hover {
+    background-color: var(--accent-orange);
+    color: #111217;
+}
+
+/* ------------------------------------- Marcadores de otros navegadores */
+
+.sidebar-head-import {
+    border-top: none;
+}
+
+.imp-list {
+    flex: 1 1 auto;
+    min-height: 64px;
+    overflow-y: auto;
+    padding: 6px 6px 4px;
+}
+
+.dashboard-body.is-sidebar-colapsada .imp-list {
+    display: none;
+}
+
+.imp-fila {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 4px 4px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-primary);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.imp-fila:hover {
+    background-color: var(--bg-panel-hover);
+}
+
+.imp-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    border-radius: 4px;
+    background-color: var(--bg-chip);
+    color: var(--text-secondary);
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.imp-datos {
+    flex: 1;
+    min-width: 0;
+}
+
+.imp-nombre {
+    display: block;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.imp-detalle {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.imp-count {
+    flex-shrink: 0;
+    padding: 0 5px;
+    border-radius: 8px;
+    background-color: var(--bg-chip);
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 15px;
+    font-variant-numeric: tabular-nums;
+}
+
+.imp-vacio {
+    padding: 6px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+/* Estado de la carpeta autorizada (detección automática). */
+.imp-estado {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    padding: 6px 6px 0;
+}
+
+/*
+ * Detección de navegadores.
+ *
+ * Un solo botón, porque no hay nada que buscar: la carpeta se autoriza una
+ * vez y a partir de ahí el escaneo es automático. Se oculta con `.is-hidden`
+ * cuando el permiso ya está concedido (entonces el mando pasa al "Rescan" de
+ * la línea de estado).
+ */
+.imp-deteccion {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 6px 2px;
+}
+
+.imp-detectar {
+    width: 100%;
+    padding: 7px 8px;
+    border: 1px solid var(--accent-primary);
+    border-radius: 4px;
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.imp-detectar:hover:not(:disabled) {
+    background-color: var(--bg-panel-hover);
+    border-color: var(--accent-primary-light);
+}
+
+.imp-detectar:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+
+.imp-detectar:disabled {
+    cursor: progress;
+    opacity: 0.7;
+}
+
+.imp-deteccion-nota {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 1.45;
+}
+
+.imp-deteccion-nota code {
+    font-size: 9.5px;
+    padding: 0 2px;
+    border-radius: 3px;
+    background: var(--bg-chip);
+}
+
+/* Estado del ayudante nativo: una línea y, si hace falta, la instalación. */
+.imp-ayudante {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 5px 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: var(--bg-chip);
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 1.4;
+}
+
+/* Sin estado todavía (antes del primer ping) no ocupa sitio. */
+.imp-ayudante:empty {
+    display: none;
+}
+
+.imp-ayudante-estado {
+    color: var(--text-secondary);
+}
+
+.imp-ayudante-acciones {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.imp-ayudante-btn {
+    padding: 2px 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 9.5px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.imp-ayudante-btn:hover {
+    background: var(--bg-panel-hover);
+    border-color: var(--border-hover);
+}
+
+.imp-ayudante-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+
+.imp-ayudante-pasos {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 9.5px;
+}
+
+.imp-ayudante-cmd {
+    margin: 0;
+    padding: 5px 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background: var(--bg-base);
+    color: var(--text-primary);
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 9px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    word-break: break-all;
+    /* Un clic selecciona el comando entero: se puede copiar a mano. */
+    user-select: all;
+}
+
+.imp-estado-texto {
+    flex: 1 1 100%;
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 1.4;
+}
+
+.imp-estado-cuando {
+    flex: 1;
+    color: var(--text-secondary);
+    font-size: 9px;
+    font-variant-numeric: tabular-nums;
+}
+
+.imp-estado-btn {
+    padding: 2px 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 10px;
+    cursor: pointer;
+}
+
+.imp-estado-btn:hover {
+    background-color: var(--bg-panel-hover);
+    border-color: var(--border-hover);
+}
+
+.imp-vacio code {
+    color: var(--text-primary);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10px;
+}
+
+.imp-aviso {
+    padding: 6px;
+    color: var(--text-secondary);
+    font-size: 10px;
+    line-height: 1.5;
+}
+
+/* ------------------------------------------------- Explorador de importación */
+
+.imp-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background-color: rgba(0, 0, 0, 0.55);
+}
+
+.imp-modal {
+    width: min(720px, 100%);
+    max-height: 84vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.imp-modal-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.imp-modal-titulos {
+    flex: 1;
+    min-width: 0;
+}
+
+.imp-modal-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.imp-modal-sub {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.imp-modal-cerrar {
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.imp-modal-cerrar:hover {
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+}
+
+.imp-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 8px 10px;
+}
+
+.imp-arbol {
+    display: flex;
+    flex-direction: column;
+}
+
+.imp-hijos {
+    display: flex;
+    flex-direction: column;
+    padding-left: 16px;
+}
+
+.imp-nodo {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 3px;
+    border-radius: 4px;
+}
+
+.imp-nodo:hover {
+    background-color: var(--bg-panel-hover);
+}
+
+.imp-nodo.is-padre {
+    font-weight: 600;
+}
+
+.imp-check {
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--accent-primary);
+    cursor: pointer;
+}
+
+.imp-twisty {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 9px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.imp-twisty.is-expandido {
+    transform: rotate(90deg);
+}
+
+.imp-twisty:disabled {
+    opacity: 0.25;
+    cursor: default;
+}
+
+.imp-etiqueta {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+/* Los marcadores del otro navegador se abren en una pestaña nueva. */
+.imp-etiqueta-enlace {
+    color: inherit;
+    text-decoration: none;
+}
+
+.imp-etiqueta-enlace:hover {
+    text-decoration: underline;
+}
+
+.imp-url {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-secondary);
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.imp-marca {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-size: 10px;
+}
+
+.imp-marca.is-nuevo {
+    color: var(--accent-primary-light);
+}
+
+.imp-marca.is-duplicado {
+    color: var(--text-secondary);
+}
+
+.imp-modal-pie {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--border-color);
+}
+
+.imp-resumen {
+    flex: 1 1 220px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.45;
+}
+
+.imp-resumen strong {
+    color: var(--text-primary);
+}
+
+.imp-destino {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 11px;
+}
+
+.imp-destino select {
+    padding: 4px 6px;
+    background-color: var(--bg-base);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11px;
+    max-width: 220px;
+}
+
+.imp-destino select:focus {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+
+.imp-acciones {
+    display: flex;
+    gap: 8px;
+}
+
+/* ------------------------------------------------------------- Enlaces */
+
+/* La sección de enlaces va en la columna, debajo de la importación: la cabecera
+   trae el botón "Clear" y el resto del aspecto es el de las otras secciones. */
+.sidebar-head-link {
+    border-top: none;
+}
+
+/* Línea de estado: recuento de la última pasada y progreso de la actual. */
+.link-estado {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    margin: 8px 8px 0;
+    padding: 6px 8px;
+    border-radius: 4px;
+    background-color: var(--bg-chip);
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.45;
+}
+
+.link-progreso {
+    margin-left: auto;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Frase debajo del botón: permiso, progreso o recuento de problemas. */
+.link-ayudante {
+    margin: 6px 2px 0;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.45;
+}
+
+/* La lista llena su zona (el panel es quien manda en el alto): sin tope propio,
+   que antes se comía el hueco del árbol de carpetas. */
+.link-list {
+    flex: 1 1 auto;
+    min-height: 64px;
+    overflow-y: auto;
+    padding: 6px 6px 4px;
+}
+
+/* Colapsada: se van el estado, la ayuda y la lista; el mando de compruebo
+   sigue ahí, como en la sección de importación. */
+.dashboard-body.is-sidebar-colapsada .link-estado,
+.dashboard-body.is-sidebar-colapsada .link-ayudante,
+.dashboard-body.is-sidebar-colapsada .link-list {
+    display: none;
+}
+
+/* ------------------------------------------------------------------ Grid */
+
+.folders-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--grid-min, 200px), 1fr));
+    gap: var(--grid-gap, 12px);
+    margin-top: 8px;
+}
+
+.empty-state {
+    grid-column: 1 / -1;
+    padding: 24px 12px;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 14px;
+}
+
+/* Aviso de renderizado parcial (ver anadirAvisoDeRecorte en app.js). */
+.grid-truncation {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 14px 12px;
+    border-top: 1px dashed var(--border-color);
+    color: var(--text-secondary);
+    font-size: 13px;
+    text-align: center;
+}
+
+.load-more-button {
+    padding: 6px 14px;
+    background-color: var(--bg-panel-hover);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--panel-radius);
+    font-size: 13px;
+    cursor: pointer;
+    transition: background-color var(--transition-speed), border-color var(--transition-speed);
+}
+
+.load-more-button:hover {
+    background-color: var(--bg-chip);
+    border-color: var(--border-hover);
+}
+
+/* --------------------------------------------------------- Folder cards */
+
+/* .folder-card es un <button>: hace falta neutralizar los estilos nativos. */
+.folder-card {
+    appearance: none;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    width: 100%;
+    background-color: var(--bg-panel-hover);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    cursor: pointer;
+    transition: border-color 0.2s, transform 0.2s;
+}
+
+.folder-card:hover {
+    border-color: var(--accent-primary-light);
+    transform: translateY(-2px);
+}
+
+.folder-name {
+    font-size: 14px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.folder-name svg {
+    flex-shrink: 0;
+}
+
+.folder-name-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.folder-count {
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.folder-meta {
+    font-size: 11px;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ------------------------------------------- Bookmarks inside a folder */
+
+.bookmark-card {
+    background-color: var(--bg-panel-hover);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    padding: 12px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    cursor: pointer;
+    transition: border-color 0.2s, transform 0.2s;
+    text-decoration: none;
+    min-width: 0;
+    position: relative;
+}
+
+.bookmark-card:hover {
+    border-color: var(--accent-primary-light);
+    transform: translateY(-2px);
+}
+
+.bookmark-card-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 4px;
+    flex-shrink: 0;
+    background: var(--bg-chip);
+    padding: 4px;
+    object-fit: contain;
+}
+
+.bookmark-card-info {
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.bookmark-card-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bookmark-card-url {
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* ------------------------------------------------------------ Scrollbars */
+
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+::-webkit-scrollbar-track {
+    background: var(--bg-base);
+}
+::-webkit-scrollbar-thumb {
+    background: var(--border-color);
+    border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+    background: var(--border-hover);
+}
+
+/* --------------------------------------------------- Versión (esquina inferior) */
+
+/*
+ * Fija en la esquina inferior izquierda del viewport, así que sigue ahí aunque
+ * la página se desplace. `pointer-events: none` para no interceptar los clics
+ * del contenido que queda por debajo.
+ */
+.app-footer {
+    position: fixed;
+    left: 0;
+    bottom: 0;
+    z-index: 10;
+    padding: 5px 9px;
+    background-color: var(--bg-base);
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: 0.03em;
+    opacity: 0.6;
+    pointer-events: none;
+    user-select: none;
+}
+
+.app-version {
+    font-variant-numeric: tabular-nums;
+}
+
+/* --------------------------------------- Cuentas y aplicaciones de Google */
+
+/*
+ * .header-controls es un div sin regla propia: sin esto sus hijos se apilan en
+ * bloque y el avatar de Google queda DEBAJO del interruptor de tema en vez de
+ * al lado.
+ */
+.header-controls {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-shrink: 0;
+}
+
+.google-panel-wrap {
+    position: relative;
+    flex-shrink: 0;
+}
+
+.google-avatar-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 50%;
+    cursor: pointer;
+}
+
+.google-avatar-btn:hover {
+    background-color: var(--bg-chip);
+}
+
+.google-avatar {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #4285f4, #ea4335);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.google-panel {
+    position: absolute;
+    top: calc(100% + 10px);
+    right: 0;
+    z-index: 60;
+    width: min(320px, calc(100vw - 24px));
+    max-height: min(72vh, 560px);
+    overflow-y: auto;
+    padding: 14px;
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    text-align: left;
+}
+
+.google-panel-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.google-panel-title {
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.google-panel-hint {
+    color: var(--text-secondary);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.google-cuentas {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.google-cuenta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+}
+
+.google-cuenta.is-active {
+    border-color: var(--border-hover);
+    background-color: var(--bg-subtle);
+}
+
+.google-cuenta-sel {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: var(--bg-chip);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    cursor: pointer;
+}
+
+.google-cuenta.is-active .google-cuenta-sel {
+    background: linear-gradient(135deg, #4285f4, #ea4335);
+    color: #fff;
+}
+
+.google-cuenta-datos {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+}
+
+.google-cuenta-etiqueta,
+.google-cuenta-email {
+    width: 100%;
+    padding: 3px 6px;
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+    background-color: var(--bg-subtle);
+}
+
+.google-cuenta-email {
+    color: var(--text-secondary);
+    font-size: 11px;
+}
+
+.google-cuenta-etiqueta:focus,
+.google-cuenta-email:focus {
+    outline: none;
+    border-color: var(--focus-ring);
+    background-color: var(--bg-panel-hover);
+}
+
+.google-cuenta-quitar {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 50%;
+    color: var(--text-secondary);
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.google-cuenta-quitar:hover {
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+}
+
+.google-panel-actions {
+    display: flex;
+    gap: 12px;
+    margin-top: 10px;
+}
+
+.google-link-btn {
+    padding: 2px 0;
+    background: none;
+    border: none;
+    color: var(--accent-primary-light);
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.google-link-btn:hover {
+    text-decoration: underline;
+}
+
+.google-panel-sep {
+    height: 1px;
+    margin: 12px 0;
+    background-color: var(--border-color);
+}
+
+.google-apps {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+}
+
+.google-app {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    padding: 8px 2px;
+    background: none;
+    border: none;
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 10px;
+    cursor: pointer;
+}
+
+.google-app:hover {
+    background-color: var(--bg-panel-hover);
+    color: var(--text-primary);
+}
+
+.google-app-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background-color: var(--bg-chip);
+}
+
+.google-app-nombre {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ------------------------------------------------------- Fondo de pantalla */
+
+/*
+ * La capa es la primera hija del body y está DETRÁS de todo (z-index -1):
+ * el color del body se propaga al lienzo del navegador, y un hijo con
+ * z-index negativo se pinta después del lienzo y antes del contenido en
+ * flujo. Por eso se ve a través de los paneles translúcidos sin tapar nada.
+ *
+ * Es un div con aria-hidden: no tiene nada legible dentro, y un lector de
+ * pantalla no debe anunciar una imagen que el usuario ya se ha puesto a sí mismo.
+ */
+.fondo-capa {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    background-image: var(--fondo-image);
+    background-size: cover;
+    background-position: center center;
+    background-repeat: no-repeat;
+}
+
+/*
+ * El velo va encima del dibujo y es EL MISMO COLOR del tema (su triple RGB con
+ * la alpha del mando "Background strength"). Sin velo, un fondo subido por el
+ * usuario queda detrás de tarjetas y texto y el contraste se va al garete: es el
+ * arreglo de legibilidad, no un adorno.
+ */
+.fondo-capa::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: var(--fondo-velo);
+}
+
+/* Sin fondo elegido: la capa no se dibuja ni consume memoria de imagen. */
+html:not([data-fondo]) .fondo-capa {
+    display: none;
+}
+
+/* Con fondo, los paneles se vuelven translúcidos para que el dibujo se vea.
+   La alpha de los paneles es más alta que la del velo: el texto manda. */
+html[data-fondo] {
+    --panel-alpha: 0.82;
+    --panel-hover-alpha: 0.92;
+}
+
+/*
+ * Los cuatro presets son degradados del propio tema (sus triples RGB), así que
+ * un tema oscuro sigue siendo oscuro y el claro no se convierte en un cuadro
+ * de noche. La imagen propia del usuario se pone por CSSOM en --fondo-image, y
+ * un estilo en línea puede con este valor: la regla del preset NO está cuando
+ * data-fondo="personal".
+ *
+ * Los selectores llevan el atributo SUELTO (sin `html` delante) a propósito:
+ * así las muestras del panel de apariencia pueden llevar puesto el preset y
+ * enseñar el degradado real, con los colores del tema real. Sin literales de
+ * color aquí: la muestra y lo que se aplica son la misma regla.
+ */
+[data-fondo="wave"] {
+    --fondo-image:
+        radial-gradient(120% 80% at 12% 0%, rgba(50, 116, 217, 0.38), transparent 62%),
+        radial-gradient(90% 70% at 88% 100%, rgba(22, 162, 154, 0.3), transparent 60%),
+        linear-gradient(160deg, rgb(var(--bg-base-rgb)), rgb(var(--bg-panel-rgb)));
+}
+
+[data-fondo="aurora"] {
+    --fondo-image:
+        radial-gradient(100% 60% at 20% 10%, rgba(124, 86, 217, 0.34), transparent 60%),
+        radial-gradient(80% 60% at 80% 30%, rgba(56, 201, 188, 0.26), transparent 60%),
+        linear-gradient(200deg, rgb(var(--bg-base-rgb)), rgb(var(--bg-panel-rgb)));
+}
+
+[data-fondo="ember"] {
+    --fondo-image:
+        radial-gradient(90% 70% at 80% 5%, rgba(255, 152, 48, 0.3), transparent 62%),
+        radial-gradient(80% 70% at 15% 95%, rgba(214, 71, 143, 0.24), transparent 60%),
+        linear-gradient(180deg, rgb(var(--bg-base-rgb)), rgb(var(--bg-panel-rgb)));
+}
+
+[data-fondo="mesh"] {
+    --fondo-image:
+        radial-gradient(60% 50% at 15% 20%, rgba(87, 148, 242, 0.22), transparent 60%),
+        radial-gradient(55% 45% at 85% 25%, rgba(56, 201, 188, 0.18), transparent 60%),
+        radial-gradient(70% 55% at 50% 90%, rgba(124, 86, 217, 0.2), transparent 60%),
+        linear-gradient(180deg, rgb(var(--bg-base-rgb)), rgb(var(--bg-panel-rgb)));
+}
+
+/*
+ * `ninguno` también se escribe en el botón de la opción "no background": sin
+ * esta regla, la muestra hería el degradado del fondo que esté puesto de verdad
+ * y enseñaría un dibujo justo en el botón de "quitar el fondo". Con el token a
+ * none, la muestra se queda en su color plano y sólo se ve la cruz (más abajo).
+ */
+[data-fondo="ninguno"] {
+    --fondo-image: none;
+}
+
+/* La muestra de cada preset es el propio degradado del tema, sin estilos en línea. */
+.ap-muestra-fondo[data-muestra="ninguno"] { background-image: none; }
+
+/* --------------------------------------------------- Panel de apariencia */
+
+.ap-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background-color: rgba(0, 0, 0, 0.55);
+}
+
+.ap-modal {
+    width: min(560px, 100%);
+    max-height: 84vh;
+    overflow-y: auto;
+    background-color: var(--bg-panel);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.ap-modal-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.ap-modal-titulos {
+    flex: 1;
+    min-width: 0;
+}
+
+.ap-modal-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.ap-modal-sub {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.ap-modal-cerrar {
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.ap-modal-cerrar:hover {
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+}
+
+.ap-modal-body {
+    padding: 12px 16px 16px;
+}
+
+.ap-seccion {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 14px 0 6px;
+    color: var(--text-secondary);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.ap-seccion:first-child {
+    margin-top: 0;
+}
+
+/*
+ * Cada opción lleva puestos SUS PROPIOS tokens del tema (data-theme y
+ * data-accent en el botón). Así la muestra se pinta con los colores del tema
+ * que se está ofreciendo, y el resto del panel se queda en los colores del
+ * tema que hay de verdad. Sin muestras pintadas con datos del usuario.
+ */
+.ap-rejilla {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.ap-fila {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+/*
+ * OJO con las superficies de la muestra: se componen con el TRIPLE del propio
+ * botón (rgb(var(--bg-panel-rgb))), no con --bg-panel. --bg-panel está definido
+ * en :root y su valor ya está resuelto ahí: heredado al botón llegaría SIEMPRE
+ * el color del tema que hay de verdad, y las muestras de los temas se pintarian
+ * todas con los colores del tema activo (el selector nunca enseña su tema).
+ * Los demas tokens de la muestra (--text-*, --border-* y los acentos) son
+ * literales, y ésos sí se heredan como corresponde.
+ */
+.ap-opcion {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    background-color: rgb(var(--bg-panel-rgb));
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    font-family: inherit;
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--transition-speed), box-shadow var(--transition-speed);
+}
+
+.ap-opcion:hover {
+    border-color: var(--border-hover);
+    background-color: rgb(var(--bg-panel-hover-rgb));
+}
+
+.ap-opcion:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+
+/* Lo elegido se señala con el acento del propio tema de la muestra. */
+.ap-opcion[aria-pressed="true"] {
+    border-color: var(--accent-primary);
+    box-shadow: inset 0 0 0 1px var(--accent-primary);
+}
+
+.ap-muestra {
+    display: flex;
+    gap: 3px;
+    height: 30px;
+    padding: 4px;
+    border-radius: 4px;
+    background-color: rgb(var(--bg-base-rgb));
+    overflow: hidden;
+}
+
+.ap-muestra-panel {
+    flex: 1;
+    border-radius: 3px;
+    background-color: rgb(var(--bg-panel-rgb));
+    border: 1px solid var(--border-color);
+}
+
+.ap-muestra-acento {
+    flex: 0 0 10px;
+    border-radius: 3px;
+    background-color: var(--accent-primary);
+}
+
+/* Muestras de acento e imagen: cuadro alto, etiqueta aparte. */
+.ap-fila .ap-opcion {
+    flex: 1 1 92px;
+    align-items: stretch;
+}
+
+.ap-muestra-fondo {
+    display: block;
+    width: 100%;
+    height: 34px;
+    border-radius: 4px;
+    border: 1px solid var(--border-color);
+    background-color: rgb(var(--bg-base-rgb));
+    /* El botón de la opción lleva puesto su data-fondo: el token trae el
+       degradado y la muestra enseña exactamente lo que se va a aplicar. */
+    background-image: var(--fondo-image);
+    background-size: cover;
+    background-position: center center;
+}
+
+/* La cruz de "sin fondo" se dibuja con un degradado, no con un glifo. */
+.ap-muestra-fondo[data-muestra="ninguno"]::after {
+    content: "";
+    display: block;
+    width: 100%;
+    height: 100%;
+    background:
+        linear-gradient(45deg, transparent calc(50% - 1px), var(--border-hover) 50%, transparent calc(50% + 1px)),
+        linear-gradient(-45deg, transparent calc(50% - 1px), var(--border-hover) 50%, transparent calc(50% + 1px));
+}
+
+.ap-nombre {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ap-ayuda,
+.ap-aviso {
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.ap-aviso {
+    padding: 6px 8px;
+    border-radius: 4px;
+    background-color: rgba(255, 152, 48, 0.12);
+    border: 1px solid rgba(255, 152, 48, 0.4);
+    color: var(--text-primary);
+}
+
+.ap-aviso.is-error {
+    background-color: rgba(224, 84, 84, 0.12);
+    border-color: rgba(224, 84, 84, 0.45);
+}
+
+/* Fila del fichero y del mando de intensidad del dibujo. */
+.ap-linea {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+}
+
+.ap-etiqueta {
+    font-size: 11px;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+}
+
+.ap-valor {
+    font-size: 11px;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    min-width: 34px;
+    text-align: right;
+}
+
+#appearance-file {
+    font-size: 11px;
+    color: var(--text-secondary);
+    max-width: 100%;
+}
+
+#appearance-file::file-selector-button {
+    margin-right: 8px;
+    padding: 4px 10px;
+    border-radius: var(--panel-radius);
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+#appearance-file::file-selector-button:hover {
+    background-color: var(--bg-panel-hover);
+    border-color: var(--border-hover);
+}
+
+#appearance-vela {
+    flex: 1;
+    min-width: 120px;
+    accent-color: var(--accent-primary);
+    cursor: pointer;
+}
+
+.ap-acciones {
+    display: flex;
+    gap: 8px;
+    margin-top: 14px;
+    flex-wrap: wrap;
+}
+
+/* Botón de la cabecera: mismo corte que el interruptor de tema de al lado. */
+.ap-open-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    background: none;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    transition: color var(--transition-speed), border-color var(--transition-speed);
+}
+
+.ap-open-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-hover);
+}
+
+/* El icono del boton lleva su propia clase (.ap-open-icon en el HTML): asi la
+   hoja puede tocarlo sin depender de que dentro solo haya un <svg>. */
+.ap-open-btn .ap-open-icon {
+    flex: none;
+    color: var(--accent-primary-light);
+}
+
+/* ------------------------------------------------------------ Responsive */
+
+@media (max-width: 900px) {
+    .dashboard-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+
+    .recent-panel,
+    .main-panel {
+        grid-column: span 2;
+    }
+
+    /*
+     * A partir de aquí la columna lateral y el panel no caben uno al lado del
+     * otro: el árbol pasa debajo, con su propia altura y su propio scroll.
+     */
+    .dashboard-body,
+    .dashboard-body.is-sidebar-colapsada {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .sidebar {
+        position: static;
+        order: 2;
+        height: 320px;
+        max-height: 320px;
+    }
+}
+
+@media (max-width: 640px) {
+    .dashboard-container {
+        padding: 12px;
+    }
+
+    .dashboard-header {
+        flex-wrap: wrap;
+        gap: 12px;
+    }
+
+    .header-title {
+        flex: 1 1 auto;
+    }
+
+    .header-search-wrapper {
+        order: 3;
+        flex-basis: 100%;
+        max-width: none;
+        margin: 0;
+    }
+
+    .dashboard-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .stat-panel,
+    .recent-panel,
+    .main-panel {
+        grid-column: span 1;
+    }
+
+    .stat-value {
+        font-size: 32px;
+    }
+
+    .panel-header-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .back-button {
+        align-self: flex-start;
+    }
+
+    /* El panel de apariencia: menos columnas y sin que se salga del ancho. */
+    .ap-modal {
+        max-height: 90vh;
+    }
+
+    .ap-rejilla {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+/* ------------------------------------------------- Paleta de comandos */
+
+.palette-backdrop {
+    align-items: flex-start;
+    padding-top: 12vh;
+}
+
+.palette-modal {
+    width: min(620px, 100%);
+}
+
+.palette-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.palette-input {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background-color: var(--bg-base);
+    color: var(--text-primary);
+    font-size: 14px;
+}
+
+.palette-input:focus {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 1px;
+}
+
+.palette-results {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 46vh;
+    overflow-y: auto;
+}
+
+.palette-opcion {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.palette-opcion.is-selected {
+    background-color: var(--bg-chip);
+}
+
+.palette-etiqueta {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.palette-tipo {
+    flex-shrink: 0;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+}
+
+.palette-vacio {
+    padding: 10px;
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.palette-ayuda {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 10px;
+}
+
+/* ------------------------------------------------- Accesos rápidos */
+
+.quick-access {
+    margin-bottom: 14px;
+}
+
+.quick-access-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.quick-access-title {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.quick-access-clear {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text-secondary);
+    font-size: 10px;
+    cursor: pointer;
+}
+
+.quick-access-clear:hover {
+    color: var(--text-primary);
+}
+
+.quick-access-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.quick-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 240px;
+    padding: 5px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background-color: var(--bg-panel);
+    color: var(--text-primary);
+    font-size: 11px;
+    text-decoration: none;
+}
+
+.quick-card:hover {
+    background-color: var(--bg-chip);
+}
+
+.quick-card .favicon {
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+}
+
+.quick-card-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ------------------------------------------------- Orden y filtros */
+
+.panel-accion {
+    padding: 4px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: none;
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.panel-accion:hover {
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+}
+
+.panel-accion[aria-pressed="true"] {
+    border-color: var(--accent-primary);
+    color: var(--accent-primary-light);
+}
+
+.vista-controles {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.vista-orden {
+    color: var(--text-secondary);
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.vista-select {
+    padding: 3px 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-base);
+    color: var(--text-primary);
+    font-size: 11px;
+}
+
+.vista-filtros {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.vista-filtro {
+    padding: 3px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: none;
+    color: var(--text-secondary);
+    font-size: 10px;
+    cursor: pointer;
+}
+
+.vista-filtro[aria-pressed="true"] {
+    border-color: var(--accent-primary);
+    background-color: var(--bg-chip);
+    color: var(--accent-primary-light);
+}
+
+.seleccion-barra {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 6px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background-color: var(--bg-panel);
+    font-size: 11px;
+}
+
+.seleccion-barra span {
+    margin-right: auto;
+    color: var(--text-secondary);
+}
+
+.seleccion-barra button {
+    padding: 3px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: none;
+    color: var(--text-primary);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.seleccion-barra button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.seleccion-barra .is-peligro {
+    border-color: var(--folder-pink);
+    color: var(--folder-pink);
+}
+
+.bookmark-card.is-seleccionable {
+    cursor: pointer;
+}
+
+.bookmark-card.is-seleccionado {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+}
+
+.bookmark-card.is-seleccionable::after {
+    content: '';
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 14px;
+    height: 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-panel);
+}
+
+.bookmark-card.is-seleccionado::after {
+    content: '✓';
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-color: var(--accent-primary);
+    background-color: var(--accent-primary);
+    color: var(--bg-base);
+    font-size: 11px;
+    line-height: 1;
+}
+
+/* ------------------------------------------------- Deshacer */
+
+.undo-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    z-index: 200;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background-color: var(--bg-panel);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    color: var(--text-primary);
+    font-size: 12px;
+    transform: translateX(-50%);
+}
+
+.undo-boton {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent-primary-light);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+/* ------------------------------------------------- Duplicados */
+
+.dup-grupo {
+    margin-bottom: 10px;
+}
+
+.dup-cabecera {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 2px;
+    border-bottom: 1px solid var(--border-color);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.dup-url {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+}
+
+.dup-ruta {
+    margin-left: auto;
+    color: var(--text-secondary);
+    font-size: 10px;
+}
+
+.dup-mantener {
+    flex-shrink: 0;
+    color: var(--accent-primary-light);
+    font-size: 9px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+/* ------------------------------------------------- Exportar */
+
+.exportar-wrap {
+    position: relative;
+    display: inline-flex;
+}
+
+.exportar-menu {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 50;
+    min-width: 120px;
+    margin-top: 4px;
+    padding: 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background-color: var(--bg-panel);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.exportar-menu button {
+    display: block;
+    width: 100%;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: var(--text-primary);
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.exportar-menu button:hover {
+    background-color: var(--bg-chip);
+}
+
+.search-save {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    padding: 0 4px;
+    border: none;
+    background: none;
+    color: var(--text-secondary);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    transform: translateY(-50%);
+}
+
+.search-save:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.papelera {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 28px;
+    border: 1px dashed var(--border-color);
+    border-radius: 6px;
+    color: var(--text-secondary);
+    font-size: 14px;
+    user-select: none;
+}
+
+.papelera.is-drop {
+    border-color: var(--folder-pink);
+    background-color: var(--bg-chip);
+    color: var(--folder-pink);
+}
+
+/* Enfocable con teclado (mejora 4): mismo anillo que botones y enlaces. */
+.papelera:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+
+/* ------------------------------------------------- Atajos de teclado */
+
+.atajos-fila {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 5px 2px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.atajos-fila:last-child {
+    border-bottom: none;
+}
+
+.atajos-teclas {
+    flex: 0 0 auto;
+    min-width: 118px;
+    padding: 1px 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: var(--bg-chip);
+    color: var(--text-primary);
+    font-family: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+    font-size: 10.5px;
+    text-align: center;
+}
+
+.atajos-desc {
+    color: var(--text-secondary);
+    font-size: 11.5px;
+}
+
+/* ------------------------------------------------- Papelera histórica */
+
+.papelera-fila {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 2px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.papelera-fila:last-child {
+    border-bottom: none;
+}
+
+.papelera-info {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.papelera-titulo {
+    color: var(--text-primary);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.papelera-detalle {
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Reordenación: la línea guía marca antes/después de la tarjeta destino. */
+.bookmark-card.is-reorden-antes {
+    box-shadow: inset 0 3px 0 var(--accent-primary);
+}
+
+.bookmark-card.is-reorden-despues {
+    box-shadow: inset 0 -3px 0 var(--accent-primary);
+}
+
+/* ------------------------------------------------- Densidad y tamaño */
+
+.ap-segmentos {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.ap-segmento {
+    padding: 4px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 999px;
+    background: none;
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.ap-segmento[aria-pressed="true"] {
+    border-color: var(--accent-primary);
+    background-color: var(--bg-chip);
+    color: var(--accent-primary-light);
+}
+
+[data-rejilla="pequena"] {
+    --grid-min: 160px;
+    --grid-gap: 8px;
+}
+
+[data-rejilla="normal"] {
+    --grid-min: 200px;
+    --grid-gap: 12px;
+}
+
+[data-rejilla="grande"] {
+    --grid-min: 280px;
+    --grid-gap: 16px;
+}
+
+[data-densidad="compacta"] .bookmark-card {
+    padding: 8px;
+    gap: 8px;
+}
+
+[data-densidad="compacta"] .folder-card {
+    padding: 8px;
+    gap: 4px;
+}
+
+[data-densidad="compacta"] .bookmark-card-title {
+    font-size: 12px;
+}
+
+[data-densidad="compacta"] .bookmark-card-url,
+[data-densidad="compacta"] .folder-meta {
+    font-size: 10px;
+}
+
+[data-densidad="compacta"] .bookmark-list li {
+    padding: 4px 0;
+}
+
+/* ------------------------------------------------- Copiar enlace */
+
+.bookmark-card-wrap {
+    position: relative;
+    display: flex;
+    min-width: 0;
+}
+
+.bookmark-card-wrap .bookmark-card {
+    flex: 1;
+    height: 100%;
+}
+
+.bookmark-copy,
+.bookmark-note-btn {
+    position: absolute;
+    top: 6px;
+    z-index: 1;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-panel);
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s;
+}
+
+.bookmark-copy {
+    right: 6px;
+}
+
+.bookmark-note-btn {
+    right: 32px;
+}
+
+.bookmark-card-wrap:hover .bookmark-copy,
+.bookmark-card-wrap:hover .bookmark-note-btn,
+.bookmark-card-wrap:focus-within .bookmark-copy,
+.bookmark-card-wrap:focus-within .bookmark-note-btn,
+.bookmark-copy:focus,
+.bookmark-note-btn:focus {
+    opacity: 1;
+}
+
+.bookmark-copy:hover,
+.bookmark-note-btn:hover {
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+}
+
+.bookmark-copy.is-copiado {
+    color: var(--accent-primary-light);
+    border-color: var(--accent-primary);
+}
+
+.bookmark-note-btn.tiene-nota {
+    border-color: var(--accent-primary);
+    color: var(--accent-primary-light);
+    opacity: 1;
+}
+
+.bookmark-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    margin-top: 4px;
+}
+
+.bookmark-tag {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: var(--bg-chip);
+    color: var(--text-secondary);
+    font-size: 9px;
+}
+
+.bookmark-note-dot {
+    margin-left: 4px;
+    color: var(--accent-primary-light);
+    font-size: 11px;
+}
+
+.bookmark-card.is-arrastrando {
+    opacity: 0.55;
+}
+
+.folder-card.is-arrastrando,
+.tree-name.is-arrastrando {
+    opacity: 0.55;
+}
+
+.folder-card.is-drop,
+.tree-name.is-drop {
+    outline: 2px dashed var(--accent-primary);
+    outline-offset: 2px;
+}
+
+.seleccion-barra select {
+    max-width: 160px;
+    padding: 3px 6px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-base);
+    color: var(--text-primary);
+    font-size: 11px;
+}
+
+/* ------------------------------------------------- Notas y etiquetas */
+
+.nota-marcador {
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.nota-url {
+    margin: 0 0 10px;
+    color: var(--text-secondary);
+    font-size: 10px;
+    word-break: break-all;
+}
+
+.nota-campo {
+    width: 100%;
+    margin: 0 0 10px;
+    padding: 7px 9px;
+    border: 1px solid var(--border-color);
+    border-radius: 5px;
+    background-color: var(--bg-base);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12px;
+}
+
+textarea.nota-campo {
+    min-height: 70px;
+    resize: vertical;
+}
+
+/* ------------------------------------------------- Colores de carpeta */
+
+:root {
+    --folder-blue: #5b8def;
+    --folder-teal: #2fb6a8;
+    --folder-green: #58b368;
+    --folder-purple: #9a6ae0;
+    --folder-pink: #e05c8a;
+    --folder-amber: #e0a23a;
+}
+
+.carpeta-color-fila {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.color-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.color-swatch {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 50%;
+    cursor: pointer;
+}
+
+.color-swatch[data-color="blue"] { background-color: var(--folder-blue); }
+.color-swatch[data-color="teal"] { background-color: var(--folder-teal); }
+.color-swatch[data-color="green"] { background-color: var(--folder-green); }
+.color-swatch[data-color="purple"] { background-color: var(--folder-purple); }
+.color-swatch[data-color="pink"] { background-color: var(--folder-pink); }
+.color-swatch[data-color="amber"] { background-color: var(--folder-amber); }
+
+.color-swatch[aria-pressed="true"] {
+    border-color: var(--text-primary);
+}
+
+.color-swatch-none {
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-chip);
+    color: var(--text-secondary);
+    font-size: 12px;
+    line-height: 1;
+}
+
+.folder-card[data-color="blue"] { box-shadow: inset 3px 0 0 var(--folder-blue); }
+.folder-card[data-color="teal"] { box-shadow: inset 3px 0 0 var(--folder-teal); }
+.folder-card[data-color="green"] { box-shadow: inset 3px 0 0 var(--folder-green); }
+.folder-card[data-color="purple"] { box-shadow: inset 3px 0 0 var(--folder-purple); }
+.folder-card[data-color="pink"] { box-shadow: inset 3px 0 0 var(--folder-pink); }
+.folder-card[data-color="amber"] { box-shadow: inset 3px 0 0 var(--folder-amber); }
+
+.tree-color-dot {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+}
+
+.tree-color-dot[data-color="blue"] { background-color: var(--folder-blue); }
+.tree-color-dot[data-color="teal"] { background-color: var(--folder-teal); }
+.tree-color-dot[data-color="green"] { background-color: var(--folder-green); }
+.tree-color-dot[data-color="purple"] { background-color: var(--folder-purple); }
+.tree-color-dot[data-color="pink"] { background-color: var(--folder-pink); }
+.tree-color-dot[data-color="amber"] { background-color: var(--folder-amber); }
+
+/* ------------------------------------------------- Salud de la biblioteca */
+
+.salud-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+}
+
+.salud-card {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background-color: var(--bg-panel);
+}
+
+.salud-valor {
+    color: var(--text-primary);
+    font-size: 22px;
+    font-weight: 600;
+}
+
+.salud-etiqueta {
+    color: var(--text-secondary);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.salud-detalle {
+    color: var(--text-secondary);
+    font-size: 10px;
+}
+
+/* ------------------------------------------------- Movimiento reducido */
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+    }
+
+    .panel:hover,
+    .folder-card:hover,
+    .bookmark-card:hover {
+        transform: none;
+    }
+}

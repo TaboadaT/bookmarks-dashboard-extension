@@ -1,0 +1,15 @@
+# Generados por la instalación del ayudante en este equipo
+# (rutas absolutas e ID de la extensión): se regeneran con install.ps1.
+native-host/host-manifest.json
+native-host/bin/
+
+# Sistema y editores
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.log
+.vscode/
+.idea/
+
+# Dependencias futuras (hoy el proyecto no tiene ninguna)
+node_modules/

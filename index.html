@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark light">
+    <title>Bookmarks Dashboard</title>
+    <!--
+      theme-init.js debe ir ANTES de la hoja de estilos y ejecutarse de forma
+      síncrona: fija data-theme antes del primer pintado (evita el FOUC).
+      No puede ser un script inline: la CSP de MV3 lo bloquea.
+    -->
+    <script src="theme-init.js"></script>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <!--
+      Capa de fondo de pantalla. Es lo primero del body y está DETRÁS de todo
+      (z-index -1 en la hoja): el color del body se propaga al lienzo del
+      navegador y un hijo con z-index negativo se pinta después del lienzo y
+      antes del contenido, así que el dibujo se ve a través de los paneles
+      translúcidos sin tapar nada.
+
+      No tiene contenido y lleva aria-hidden: un lector de pantalla no tiene
+      nada que anunciar ahí (la imagen se la ha puesto el usuario, no es
+      información). El token --fondo-image lo escriben theme-init.js (antes del
+      pintado) y app.js (al cambiar), siempre por CSSOM: la CSP de MV3 no deja
+      fijar esa propiedad a mano en el marcado y por eso no se puede arrancar
+      con un atributo.
+    -->
+    <div class="fondo-capa" id="fondo-capa" aria-hidden="true"></div>
+
+    <div class="dashboard-container">
+        <header class="dashboard-header">
+            <div class="header-title">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="header-icon" aria-hidden="true" focusable="false"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+                <h1>Bookmarks Dashboard</h1>
+            </div>
+
+            <div class="header-search-wrapper">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="search-icon" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="text" id="search-input" class="header-search-input"
+                       placeholder="Search bookmarks..." autocomplete="off" list="search-recientes"
+                       title="Operators: site:example.com · folder:name · is:untitled · has:broken · tag:name · note:text"
+                       role="combobox" aria-expanded="false" aria-controls="search-results"
+                       aria-haspopup="listbox" aria-autocomplete="list" aria-label="Search bookmarks">
+                <button type="button" id="search-save" class="search-save"
+                        aria-label="Save this search" title="Save this search" disabled>☆</button>
+                <datalist id="search-recientes"></datalist>
+                <ul class="search-results-dropdown" id="search-results" role="listbox"
+                    aria-label="Search results"></ul>
+                <!--
+                  Región viva: anuncia cuántos resultados hay. Con el patrón
+                  combobox + aria-activedescendant el foco nunca se mueve al
+                  desplegable, así que sin esto un lector de pantalla no se
+                  entera de que ha llegado nada.
+                -->
+                <div class="sr-only" id="search-status" role="status" aria-live="polite"></div>
+            </div>
+
+            <div class="header-controls">
+                <!--
+                  Mando de apariencia (tema, color de adorno y fondo de pantalla).
+                  El interruptor rápido de al lado sigue siendo el de siempre:
+                  oscuro/claro. Este abre el panel donde se puede elegir entre los
+                  temas y los acentos, y poner una imagen de fondo.
+
+                  aria-haspopup/aria-expanded porque es un diálogo: el botón dice
+                  si está abierto y el panel se controla con aria-controls.
+                -->
+                <button type="button" class="ap-open-btn" id="appearance-btn"
+                        aria-haspopup="dialog" aria-expanded="false" aria-controls="appearance-modal">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ap-open-icon" aria-hidden="true" focusable="false"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="10" x2="15" y2="10"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                    <span>Appearance</span>
+                </button>
+
+                <div class="theme-switch-wrapper">
+                    <span class="theme-icon light-icon" aria-hidden="true">&#9728;&#65039;</span>
+                    <label class="theme-switch">
+                        <input type="checkbox" id="checkbox" checked role="switch"
+                               aria-label="Toggle dark mode" />
+                        <span class="slider round" aria-hidden="true"></span>
+                    </label>
+                    <span class="theme-icon dark-icon" aria-hidden="true">&#127769;</span>
+                </div>
+
+                <!--
+                  Cuentas y aplicaciones de Google, en la esquina superior derecha.
+
+                  Chrome enseña ahí su propio selector de cuenta, pero es INTERFAZ
+                  DEL NAVEGADOR: la dibuja el WebUI interno de chrome://newtab. Una
+                  extensión que reemplaza la página nueva no puede dibujarla, y no
+                  hay ninguna API pública que devuelva la lista de cuentas del
+                  perfil. Así que esto es un panel propio: las cuentas las
+                  configura el usuario y las aplicaciones se abren con el
+                  parámetro `authuser`, que es como Google decide qué cuenta usar
+                  en una URL.
+                -->
+                <div class="google-panel-wrap">
+                    <button type="button" id="google-accounts-btn" class="google-avatar-btn"
+                            aria-haspopup="dialog" aria-expanded="false" aria-controls="google-panel"
+                            aria-label="Google accounts and apps">
+                        <span class="google-avatar" id="google-avatar" aria-hidden="true">G</span>
+                    </button>
+
+                    <div class="google-panel is-hidden" id="google-panel" role="dialog"
+                         aria-label="Google accounts and apps">
+                        <div class="google-panel-head">
+                            <span class="google-panel-title">Accounts</span>
+                            <span class="google-panel-hint" id="google-active-label"></span>
+                        </div>
+
+                        <ul class="google-cuentas" id="google-cuentas"></ul>
+
+                        <div class="google-panel-actions">
+                            <button type="button" class="google-link-btn" id="google-add-cuenta">+ Add account</button>
+                            <button type="button" class="google-link-btn" id="google-gestionar">Manage accounts</button>
+                        </div>
+
+                        <div class="google-panel-sep" role="separator"></div>
+
+                        <div class="google-panel-head">
+                            <span class="google-panel-title">Google Apps</span>
+                        </div>
+                        <div class="google-apps" id="google-apps"></div>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <!--
+          Columna izquierda con el árbol de carpetas. Se pinta desde app.js con
+          los mismos datos que el panel principal (getTree), sin llamadas extra.
+        -->
+        <div class="dashboard-body">
+            <aside class="sidebar" id="sidebar">
+                <section class="sidebar-panel" id="panel-carpetas">
+                    <div class="sidebar-head">
+                        <span class="sidebar-title">Folders</span>
+                        <button type="button" class="sidebar-toggle" id="sidebar-toggle"
+                                aria-expanded="true" aria-controls="folder-tree"
+                                aria-label="Collapse folder tree">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                        </button>
+                    </div>
+                    <nav class="folder-tree" id="folder-tree" aria-label="Bookmark folders"></nav>
+                </section>
+
+                <div class="sidebar-divisor" id="divisor-carpetas" role="separator"
+                     aria-orientation="horizontal" aria-label="Resize folders and extensions"
+                     aria-valuemin="0" aria-valuemax="100" tabindex="0"></div>
+
+                <section class="sidebar-panel" id="panel-extensiones">
+                    <!--
+                      Sección de extensiones. El permiso "management" es OPCIONAL:
+                      hasta que el usuario lo concede, aquí sólo se explica qué
+                      hace falta en lugar de listar nada.
+
+                      Chrome NO tiene ninguna API para instalar extensiones ni para
+                      fijarlas en la barra: "añadir" se resuelve abriendo la Chrome
+                      Web Store (búsqueda por nombre) y "quitar" con
+                      chrome.management.uninstall(), que muestra su propio diálogo
+                      de confirmación nativo.
+                    -->
+                    <div class="sidebar-head sidebar-head-ext">
+                        <span class="sidebar-title">Extensions</span>
+                        <button type="button" class="sidebar-icon-btn" id="extensions-refresh"
+                                aria-label="Refresh extensions" title="Refresh">⟳</button>
+                    </div>
+                    <div class="ext-list" id="extensions-list"></div>
+
+                    <div class="ext-pie">
+                        <form class="ext-buscar-form" id="extensions-store-form">
+                            <input type="search" id="extensions-store-query" class="ext-buscar"
+                                   placeholder="Add from store…" autocomplete="off"
+                                   aria-label="Search the Chrome Web Store">
+                            <button type="submit" class="ext-pie-btn" title="Search the Chrome Web Store">Add</button>
+                        </form>
+                        <button type="button" class="ext-pie-btn ext-pie-btn-ancho" id="extensions-page"
+                                title="Open chrome://extensions">Extensions page</button>
+                    </div>
+
+                </section>
+
+                <div class="sidebar-divisor" id="divisor-extensiones" role="separator"
+                     aria-orientation="horizontal" aria-label="Resize extensions and other browsers"
+                     aria-valuemin="0" aria-valuemax="100" tabindex="0"></div>
+
+                <section class="sidebar-panel" id="panel-navegadores">
+                    <!--
+                      Sección de marcadores de OTROS navegadores.
+
+                      Una extensión no puede enumerar el disco: no hay fs, ni
+                      chrome.fileSystem, ni una API que devuelva los marcadores de
+                      otro navegador. Y Chrome BLOQUEA en su selector AppData y
+                      la carpeta del usuario, así que pedir al usuario que busque
+                      la carpeta de cada navegador era justo el paso que había
+                      que eliminar.
+
+                      El proceso es AUTOMÁTICO: el ayudante nativo opcional
+                      (native-host) conoce las rutas fijas de cada navegador y
+                      las escanea sin diálogos. Al acercarse a esta sección se
+                      comprueba y, si la caché está vieja, se reescanea solo.
+                      Sin ayudante no se abre ningún selector de carpetas: la
+                      sección explica la instalación única y deja dos
+                      alternativas que no buscan carpetas de perfil: importar
+                      un fichero exportado (o arrastrarlo) y el importador de
+                      Chrome.
+                    -->
+                    <div class="sidebar-head sidebar-head-import">
+                        <span class="sidebar-title">Other Browsers</span>
+                        <button type="button" class="sidebar-icon-btn" id="import-refresh"
+                                aria-label="Clear detected browsers" title="Clear">⟳</button>
+                    </div>
+                    <div class="imp-estado is-hidden" id="import-estado"></div>
+
+                    <!--
+                      Un solo botón: reescanea este equipo con el ayudante. La
+                      detección también es automática al acercarse a la sección
+                      (primer gesto) cuando la caché está vieja; este botón es
+                      el reescaneo explícito. Sin ayudante NO abre ningún
+                      selector: enseña la instalación única de abajo.
+                    -->
+                    <div class="imp-deteccion" id="import-deteccion">
+                        <button type="button" class="imp-detectar" id="import-scan">
+                            Find browsers on this computer
+                        </button>
+
+                        <p class="imp-ayudante" id="import-ayudante"></p>
+
+                        <p class="imp-deteccion-nota">
+                            Automatic: the optional helper
+                            (<code>native-host</code>) reads every installed
+                            browser on its own. No folder picking. Without it,
+                            <strong>Import a file…</strong> below still works
+                            for an exported bookmarks file.
+                        </p>
+                    </div>
+
+                    <div class="ext-list imp-list" id="import-list"></div>
+
+                    <div class="ext-pie">
+                        <button type="button" class="ext-pie-btn ext-pie-btn-ancho" id="import-file"
+                                title="Import an exported bookmarks file or a browser's Bookmarks file">Import a file…</button>
+                        <button type="button" class="ext-pie-btn ext-pie-btn-ancho" id="import-chrome"
+                                title="Open Chrome's own importer, which can read Firefox's database">Chrome's importer</button>
+                    </div>
+
+                </section>
+
+                <div class="sidebar-divisor" id="divisor-navegadores" role="separator"
+                     aria-orientation="horizontal" aria-label="Resize other browsers and broken links"
+                     aria-valuemin="0" aria-valuemax="100" tabindex="0"></div>
+
+                <section class="sidebar-panel" id="panel-enlaces">
+                    <!--
+                      Comprobación de enlaces guardados.
+
+                      Devuelve lo que apunta a algo que ya no existe (un vídeo
+                      borrado, una página 404) y lo que merece avisarse. Se pide
+                      permiso de red SOLO con el gesto del usuario: el manifest no
+                      trae ningún host permission de base.
+
+                      La severidad es honesta: un 403 o un 5xx son "aviso", no
+                      "roto", y un chrome:// no se puede pedir por red, así que se
+                      marca como "no comprobable" en vez de inventar un estado.
+                    -->
+                    <div class="sidebar-head sidebar-head-link">
+                        <span class="sidebar-title">Broken Links</span>
+                        <button type="button" class="sidebar-icon-btn" id="salud-scan"
+                                aria-label="Library health" title="Library health">i</button>
+                        <button type="button" class="sidebar-icon-btn" id="dup-scan"
+                                aria-label="Find duplicate bookmarks" title="Find duplicates">⧉</button>
+                        <button type="button" class="sidebar-icon-btn" id="link-refresh"
+                                aria-label="Clear the link check results" title="Clear results">✕</button>
+                    </div>
+                    <div class="link-estado is-hidden" id="link-estado" role="status" aria-live="polite"></div>
+
+                    <div class="imp-deteccion link-deteccion" id="link-deteccion">
+                        <button type="button" class="imp-detectar" id="link-check-start">
+                            Check links now
+                        </button>
+                        <p class="link-ayudante" id="link-ayudante"></p>
+                    </div>
+
+                    <div class="ext-list link-list" id="link-list"></div>
+                    <div class="sr-only" id="link-estado-live"></div>
+                </section>
+            </aside>
+
+            <main class="dashboard-grid">
+            <!-- Stat Panels -->
+            <section class="panel stat-panel">
+                <h2 class="panel-title">Total Bookmarks</h2>
+                <div class="stat-value" id="total-bookmarks">0</div>
+                <!--
+                  Anuncio aparte del número: el contador se anima fotograma a
+                  fotograma, así que un aria-live sobre él anunciaría cada valor
+                  intermedio.
+                -->
+                <div class="sr-only" id="total-bookmarks-live" role="status" aria-live="polite"></div>
+                <div class="stat-sparkline green" aria-hidden="true"></div>
+            </section>
+
+            <section class="panel stat-panel">
+                <h2 class="panel-title">Folders</h2>
+                <div class="stat-value" id="total-folders">0</div>
+                <div class="sr-only" id="total-folders-live" role="status" aria-live="polite"></div>
+                <div class="stat-sparkline orange" aria-hidden="true"></div>
+            </section>
+
+            <!-- Recently Added Panel -->
+            <section class="panel list-panel recent-panel">
+                <h2 class="panel-title">Recently Added</h2>
+                <ul class="bookmark-list" id="recent-bookmarks">
+                    <!-- Injected via JS -->
+                </ul>
+            </section>
+
+            <!-- Main Content Panel -->
+            <section class="panel main-panel folders-panel">
+                <div class="panel-header-row">
+                    <div class="panel-heading">
+                        <h2 class="panel-title" id="main-panel-title">Folders Overview</h2>
+                        <nav class="breadcrumb" id="breadcrumb" aria-label="Folder path"></nav>
+                    </div>
+                    <button id="back-to-folders" class="back-button is-hidden" type="button">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+                        Back
+                    </button>
+                    <button id="seleccion-btn" class="panel-accion" type="button" aria-pressed="false">Select</button>
+                    <div class="exportar-wrap">
+                        <button id="exportar-btn" class="panel-accion" type="button"
+                                aria-haspopup="true" aria-expanded="false">Export</button>
+                        <div class="exportar-menu is-hidden" id="exportar-menu" role="menu" aria-label="Export">
+                            <button type="button" role="menuitem" data-exportar="csv">CSV</button>
+                            <button type="button" role="menuitem" data-exportar="md">Markdown</button>
+                        </div>
+                    </div>
+                    <div class="papelera" id="papelera" role="button" tabindex="0"
+                         aria-label="Drop bookmarks or folders here to delete"
+                         title="Drop here to delete. Keyboard: focus a card and press Delete">🗑</div>
+                    <button id="papelera-abrir" class="panel-accion" type="button"
+                            title="Deleted bookmarks and folders (kept 30 days)">Trash</button>
+                </div>
+                <div class="vista-controles" id="vista-controles">
+                    <label class="vista-orden" for="vista-orden">Sort</label>
+                    <select id="vista-orden" class="vista-select">
+                        <option value="defecto">Default</option>
+                        <option value="az">A → Z</option>
+                        <option value="za">Z → A</option>
+                        <option value="recientes">Recently added</option>
+                    </select>
+                    <div class="vista-filtros" role="group" aria-label="Filter bookmarks">
+                        <button type="button" class="vista-filtro" data-filtro="todos" aria-pressed="true">All</button>
+                        <button type="button" class="vista-filtro" data-filtro="sin-titulo" aria-pressed="false">Untitled</button>
+                        <button type="button" class="vista-filtro" data-filtro="rotos" aria-pressed="false">Broken links</button>
+                    </div>
+                </div>
+                <div class="carpeta-color-fila is-hidden" id="carpeta-color-fila">
+                    <span class="vista-orden">Folder colour</span>
+                    <div class="color-swatches" role="group" aria-label="Folder colour">
+                        <button type="button" class="color-swatch" data-color="blue" aria-label="Blue" aria-pressed="false"></button>
+                        <button type="button" class="color-swatch" data-color="teal" aria-label="Teal" aria-pressed="false"></button>
+                        <button type="button" class="color-swatch" data-color="green" aria-label="Green" aria-pressed="false"></button>
+                        <button type="button" class="color-swatch" data-color="purple" aria-label="Purple" aria-pressed="false"></button>
+                        <button type="button" class="color-swatch" data-color="pink" aria-label="Pink" aria-pressed="false"></button>
+                        <button type="button" class="color-swatch" data-color="amber" aria-label="Amber" aria-pressed="false"></button>
+                        <button type="button" class="color-swatch color-swatch-none" data-color="" aria-label="No colour" aria-pressed="false">×</button>
+                    </div>
+                </div>
+                <div class="seleccion-barra is-hidden" id="seleccion-barra">
+                    <span id="seleccion-cuenta">0 selected</span>
+                    <button type="button" id="seleccion-todos">Select all</button>
+                    <select id="seleccion-destino" aria-label="Move the selected bookmarks to a folder"></select>
+                    <button type="button" id="seleccion-mover" disabled>Move</button>
+                    <button type="button" id="seleccion-abrir">Open</button>
+                    <button type="button" id="seleccion-borrar" class="is-peligro">Delete</button>
+                    <button type="button" id="seleccion-cancelar">Cancel</button>
+                </div>
+                <div class="sr-only" id="seleccion-live" role="status" aria-live="polite"></div>
+                <div class="sr-only" id="copiar-live" role="status" aria-live="polite"></div>
+                <!--
+                  Accesos rápidos: los marcadores que más se abren, contados en
+                  ESTE equipo (localStorage). No sale nada de aquí y se puede
+                  borrar con el botón Clear.
+                -->
+                <section class="quick-access is-hidden" id="quick-access" aria-labelledby="quick-access-title">
+                    <div class="quick-access-head">
+                        <h2 class="quick-access-title" id="quick-access-title">Quick access</h2>
+                        <button type="button" class="quick-access-clear" id="quick-access-clear">Clear</button>
+                    </div>
+                    <div class="quick-access-list" id="quick-access-list"></div>
+                </section>
+                <div class="folders-grid" id="main-content-grid">
+                    <!-- Injected via JS -->
+                </div>
+            </section>
+            </main>
+        </div>
+    </div>
+
+    <!--
+      Versión de la extensión, en la esquina inferior izquierda.
+      El número NO está en el HTML: app.js lo lee del manifest en tiempo de
+      ejecución (chrome.runtime.getManifest().version), de modo que manifest.json
+      es la única fuente de verdad y no puede desincronizarse de lo que se ve.
+    -->
+    <footer class="app-footer">
+        <span class="app-version" id="app-version"></span>
+    </footer>
+
+    <!--
+      Detalle de una extensión. Se rellena desde app.js con los datos que
+      devuelve chrome.management.getAll().
+    -->
+    <div class="ext-modal-backdrop is-hidden" id="ext-modal" role="dialog" aria-modal="true"
+         aria-labelledby="ext-modal-title">
+        <div class="ext-modal">
+            <div class="ext-modal-head">
+                <span class="ext-modal-icon" id="ext-modal-icon"></span>
+                <div class="ext-modal-titulos">
+                    <h2 class="ext-modal-title" id="ext-modal-title"></h2>
+                    <p class="ext-modal-sub" id="ext-modal-sub"></p>
+                </div>
+                <button type="button" class="ext-modal-cerrar" id="ext-modal-cerrar" aria-label="Close">×</button>
+            </div>
+            <div class="ext-modal-body" id="ext-modal-body"></div>
+            <div class="ext-modal-acciones" id="ext-modal-acciones"></div>
+        </div>
+    </div>
+
+    <!--
+      Explorador de marcadores de otro navegador: se abre al elegir una
+      fuente detectada. Permite explorar la jerarquía, marcar lo que se
+      quiere importar y ver cuántos duplicados se van a descartar.
+    -->
+    <div class="imp-modal-backdrop is-hidden" id="import-modal" role="dialog" aria-modal="true"
+         aria-labelledby="import-modal-title">
+        <div class="imp-modal">
+            <div class="imp-modal-head">
+                <div class="imp-modal-titulos">
+                    <h2 class="imp-modal-title" id="import-modal-title"></h2>
+                    <p class="imp-modal-sub" id="import-modal-sub"></p>
+                </div>
+                <button type="button" class="imp-modal-cerrar" id="import-modal-cerrar" aria-label="Close">×</button>
+            </div>
+
+            <div class="imp-modal-body">
+                <div class="imp-arbol" id="import-tree"></div>
+            </div>
+
+            <div class="imp-modal-pie">
+                <div class="imp-resumen" id="import-resumen"></div>
+                <label class="imp-destino" for="import-destino">
+                    <span>Destination</span>
+                    <select id="import-destino"></select>
+                </label>
+                <div class="imp-acciones">
+                    <button type="button" class="ext-accion" id="import-cancelar">Cancel</button>
+                    <button type="button" class="ext-accion is-principal" id="import-ejecutar">Import</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!--
+      Lista de enlaces con problema: selección individual o por grupo (dominio,
+      carpeta o tipo de problema) y borrado con chrome.bookmarks.remove.
+    -->
+    <div class="imp-modal-backdrop is-hidden" id="link-modal" role="dialog" aria-modal="true"
+         aria-labelledby="link-modal-title">
+        <div class="imp-modal">
+            <div class="imp-modal-head">
+                <div class="imp-modal-titulos">
+                    <h2 class="imp-modal-title" id="link-modal-title"></h2>
+                    <p class="imp-modal-sub" id="link-modal-sub"></p>
+                </div>
+                <button type="button" class="imp-modal-cerrar" id="link-modal-cerrar" aria-label="Close">×</button>
+            </div>
+
+            <div class="imp-modal-body">
+                <div class="imp-arbol" id="link-tree"></div>
+            </div>
+
+            <div class="imp-modal-pie">
+                <div class="imp-resumen" id="link-resumen"></div>
+                <label class="imp-destino" for="link-agrupar">
+                    <span>Group by</span>
+                    <select id="link-agrupar">
+                        <option value="dominio">Domain</option>
+                        <option value="carpeta">Folder</option>
+                        <option value="problema">Problem</option>
+                    </select>
+                </label>
+                <div class="imp-acciones">
+                    <button type="button" class="ext-accion" id="link-seleccionar-todo">Select all</button>
+                    <button type="button" class="ext-accion" id="link-cancelar">Close</button>
+                    <button type="button" class="ext-accion is-peligro" id="link-borrar">Remove</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!--
+      Duplicados: marcadores que apuntan a la misma URL (normalizada). Se borra
+      lo que el usuario marque, con Undo, y se conserva una copia por grupo por
+      defecto.
+    -->
+    <div class="imp-modal-backdrop is-hidden" id="dup-modal" role="dialog" aria-modal="true"
+         aria-labelledby="dup-modal-title">
+        <div class="imp-modal">
+            <div class="imp-modal-head">
+                <div class="imp-modal-titulos">
+                    <h2 class="imp-modal-title" id="dup-modal-title">Duplicate bookmarks</h2>
+                    <p class="imp-modal-sub" id="dup-modal-sub"></p>
+                </div>
+                <button type="button" class="imp-modal-cerrar" id="dup-modal-cerrar" aria-label="Close">×</button>
+            </div>
+            <div class="imp-modal-body">
+                <div class="imp-arbol" id="dup-list"></div>
+            </div>
+            <div class="imp-modal-pie">
+                <div class="imp-resumen" id="dup-resumen"></div>
+                <div class="imp-acciones">
+                    <button type="button" class="ext-accion" id="dup-cancelar">Close</button>
+                    <button type="button" class="ext-accion is-peligro" id="dup-borrar" disabled>Remove duplicates</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!--
+      Salud de la biblioteca: un resumen de lo que conviene revisar (sin título,
+      duplicados y enlaces rotos) con atajos a las acciones.
+    -->
+    <div class="imp-modal-backdrop is-hidden" id="salud-modal" role="dialog" aria-modal="true"
+         aria-labelledby="salud-modal-title">
+        <div class="imp-modal">
+            <div class="imp-modal-head">
+                <div class="imp-modal-titulos">
+                    <h2 class="imp-modal-title" id="salud-modal-title">Library health</h2>
+                    <p class="imp-modal-sub" id="salud-modal-sub"></p>
+                </div>
+                <button type="button" class="imp-modal-cerrar" id="salud-modal-cerrar" aria-label="Close">×</button>
+            </div>
+            <div class="imp-modal-body">
+                <div class="salud-grid" id="salud-grid"></div>
+            </div>
+            <div class="imp-modal-pie">
+                <div class="imp-resumen" id="salud-resumen"></div>
+                <div class="imp-acciones">
+                    <button type="button" class="ext-accion" id="salud-duplicados">Find duplicates</button>
+                    <button type="button" class="ext-accion" id="salud-titulos">Fix untitled</button>
+                    <button type="button" class="ext-accion" id="salud-enlaces">Check links</button>
+                    <button type="button" class="ext-accion is-principal" id="salud-cancelar">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!--
+      Nota y etiquetas de un marcador. Todo se guarda en este equipo
+      (localStorage) y no se envía a ningún sitio.
+    -->
+    <div class="ap-modal-backdrop is-hidden" id="nota-modal" role="dialog" aria-modal="true"
+         aria-labelledby="nota-modal-title">
+        <div class="ap-modal">
+            <div class="ap-modal-head">
+                <div class="ap-modal-titulos">
+                    <h2 class="ap-modal-title" id="nota-modal-title">Note and tags</h2>
+                    <p class="ap-modal-sub" id="nota-modal-sub">Only on this computer</p>
+                </div>
+                <button type="button" class="ap-modal-cerrar" id="nota-modal-cerrar" aria-label="Close">×</button>
+            </div>
+            <div class="ap-modal-body">
+                <p class="nota-marcador" id="nota-marcador-titulo"></p>
+                <p class="nota-url" id="nota-marcador-url"></p>
+
+                <label class="ap-etiqueta" for="nota-etiquetas">Tags</label>
+                <input type="text" id="nota-etiquetas" class="nota-campo" autocomplete="off"
+                       placeholder="trabajo, recetas, leer" aria-label="Tags, separated by commas">
+
+                <label class="ap-etiqueta" for="nota-texto">Note</label>
+                <textarea id="nota-texto" class="nota-campo" rows="4"
+                          placeholder="Why you saved it, what to do with it…"
+                          aria-label="Note for this bookmark"></textarea>
+
+                <p class="ap-ayuda">Kept on this computer only. It never leaves the extension.</p>
+                <p class="ap-aviso is-hidden" id="nota-aviso" role="status" aria-live="polite"></p>
+
+                <div class="ap-acciones">
+                    <button type="button" class="ext-accion" id="nota-borrar">Remove note</button>
+                    <button type="button" class="ext-accion" id="nota-cancelar">Cancel</button>
+                    <button type="button" class="ext-accion is-principal" id="nota-guardar">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!--
+      Atajos de teclado: la lista se rellena desde app.js (ATAJOS), que es
+      donde viven los manejadores. Abrir con el comando "Keyboard shortcuts"
+      de la paleta (Ctrl/Cmd+K).
+    -->
+    <div class="ap-modal-backdrop is-hidden" id="atajos-modal" role="dialog" aria-modal="true"
+         aria-labelledby="atajos-modal-title">
+        <div class="ap-modal">
+            <div class="ap-modal-head">
+                <div class="ap-modal-titulos">
+                    <h2 class="ap-modal-title" id="atajos-modal-title">Keyboard shortcuts</h2>
+                    <p class="ap-modal-sub" id="atajos-modal-sub">No mouse needed</p>
+                </div>
+                <button type="button" class="ap-modal-cerrar" id="atajos-cerrar" aria-label="Close">×</button>
+            </div>
+            <div class="ap-modal-body">
+                <div id="atajos-lista"></div>
+            </div>
+        </div>
+    </div>
+
+    <!--
+      Papelera histórica: lo borrado (marcadores o carpetas enteras) se guarda
+      30 días y se puede restaurar desde aquí, mucho después de que caduque el
+      aviso de Undo. La lista la rellena app.js desde IndexedDB.
+    -->
+    <div class="ap-modal-backdrop is-hidden" id="papelera-modal" role="dialog" aria-modal="true"
+         aria-labelledby="papelera-modal-title">
+        <div class="ap-modal">
+            <div class="ap-modal-head">
+                <div class="ap-modal-titulos">
+                    <h2 class="ap-modal-title" id="papelera-modal-title">Trash</h2>
+                    <p class="ap-modal-sub" id="papelera-modal-sub">Deleted in the last 30 days</p>
+                </div>
+                <button type="button" class="ap-modal-cerrar" id="papelera-cerrar" aria-label="Close">×</button>
+            </div>
+            <div class="ap-modal-body">
+                <div id="papelera-lista"></div>
+                <div class="ap-acciones">
+                    <button type="button" class="ext-accion" id="papelera-vaciar">Empty trash</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!--
+      Inputs de fichero. Van ocultos (sr-only) y se pulsan desde los botones:
+      el usuario elige con el diálogo NATIVO del sistema, que es quien da el
+      consentimiento. No hace falta ningún permiso de la extensión. Sólo hay
+      UN input, para ficheros exportados: la detección de navegadores es
+      automática y no pasa por ningún selector de carpetas.
+    -->
+    <input type="file" id="import-file-input" class="sr-only" accept=".html,.htm,.json,.jsonlz4,.gz"
+           aria-label="Choose an exported bookmarks file">
+    <input type="file" id="ajustes-input" class="sr-only" accept=".json,application/json"
+           aria-label="Choose a settings file">
+
+    <!--
+      Panel de apariencia: tema, color de adorno y fondo de pantalla.
+
+      Las rejillas (#ap-temas, #ap-acentos, #ap-fondos) van vacias en el HTML y
+      las rellena app.js con botones. No se pinta ninguna muestra con un
+      atributo style (la CSP lo bloquea): cada boton lleva puestos sus propios
+      data-theme / data-accent / data-fondo, y la hoja saca los colores de ahi.
+    -->
+    <div class="ap-modal-backdrop is-hidden" id="appearance-modal" role="dialog" aria-modal="true"
+         aria-labelledby="appearance-modal-title">
+        <div class="ap-modal">
+            <div class="ap-modal-head">
+                <div class="ap-modal-titulos">
+                    <h2 class="ap-modal-title" id="appearance-modal-title">Appearance</h2>
+                    <p class="ap-modal-sub" id="appearance-modal-sub"></p>
+                </div>
+                <button type="button" class="ap-modal-cerrar" id="appearance-modal-cerrar"
+                        aria-label="Close appearance">×</button>
+            </div>
+
+            <div class="ap-modal-body">
+                <h3 class="ap-seccion" id="ap-tema-titulo">Theme</h3>
+                <div class="ap-rejilla" id="ap-temas" role="group" aria-labelledby="ap-tema-titulo"></div>
+
+                <h3 class="ap-seccion" id="ap-acento-titulo">Accent colour</h3>
+                <div class="ap-fila" id="ap-acentos" role="group" aria-labelledby="ap-acento-titulo"></div>
+
+                <h3 class="ap-seccion" id="ap-fondo-titulo">Background</h3>
+                <div class="ap-fila" id="ap-fondos" role="group" aria-labelledby="ap-fondo-titulo"></div>
+
+                <h3 class="ap-seccion" id="ap-ui-titulo">Layout</h3>
+                <div class="ap-linea">
+                    <span class="ap-etiqueta" id="ap-densidad-etiqueta">Density</span>
+                    <div class="ap-segmentos" id="ap-densidad" role="group" aria-labelledby="ap-densidad-etiqueta">
+                        <button type="button" class="ap-segmento" data-densidad="comoda" aria-pressed="true">Comfortable</button>
+                        <button type="button" class="ap-segmento" data-densidad="compacta" aria-pressed="false">Compact</button>
+                    </div>
+                </div>
+                <div class="ap-linea">
+                    <span class="ap-etiqueta" id="ap-rejilla-etiqueta">Card size</span>
+                    <div class="ap-segmentos" id="ap-rejilla" role="group" aria-labelledby="ap-rejilla-etiqueta">
+                        <button type="button" class="ap-segmento" data-rejilla="pequena" aria-pressed="false">Small</button>
+                        <button type="button" class="ap-segmento" data-rejilla="normal" aria-pressed="true">Default</button>
+                        <button type="button" class="ap-segmento" data-rejilla="grande" aria-pressed="false">Large</button>
+                    </div>
+                </div>
+                <div class="ap-linea">
+                    <span class="ap-etiqueta" id="ap-enlaces-etiqueta">Links</span>
+                    <div class="ap-segmentos" id="ap-enlaces" role="group" aria-labelledby="ap-enlaces-etiqueta">
+                        <button type="button" class="ap-segmento" data-enlaces="nueva" aria-pressed="true">New tab</button>
+                        <button type="button" class="ap-segmento" data-enlaces="actual" aria-pressed="false">Same tab</button>
+                    </div>
+                </div>
+
+                <div class="ap-linea" id="appearance-vela-fila">
+                    <label class="ap-etiqueta" for="appearance-vela">Background strength</label>
+                    <input type="range" id="appearance-vela" min="10" max="90" step="5"
+                           aria-label="How much the background picture shows through the panels">
+                    <span class="ap-valor" id="appearance-vela-valor" aria-hidden="true"></span>
+                </div>
+
+                <div class="ap-linea">
+                    <label class="ap-etiqueta" for="appearance-file">Own picture</label>
+                    <input type="file" id="appearance-file" accept="image/png,image/jpeg,image/webp"
+                           aria-label="Choose a picture to use as the background">
+                </div>
+
+                <p class="ap-ayuda" id="appearance-ayuda">
+                    The picture is kept on this computer only: it is not sent anywhere and it
+                    never leaves the extension.
+                </p>
+
+                <p class="ap-aviso is-hidden" id="appearance-aviso" role="status" aria-live="polite"></p>
+
+                <div class="ap-acciones">
+                    <button type="button" class="ext-accion" id="appearance-quitar">Remove background</button>
+                    <button type="button" class="ext-accion" id="appearance-restablecer">Reset appearance</button>
+                </div>
+
+                <h3 class="ap-seccion" id="ap-ajustes-titulo">Settings</h3>
+                <p class="ap-ayuda">
+                    Back up appearance, folder colours, notes, tags and saved searches to a
+                    file, or restore them on another computer. Importing replaces the
+                    current notes, colours and saved searches.
+                </p>
+                <div class="ap-acciones">
+                    <button type="button" class="ext-accion" id="ajustes-exportar">Export settings</button>
+                    <button type="button" class="ext-accion" id="ajustes-importar">Import settings…</button>
+                    <button type="button" class="ext-accion" id="sync-activar" aria-pressed="false">Sync settings: Off</button>
+                </div>
+                <!-- El <input> va con los demás al final del body (oculto, sr-only). -->
+            </div>
+        </div>
+    </div>
+
+    <!--
+      Paleta de comandos (Ctrl/Cmd+K): busca marcadores y ejecuta acciones con
+      el teclado, sin moverse de la carpeta en la que se está.
+    -->
+    <div class="ap-modal-backdrop is-hidden palette-backdrop" id="palette-modal" role="dialog"
+         aria-modal="true" aria-labelledby="palette-title">
+        <div class="ap-modal palette-modal">
+            <div class="ap-modal-head">
+                <div class="ap-modal-titulos">
+                    <h2 class="ap-modal-title" id="palette-title">Command palette</h2>
+                    <p class="ap-modal-sub" id="palette-sub">Search bookmarks or run a command</p>
+                </div>
+                <button type="button" class="ap-modal-cerrar" id="palette-cerrar" aria-label="Close">×</button>
+            </div>
+            <div class="ap-modal-body palette-body">
+                <input type="text" id="palette-input" class="palette-input" autocomplete="off"
+                       role="combobox" aria-expanded="true" aria-controls="palette-results"
+                       aria-autocomplete="list" aria-activedescendant=""
+                       aria-label="Search bookmarks or commands">
+                <ul class="palette-results" id="palette-results" role="listbox" aria-label="Results"></ul>
+                <div class="sr-only" id="palette-status" role="status" aria-live="polite"></div>
+                <p class="palette-ayuda">Ctrl/Cmd+K to open · ↑↓ to move · Enter to open · Esc to close</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Aviso de acción deshecha, con su botón Undo. -->
+    <div class="undo-toast is-hidden" id="undo-toast" role="status" aria-live="polite">
+        <span class="undo-mensaje" id="undo-mensaje"></span>
+        <button type="button" class="undo-boton" id="undo-boton">Undo</button>
+    </div>
+
+    <script src="bookmarks-import.js"></script>
+    <script src="link-check.js"></script>
+    <script src="deshacer.js"></script>
+    <script src="papelera.js"></script>
+    <script src="ayudante.js"></script>
+    <script src="ajustes.js"></script>
+    <script src="paleta.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>

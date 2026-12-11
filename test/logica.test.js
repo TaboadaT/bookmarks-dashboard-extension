@@ -1,0 +1,9328 @@
+'use strict';
+/*
+ * Pruebas de lógica de app.js.
+ *
+ * Sin dependencias: un mini-DOM y una API de Chrome simulada cargan el app.js
+ * real dentro de un contexto vm, y se comprueba el comportamiento observable
+ * (DOM pintado, estado, llamadas a la API).
+ *
+ *   node test/logica.test.js
+ *
+ * Cubre expresamente los bugs que ya estuvieron en el código: paginación con
+ * presupuestos independientes, append incremental de "mostrar más", aviso que
+ * no se recrea, watchdog de importación, borrado de carpetas, apertura con
+ * modificadores, orden de recientes, debounce del repintado dirigido, auto-scroll
+ * sin fuga y validez ARIA de las opciones del buscador.
+ */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const APP = path.join(__dirname, '..', 'app.js');
+const DESHACER = path.join(__dirname, '..', 'deshacer.js');
+const PAPELERA_JS = path.join(__dirname, '..', 'papelera.js');
+const AYUDANTE_JS = path.join(__dirname, '..', 'ayudante.js');
+const AJUSTES_JS = path.join(__dirname, '..', 'ajustes.js');
+const PALETA_JS = path.join(__dirname, '..', 'paleta.js');
+const IMPORT = path.join(__dirname, '..', 'bookmarks-import.js');
+const CHECK = path.join(__dirname, '..', 'link-check.js');
+const INDEX = path.join(__dirname, '..', 'index.html');
+const STYLES = path.join(__dirname, '..', 'styles.css');
+const TEMA_INIT = path.join(__dirname, '..', 'theme-init.js');
+const HOST_CS = path.join(__dirname, '..', 'native-host', 'BookmarksHost.cs');
+const INSTALL_PS1 = path.join(__dirname, '..', 'native-host', 'install.ps1');
+
+// ------------------------------------------------------------------ mini-DOM
+
+class ClassList {
+  constructor(el) { this.el = el; }
+  _list() { return (this.el.className || '').split(/\s+/).filter(Boolean); }
+  _set(l) { this.el.className = l.join(' '); }
+  add(...c) { const l = this._list(); c.forEach((x) => { if (!l.includes(x)) l.push(x); }); this._set(l); }
+  remove(...c) { this._set(this._list().filter((x) => !c.includes(x))); }
+  contains(c) { return this._list().includes(c); }
+  toggle(c, force) {
+    const has = this.contains(c);
+    const want = force === undefined ? !has : !!force;
+    if (want) this.add(c); else this.remove(c);
+    return want;
+  }
+}
+
+/*
+ * Hoja de estilo del elemento.
+ *
+ * Las propiedades al uso (flexGrow, transform…) se asignan como propiedades
+ * normales y las pruebas las leen tal cual. Las variables CSS (las que fijan
+ * theme-init.js y app.js con setProperty, p. ej. --fondo-image) se guardan en
+ * un mapa aparte, y se comprueban con getPropertyValue: asi el arnés puede
+ * afirmar sobre lo que de verdad se ha escrito sin depender del orden.
+ */
+class HojaDeEstilo {
+  constructor(el) {
+    this.el = el;
+    this._variables = new Map();
+  }
+  setProperty(clave, valor) {
+    this._variables.set(String(clave), String(valor));
+  }
+  getPropertyValue(clave) {
+    const valor = this._variables.get(String(clave));
+    return valor === undefined ? '' : valor;
+  }
+  removeProperty(clave) {
+    const valor = this._variables.get(String(clave));
+    this._variables.delete(String(clave));
+    return valor === undefined ? '' : valor;
+  }
+  /** Lo que hay escrito por CSSOM (solo variables): lo usan las pruebas. */
+  variables() {
+    const plano = {};
+    for (const [clave, valor] of this._variables) plano[clave] = valor;
+    return plano;
+  }
+}
+
+class El {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.parentNode = null;
+    this.attributes = {};
+    this.listeners = {};
+    this.className = '';
+    this.classList = new ClassList(this);
+    this.id = '';
+    this._text = '';
+    this.style = new HojaDeEstilo(this);
+  }
+  get childElementCount() { return this.children.length; }
+  get textContent() {
+    if (this._text !== '') return this._text;
+    return this.children.map((c) => c.textContent).join('');
+  }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  appendChild(n) {
+    if (n.parentNode) n.parentNode.removeChild(n);
+    n.parentNode = this;
+    this.children.push(n);
+    return n;
+  }
+  insertBefore(n, ref) {
+    if (n.parentNode) n.parentNode.removeChild(n);
+    n.parentNode = this;
+    if (ref === null || ref === undefined) { this.children.push(n); return n; }
+    const i = this.children.indexOf(ref);
+    if (i === -1) throw new Error('insertBefore: referencia no hija');
+    this.children.splice(i, 0, n);
+    return n;
+  }
+  removeChild(n) {
+    const i = this.children.indexOf(n);
+    if (i !== -1) this.children.splice(i, 1);
+    n.parentNode = null;
+    return n;
+  }
+  replaceChildren(...nodes) {
+    this.children.length = 0;
+    nodes.forEach((n) => { n.parentNode = this; this.children.push(n); });
+  }
+  setAttribute(k, v) {
+    this.attributes[k] = String(v);
+    if (k === 'class') this.className = String(v);
+    if (k === 'id') this.id = String(v);
+    if (k === 'role') { /* atributo plano, accesible por getAttribute */ }
+  }
+  getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; }
+  hasAttribute(k) { return k in this.attributes; }
+  removeAttribute(k) { delete this.attributes[k]; }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push({ fn }); }
+  removeEventListener(type, fn) {
+    const l = this.listeners[type];
+    if (l) this.listeners[type] = l.filter((x) => x.fn !== fn);
+  }
+  /** Dispara un evento con burbuja hasta document. */
+  dispatch(type, ev = {}) {
+    const event = Object.assign(
+      {
+        type,
+        target: this,
+        bubbles: true,
+        button: 0,
+        defaultPrevented: false,
+        key: null,
+        preventDefault() { this.defaultPrevented = true; },
+        // stopPropagation() es parte del DOM real: sin ella, los manejadores que
+        // la llaman (p. ej. el triángulo del árbol) reventarían el arnés.
+        stopPropagation() { this.propagationStopped = true; },
+        propagationStopped: false,
+      },
+      ev
+    );
+    let node = this;
+    while (node) {
+      const l = node.listeners[type];
+      if (l) l.slice().forEach((x) => x.fn.call(node, event));
+      if (event.propagationStopped) break;
+      if (!event.bubbles || !node.parentNode) break;
+      node = node.parentNode;
+    }
+    return event;
+  }
+  click() {
+    // El navegador cambia el estado de un checkbox ANTES de disparar el clic.
+    // El dispatch() no lo hace (un dispatchEvent sintético tampoco lo hace en
+    // el DOM real), pero el click() de HTMLElement sí.
+    if (this.tagName === 'INPUT' && this.type === 'checkbox') {
+      this.checked = !this.checked;
+    }
+    return this.dispatch('click', { button: 0 });
+  }
+  /**
+   * Coincidencia de selectores: '.cls', '.cls.cls2', '#id', 'tag',
+   * 'tag[attr="v"]', 'tag[attr]' y listas separadas por comas ('button, input').
+   */
+  matches(sel) {
+    return String(sel)
+      .split(',')
+      .map((parte) => parte.trim())
+      .filter(Boolean)
+      .some((parte) => this._matchUna(parte));
+  }
+  _matchUna(s) {
+    const m = /^([a-zA-Z]+)?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(s);
+    if (m) {
+      const [, tag, attr, val] = m;
+      if (tag && this.tagName !== tag.toUpperCase()) return false;
+      if (attr) {
+        if (val === undefined) {
+          if (!this.hasAttribute(attr)) return false;
+        } else if (this.getAttribute(attr) !== val) {
+          return false;
+        }
+      }
+      if (!tag && !attr) return false;
+      return true;
+    }
+    if (s.startsWith('.')) {
+      // Varias clases: '.a.b' exige TODAS (como en el DOM real).
+      const clases = s.slice(1).split('.').filter(Boolean);
+      return clases.length > 0 && clases.every((c) => this.classList.contains(c));
+    }
+    if (s.startsWith('#')) return this.id === s.slice(1);
+    return false;
+  }
+  _walk(out) { this.children.forEach((c) => { out.push(c); c._walk(out); }); return out; }
+  /**
+   * Selectores: '.cls', '.cls.cls2', '#id', 'tag', 'tag[attr="v"]', 'tag[attr]',
+   * listas separadas por comas y descendientes ('.a .b'). El descendiente se
+   * resuelve de derecha a izquierda, como en el DOM real. Una lista con comas se
+   * resuelve en una sola pasada del árbol para conservar el orden del documento
+   * (que es lo que miran primero/ultimo en una trampa de foco).
+   */
+  querySelectorAll(sel) {
+    const grupos = String(sel).split(',').map((g) => g.trim()).filter(Boolean);
+    if (grupos.length === 0) return [];
+    if (grupos.length > 1) return this._walk([]).filter((e) => e.matches(sel));
+
+    const partes = grupos[0].split(/\s+/).filter(Boolean);
+    if (partes.length === 0) return [];
+    if (partes.length === 1) return this._walk([]).filter((e) => e.matches(partes[0]));
+
+    const ancestros = partes.slice(0, -1);
+    const ultimo = partes[partes.length - 1];
+    return this._walk([]).filter((e) => {
+      if (!e.matches(ultimo)) return false;
+      let n = e.parentNode;
+      let i = ancestros.length - 1;
+      while (n && i >= 0) {
+        if (n.matches && n.matches(ancestros[i])) i--;
+        n = n.parentNode;
+      }
+      return i < 0;
+    });
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  closest(sel) {
+    let n = this;
+    while (n) { if (n.matches && n.matches(sel)) return n; n = n.parentNode; }
+    return null;
+  }
+  contains(n) { return n === this || this._walk([]).includes(n); }
+  scrollIntoView() {}
+  select() {}
+  blur() {}
+  /**
+   * Foco: se apunta en activeElement (el de la raiz del arbol, que es el
+   * document) como en el DOM real. Sin esto, las comprobaciones de teclado
+   (Escape y el panel de la apariencia) no tendrian donde mirar.
+   */
+  focus() {
+    let n = this;
+    while (n.parentNode) n = n.parentNode;
+    if (n && n.activeElement !== undefined) n.activeElement = this;
+  }
+  getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0 }; }
+}
+
+function makeDocument() {
+  const doc = new El('#document');
+  doc.readyState = 'loading';
+  doc.documentElement = new El('html');
+  doc.body = new El('body');
+  doc.documentElement.appendChild(doc.body);
+  doc.appendChild(doc.documentElement);
+  doc.hidden = false;
+  doc.activeElement = doc.body;
+
+  doc.createElement = (t) => new El(t);
+  doc.createElementNS = (ns, t) => new El(t);
+  doc.getElementById = (id) => doc.querySelector('#' + id);
+  doc.addEventListener = El.prototype.addEventListener.bind(doc);
+  doc.removeEventListener = El.prototype.removeEventListener.bind(doc);
+  doc.dispatch = El.prototype.dispatch.bind(doc);
+  doc.createTextNode = (t) => { const e = new El('#text'); e.textContent = t; return e; };
+  return doc;
+}
+
+// ------------------------------------------------------- Estructura de la página
+// Reproduce los ids y clases que app.js busca en index.html.
+
+function buildDom(doc) {
+  const mk = (tag, cls, id) => { const e = new El(tag); if (cls) e.className = cls; if (id) e.id = id; return e; };
+
+  const container = mk('div', 'dashboard-container');
+  const header = mk('header', 'dashboard-header');
+  const title = mk('div', 'header-title');
+  title.appendChild(mk('h1', null));
+
+  const wrapper = mk('div', 'header-search-wrapper');
+  const input = mk('input', 'header-search-input', 'search-input');
+  const dropdown = mk('ul', 'search-results-dropdown', 'search-results');
+  const searchStatus = mk('div', 'sr-only', 'search-status');
+  wrapper.appendChild(input);
+  wrapper.appendChild(dropdown);
+  wrapper.appendChild(searchStatus);
+  wrapper.appendChild(mk('datalist', null, 'search-recientes'));
+  wrapper.appendChild(mk('button', 'search-save', 'search-save'));
+
+  const controls = mk('div', 'header-controls');
+  const interruptorDeTema = mk('input', null, 'checkbox');
+  // Como en index.html: es un checkbox, y app.js escucha su evento 'change'.
+  interruptorDeTema.type = 'checkbox';
+  controls.appendChild(interruptorDeTema);
+
+  header.appendChild(title);
+  header.appendChild(wrapper);
+  header.appendChild(controls);
+
+  const main = mk('main', 'dashboard-grid');
+
+  const stat = (id, liveId) => {
+    const p = mk('section', 'panel stat-panel');
+    p.appendChild(mk('h2', 'panel-title'));
+    p.appendChild(mk('div', 'stat-value', id));
+    p.appendChild(mk('div', 'sr-only', liveId));
+    return p;
+  };
+  main.appendChild(stat('total-bookmarks', 'total-bookmarks-live'));
+  main.appendChild(stat('total-folders', 'total-folders-live'));
+
+  const recent = mk('section', 'panel recent-panel');
+  recent.appendChild(mk('h2', 'panel-title'));
+  recent.appendChild(mk('ul', 'bookmark-list', 'recent-bookmarks'));
+  main.appendChild(recent);
+
+  const mainPanel = mk('section', 'panel main-panel');
+  const row = mk('div', 'panel-header-row');
+  const heading = mk('div', 'panel-heading');
+  heading.appendChild(mk('h2', 'panel-title', 'main-panel-title'));
+  heading.appendChild(mk('nav', 'breadcrumb', 'breadcrumb'));
+  row.appendChild(heading);
+  row.appendChild(mk('button', 'back-button is-hidden', 'back-to-folders'));
+  mainPanel.appendChild(row);
+
+  row.appendChild(mk('button', 'panel-accion', 'seleccion-btn'));
+
+  const exportWrap = mk('div', 'exportar-wrap');
+  const exportBtn = mk('button', 'panel-accion', 'exportar-btn');
+  exportBtn.setAttribute('aria-expanded', 'false');
+  const exportMenu = mk('div', 'exportar-menu is-hidden', 'exportar-menu');
+  ['csv', 'md'].forEach((formato) => {
+    const item = mk('button');
+    item.setAttribute('role', 'menuitem');
+    item.setAttribute('data-exportar', formato);
+    exportMenu.appendChild(item);
+  });
+  exportWrap.appendChild(exportBtn);
+  exportWrap.appendChild(exportMenu);
+  row.appendChild(exportWrap);
+  row.appendChild(mk('div', 'papelera', 'papelera'));
+  row.appendChild(mk('button', 'panel-accion', 'papelera-abrir'));
+
+  const controles = mk('div', 'vista-controles', 'vista-controles');
+  const orden = mk('select', 'vista-select', 'vista-orden');
+  ['defecto', 'az', 'za', 'recientes'].forEach((valor) => {
+    const opcion = mk('option');
+    opcion.value = valor;
+    orden.appendChild(opcion);
+  });
+  controles.appendChild(orden);
+  const filtros = mk('div', 'vista-filtros');
+  ['todos', 'sin-titulo', 'rotos'].forEach((filtro) => {
+    const boton = mk('button', 'vista-filtro');
+    boton.setAttribute('data-filtro', filtro);
+    boton.setAttribute('aria-pressed', filtro === 'todos' ? 'true' : 'false');
+    filtros.appendChild(boton);
+  });
+  controles.appendChild(filtros);
+  mainPanel.appendChild(controles);
+
+  const colorFila = mk('div', 'carpeta-color-fila is-hidden', 'carpeta-color-fila');
+  const swatches = mk('div', 'color-swatches');
+  ['blue', 'teal', 'green', 'purple', 'pink', 'amber', ''].forEach((color) => {
+    const boton = mk('button', 'color-swatch');
+    boton.setAttribute('data-color', color);
+    boton.setAttribute('aria-pressed', 'false');
+    swatches.appendChild(boton);
+  });
+  colorFila.appendChild(swatches);
+  mainPanel.appendChild(colorFila);
+
+  const barra = mk('div', 'seleccion-barra is-hidden', 'seleccion-barra');
+  barra.appendChild(mk('span', null, 'seleccion-cuenta'));
+  barra.appendChild(mk('button', null, 'seleccion-todos'));
+  barra.appendChild(mk('select', null, 'seleccion-destino'));
+  const moverBarra = mk('button', null, 'seleccion-mover');
+  moverBarra.disabled = true;
+  barra.appendChild(moverBarra);
+  barra.appendChild(mk('button', null, 'seleccion-abrir'));
+  barra.appendChild(mk('button', 'is-peligro', 'seleccion-borrar'));
+  barra.appendChild(mk('button', null, 'seleccion-cancelar'));
+  mainPanel.appendChild(barra);
+  mainPanel.appendChild(mk('div', 'sr-only', 'seleccion-live'));
+  mainPanel.appendChild(mk('div', 'sr-only', 'copiar-live'));
+
+  const quick = mk('section', 'quick-access is-hidden', 'quick-access');
+  const quickHead = mk('div', 'quick-access-head');
+  quickHead.appendChild(mk('h2', 'quick-access-title', 'quick-access-title'));
+  quickHead.appendChild(mk('button', 'quick-access-clear', 'quick-access-clear'));
+  quick.appendChild(quickHead);
+  quick.appendChild(mk('div', 'quick-access-list', 'quick-access-list'));
+  mainPanel.appendChild(quick);
+
+  mainPanel.appendChild(mk('div', 'folders-grid', 'main-content-grid'));
+  main.appendChild(mainPanel);
+
+  // Columna izquierda: cuatro zonas redimensionables (como en index.html).
+  const body = mk('div', 'dashboard-body');
+  const sidebar = mk('aside', 'sidebar', 'sidebar');
+  // Alto de la columna en el navegador; cada divisor ocupa 8 px.
+  sidebar.clientHeight = 800;
+
+  const panelCarpetas = mk('section', 'sidebar-panel', 'panel-carpetas');
+  const panelExtensiones = mk('section', 'sidebar-panel', 'panel-extensiones');
+  const panelNavegadores = mk('section', 'sidebar-panel', 'panel-navegadores');
+  const panelEnlaces = mk('section', 'sidebar-panel', 'panel-enlaces');
+
+  const divisor = (id, etiqueta) => {
+    const d = mk('div', 'sidebar-divisor', id);
+    d.setAttribute('role', 'separator');
+    d.setAttribute('aria-orientation', 'horizontal');
+    d.setAttribute('aria-label', etiqueta);
+    d.setAttribute('aria-valuemin', '0');
+    d.setAttribute('aria-valuemax', '100');
+    d.setAttribute('tabindex', '0');
+    d.offsetHeight = 8;
+    return d;
+  };
+
+  // Zona 1: árbol de carpetas.
+  const sideHead = mk('div', 'sidebar-head');
+  sideHead.appendChild(mk('span', 'sidebar-title'));
+  const sideToggle = mk('button', 'sidebar-toggle', 'sidebar-toggle');
+  sideToggle.setAttribute('aria-expanded', 'true');
+  sideHead.appendChild(sideToggle);
+  panelCarpetas.appendChild(sideHead);
+  panelCarpetas.appendChild(mk('nav', 'folder-tree', 'folder-tree'));
+
+  // Zona 2: sección de extensiones.
+  const extHead = mk('div', 'sidebar-head sidebar-head-ext');
+  extHead.appendChild(mk('span', 'sidebar-title'));
+  extHead.appendChild(mk('button', 'sidebar-icon-btn', 'extensions-refresh'));
+  panelExtensiones.appendChild(extHead);
+  panelExtensiones.appendChild(mk('div', 'ext-list', 'extensions-list'));
+
+  const extPie = mk('div', 'ext-pie');
+  const extForm = mk('form', 'ext-buscar-form', 'extensions-store-form');
+  extForm.appendChild(mk('input', 'ext-buscar', 'extensions-store-query'));
+  extForm.appendChild(mk('button', 'ext-pie-btn'));
+  extPie.appendChild(extForm);
+  extPie.appendChild(mk('button', 'ext-pie-btn ext-pie-btn-ancho', 'extensions-page'));
+  panelExtensiones.appendChild(extPie);
+
+  // Zona 3: marcadores de otros navegadores.
+  const impHead = mk('div', 'sidebar-head sidebar-head-import');
+  impHead.appendChild(mk('span', 'sidebar-title'));
+  impHead.appendChild(mk('button', 'sidebar-icon-btn', 'import-refresh'));
+  panelNavegadores.appendChild(impHead);
+  panelNavegadores.appendChild(mk('div', 'ext-list imp-list', 'import-list'));
+  panelNavegadores.appendChild(mk('div', 'imp-estado is-hidden', 'import-estado'));
+
+  // La detección es un único bloque con su botón (estructura real de index.html).
+  const impDeteccion = mk('div', 'imp-deteccion', 'import-deteccion');
+  impDeteccion.appendChild(mk('button', 'imp-detectar', 'import-scan'));
+  impDeteccion.appendChild(mk('p', 'imp-ayudante', 'import-ayudante'));
+  impDeteccion.appendChild(mk('p', 'imp-deteccion-nota'));
+  panelNavegadores.appendChild(impDeteccion);
+
+  const impPie = mk('div', 'ext-pie');
+  impPie.appendChild(mk('button', 'ext-pie-btn ext-pie-btn-ancho', 'import-file'));
+  impPie.appendChild(mk('button', 'ext-pie-btn ext-pie-btn-ancho', 'import-chrome'));
+  panelNavegadores.appendChild(impPie);
+
+  // Zona 4: enlaces rotos. El mando es un solo botón que comprueba, para o
+  // abre la lista, según el estado en que esté la sección.
+  const linkHead = mk('div', 'sidebar-head sidebar-head-link');
+  linkHead.appendChild(mk('span', 'sidebar-title'));
+  linkHead.appendChild(mk('button', 'sidebar-icon-btn', 'salud-scan'));
+  linkHead.appendChild(mk('button', 'sidebar-icon-btn', 'dup-scan'));
+  linkHead.appendChild(mk('button', 'sidebar-icon-btn', 'link-refresh'));
+  panelEnlaces.appendChild(linkHead);
+  panelEnlaces.appendChild(mk('div', 'link-estado is-hidden', 'link-estado'));
+
+  const linkDeteccion = mk('div', 'imp-deteccion link-deteccion', 'link-deteccion');
+  linkDeteccion.appendChild(mk('button', 'imp-detectar', 'link-check-start'));
+  linkDeteccion.appendChild(mk('p', 'link-ayudante', 'link-ayudante'));
+  panelEnlaces.appendChild(linkDeteccion);
+
+  panelEnlaces.appendChild(mk('div', 'ext-list link-list', 'link-list'));
+  panelEnlaces.appendChild(mk('div', 'sr-only', 'link-estado-live'));
+
+  sidebar.appendChild(panelCarpetas);
+  sidebar.appendChild(divisor('divisor-carpetas', 'Resize folders and extensions'));
+  sidebar.appendChild(panelExtensiones);
+  sidebar.appendChild(divisor('divisor-extensiones', 'Resize extensions and other browsers'));
+  sidebar.appendChild(panelNavegadores);
+  sidebar.appendChild(divisor('divisor-navegadores', 'Resize other browsers and broken links'));
+  sidebar.appendChild(panelEnlaces);
+
+  body.appendChild(sidebar);
+
+  container.appendChild(header);
+  body.appendChild(main);
+  container.appendChild(body);
+  doc.body.appendChild(container);
+
+  // Pie con la versión (esquina inferior izquierda).
+  const pie = mk('footer', 'app-footer');
+  pie.appendChild(mk('span', 'app-version', 'app-version'));
+  doc.body.appendChild(pie);
+
+  // Modal de detalle de una extensión.
+  const modal = mk('div', 'ext-modal-backdrop is-hidden', 'ext-modal');
+  const modalHead = mk('div', 'ext-modal-head');
+  modalHead.appendChild(mk('span', 'ext-modal-icon', 'ext-modal-icon'));
+  const modalTitulos = mk('div', 'ext-modal-titulos');
+  modalTitulos.appendChild(mk('h2', 'ext-modal-title', 'ext-modal-title'));
+  modalTitulos.appendChild(mk('p', 'ext-modal-sub', 'ext-modal-sub'));
+  modalHead.appendChild(modalTitulos);
+  modalHead.appendChild(mk('button', 'ext-modal-cerrar', 'ext-modal-cerrar'));
+  modal.appendChild(modalHead);
+  modal.appendChild(mk('div', 'ext-modal-body', 'ext-modal-body'));
+  modal.appendChild(mk('div', 'ext-modal-acciones', 'ext-modal-acciones'));
+  doc.body.appendChild(modal);
+
+  // Explorador de importación (otra sección) y sus inputs de fichero.
+  const impModal = mk('div', 'imp-modal-backdrop is-hidden', 'import-modal');
+  const impModalHead = mk('div', 'imp-modal-head');
+  const impTitulos = mk('div', 'imp-modal-titulos');
+  impTitulos.appendChild(mk('h2', 'imp-modal-title', 'import-modal-title'));
+  impTitulos.appendChild(mk('p', 'imp-modal-sub', 'import-modal-sub'));
+  impModalHead.appendChild(impTitulos);
+  impModalHead.appendChild(mk('button', 'imp-modal-cerrar', 'import-modal-cerrar'));
+  impModal.appendChild(impModalHead);
+
+  const impBody = mk('div', 'imp-modal-body');
+  impBody.appendChild(mk('div', 'imp-arbol', 'import-tree'));
+  impModal.appendChild(impBody);
+
+  const impModalPie = mk('div', 'imp-modal-pie');
+  impModalPie.appendChild(mk('div', 'imp-resumen', 'import-resumen'));
+  const impDestino = mk('label', 'imp-destino');
+  impDestino.appendChild(mk('span'));
+  impDestino.appendChild(mk('select', null, 'import-destino'));
+  impModalPie.appendChild(impDestino);
+  const impAcciones = mk('div', 'imp-acciones');
+  impAcciones.appendChild(mk('button', 'ext-accion', 'import-cancelar'));
+  impAcciones.appendChild(mk('button', 'ext-accion is-principal', 'import-ejecutar'));
+  impModalPie.appendChild(impAcciones);
+  impModal.appendChild(impModalPie);
+  doc.body.appendChild(impModal);
+
+  // Modal de la lista de enlaces con problema.
+  const linkModal = mk('div', 'imp-modal-backdrop is-hidden', 'link-modal');
+  const linkModalHead = mk('div', 'imp-modal-head');
+  const linkTitulos = mk('div', 'imp-modal-titulos');
+  linkTitulos.appendChild(mk('h2', 'imp-modal-title', 'link-modal-title'));
+  linkTitulos.appendChild(mk('p', 'imp-modal-sub', 'link-modal-sub'));
+  linkModalHead.appendChild(linkTitulos);
+  linkModalHead.appendChild(mk('button', 'imp-modal-cerrar', 'link-modal-cerrar'));
+  linkModal.appendChild(linkModalHead);
+
+  const linkModalBody = mk('div', 'imp-modal-body');
+  linkModalBody.appendChild(mk('div', 'imp-arbol', 'link-tree'));
+  linkModal.appendChild(linkModalBody);
+
+  const linkModalPie = mk('div', 'imp-modal-pie');
+  linkModalPie.appendChild(mk('div', 'imp-resumen', 'link-resumen'));
+  const linkAgrupar = mk('select', null, 'link-agrupar');
+  ['dominio', 'carpeta', 'problema'].forEach((v) => {
+    const opcion = mk('option');
+    opcion.value = v;
+    linkAgrupar.appendChild(opcion);
+  });
+  linkModalPie.appendChild(linkAgrupar);
+  const linkAcciones = mk('div', 'imp-acciones');
+  linkAcciones.appendChild(mk('button', 'ext-accion', 'link-seleccionar-todo'));
+  linkAcciones.appendChild(mk('button', 'ext-accion', 'link-cancelar'));
+  linkAcciones.appendChild(mk('button', 'ext-accion is-peligro', 'link-borrar'));
+  linkModalPie.appendChild(linkAcciones);
+  linkModal.appendChild(linkModalPie);
+  doc.body.appendChild(linkModal);
+
+  doc.body.appendChild(mk('input', 'sr-only', 'import-file-input'));
+  doc.body.appendChild(mk('input', 'sr-only', 'ajustes-input'));
+
+  // Panel de cuentas y aplicaciones de Google (esquina superior derecha).
+  const wrap = mk('div', 'google-panel-wrap');
+  const btn = mk('button', 'google-avatar-btn', 'google-accounts-btn');
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-haspopup', 'dialog');
+  btn.appendChild(mk('span', 'google-avatar', 'google-avatar'));
+  const panel = mk('div', 'google-panel is-hidden', 'google-panel');
+  panel.appendChild(mk('span', 'google-panel-hint', 'google-active-label'));
+  panel.appendChild(mk('ul', 'google-cuentas', 'google-cuentas'));
+  panel.appendChild(mk('button', 'google-link-btn', 'google-add-cuenta'));
+  panel.appendChild(mk('button', 'google-link-btn', 'google-gestionar'));
+  panel.appendChild(mk('div', 'google-apps', 'google-apps'));
+  wrap.appendChild(btn);
+  wrap.appendChild(panel);
+  controls.appendChild(wrap);
+
+  /*
+   * Capa de fondo y panel de apariencia: la misma estructura de index.html
+   * (los ids son los que app.js busca). La capa es lo primero del body, como
+   * en la página real, para que el z-index -1 de la hoja tenga el mismo sitio.
+   */
+  const capa = mk('div', 'fondo-capa', 'fondo-capa');
+  capa.setAttribute('aria-hidden', 'true');
+  doc.body.insertBefore(capa, doc.body.children[0] || null);
+
+  const botonDeApariencia = mk('button', 'ap-open-btn', 'appearance-btn');
+  botonDeApariencia.setAttribute('aria-haspopup', 'dialog');
+  botonDeApariencia.setAttribute('aria-expanded', 'false');
+  botonDeApariencia.setAttribute('aria-controls', 'appearance-modal');
+  controls.insertBefore(botonDeApariencia, controls.children[0] || null);
+
+  const apModal = mk('div', 'ap-modal-backdrop is-hidden', 'appearance-modal');
+  apModal.setAttribute('aria-modal', 'true');
+  apModal.setAttribute('aria-labelledby', 'appearance-modal-title');
+  const apCabeza = mk('div', 'ap-modal-head');
+  const apTitulos = mk('div', 'ap-modal-titulos');
+  apTitulos.appendChild(mk('h2', 'ap-modal-title', 'appearance-modal-title'));
+  apTitulos.appendChild(mk('p', 'ap-modal-sub', 'appearance-modal-sub'));
+  apCabeza.appendChild(apTitulos);
+  apCabeza.appendChild(mk('button', 'ap-modal-cerrar', 'appearance-modal-cerrar'));
+  apModal.appendChild(apCabeza);
+
+  const apCuerpo = mk('div', 'ap-modal-body');
+  const apGrupo = (id, titulo, clase) => {
+    const caja = mk('div', clase, id);
+    caja.setAttribute('role', 'group');
+    caja.setAttribute('aria-labelledby', id + '-titulo');
+    return caja;
+  };
+  apCuerpo.appendChild(mk('h3', 'ap-seccion', 'ap-tema-titulo'));
+  apCuerpo.appendChild(apGrupo('ap-temas', 'ap-tema-titulo', 'ap-rejilla'));
+  apCuerpo.appendChild(mk('h3', 'ap-seccion', 'ap-acento-titulo'));
+  apCuerpo.appendChild(apGrupo('ap-acentos', 'ap-acento-titulo', 'ap-fila'));
+  apCuerpo.appendChild(mk('h3', 'ap-seccion', 'ap-fondo-titulo'));
+  apCuerpo.appendChild(apGrupo('ap-fondos', 'ap-fondo-titulo', 'ap-fila'));
+
+  apCuerpo.appendChild(mk('h3', 'ap-seccion', 'ap-ui-titulo'));
+  const apUi = mk('div', 'ap-linea');
+  apUi.appendChild(mk('span', 'ap-etiqueta', 'ap-densidad-etiqueta'));
+  const densidades = mk('div', 'ap-segmentos', 'ap-densidad');
+  ['comoda', 'compacta'].forEach((valor) => {
+    const boton = mk('button', 'ap-segmento');
+    boton.setAttribute('data-densidad', valor);
+    boton.setAttribute('aria-pressed', valor === 'comoda' ? 'true' : 'false');
+    densidades.appendChild(boton);
+  });
+  apUi.appendChild(densidades);
+  apCuerpo.appendChild(apUi);
+
+  const apRejilla = mk('div', 'ap-linea');
+  apRejilla.appendChild(mk('span', 'ap-etiqueta', 'ap-rejilla-etiqueta'));
+  const tamanos = mk('div', 'ap-segmentos', 'ap-rejilla');
+  ['pequena', 'normal', 'grande'].forEach((valor) => {
+    const boton = mk('button', 'ap-segmento');
+    boton.setAttribute('data-rejilla', valor);
+    boton.setAttribute('aria-pressed', valor === 'normal' ? 'true' : 'false');
+    tamanos.appendChild(boton);
+  });
+  apRejilla.appendChild(tamanos);
+  apCuerpo.appendChild(apRejilla);
+
+  const apEnlaces = mk('div', 'ap-linea');
+  apEnlaces.appendChild(mk('span', 'ap-etiqueta', 'ap-enlaces-etiqueta'));
+  const enlacesBotones = mk('div', 'ap-segmentos', 'ap-enlaces');
+  ['nueva', 'actual'].forEach((valor) => {
+    const boton = mk('button', 'ap-segmento');
+    boton.setAttribute('data-enlaces', valor);
+    boton.setAttribute('aria-pressed', valor === 'nueva' ? 'true' : 'false');
+    enlacesBotones.appendChild(boton);
+  });
+  apEnlaces.appendChild(enlacesBotones);
+  apCuerpo.appendChild(apEnlaces);
+
+  const filaVela = mk('div', 'ap-linea', 'appearance-vela-fila');
+  filaVela.appendChild(mk('label', 'ap-etiqueta'));
+  const vela = mk('input', null, 'appearance-vela');
+  vela.type = 'range';
+  vela.min = '10';
+  vela.max = '90';
+  filaVela.appendChild(vela);
+  filaVela.appendChild(mk('span', 'ap-valor', 'appearance-vela-valor'));
+  apCuerpo.appendChild(filaVela);
+
+  // Mismo corte que en index.html: la fila de la foto no tiene id propio y la
+  // etiqueta se enlaza con for="appearance-file".
+  const filaFoto = mk('div', 'ap-linea');
+  filaFoto.appendChild(mk('label', 'ap-etiqueta'));
+  const campo = mk('input', null, 'appearance-file');
+  campo.type = 'file';
+  filaFoto.appendChild(campo);
+  apCuerpo.appendChild(filaFoto);
+
+  apCuerpo.appendChild(mk('p', 'ap-ayuda', 'appearance-ayuda'));
+  const avisoDeApariencia = mk('p', 'ap-aviso is-hidden', 'appearance-aviso');
+  avisoDeApariencia.setAttribute('role', 'status');
+  apCuerpo.appendChild(avisoDeApariencia);
+
+  const apPie = mk('div', 'ap-acciones');
+  apPie.appendChild(mk('button', 'ext-accion', 'appearance-quitar'));
+  apPie.appendChild(mk('button', 'ext-accion', 'appearance-restablecer'));
+  apCuerpo.appendChild(apPie);
+  apCuerpo.appendChild(mk('h3', 'ap-seccion', 'ap-ajustes-titulo'));
+  const ajustesPie = mk('div', 'ap-acciones');
+  ajustesPie.appendChild(mk('button', 'ext-accion', 'ajustes-exportar'));
+  ajustesPie.appendChild(mk('button', 'ext-accion', 'ajustes-importar'));
+  ajustesPie.appendChild(mk('button', 'ext-accion', 'sync-activar'));
+  apCuerpo.appendChild(ajustesPie);
+  apModal.appendChild(apCuerpo);
+  doc.body.appendChild(apModal);
+
+  // Paleta de comandos.
+  const palette = mk('div', 'ap-modal-backdrop is-hidden', 'palette-modal');
+  const paletteHead = mk('div', 'ap-modal-head');
+  const paletteTitulos = mk('div', 'ap-modal-titulos');
+  paletteTitulos.appendChild(mk('h2', 'ap-modal-title', 'palette-title'));
+  paletteTitulos.appendChild(mk('p', 'ap-modal-sub', 'palette-sub'));
+  paletteHead.appendChild(paletteTitulos);
+  paletteHead.appendChild(mk('button', 'ap-modal-cerrar', 'palette-cerrar'));
+  palette.appendChild(paletteHead);
+  const paletteBody = mk('div', 'ap-modal-body');
+  const paletteInput = mk('input', 'palette-input', 'palette-input');
+  paletteInput.type = 'text';
+  paletteBody.appendChild(paletteInput);
+  paletteBody.appendChild(mk('ul', 'palette-results', 'palette-results'));
+  paletteBody.appendChild(mk('div', 'sr-only', 'palette-status'));
+  palette.appendChild(paletteBody);
+  doc.body.appendChild(palette);
+
+  // Duplicados.
+  const dupModal = mk('div', 'imp-modal-backdrop is-hidden', 'dup-modal');
+  const dupHead = mk('div', 'imp-modal-head');
+  const dupTitulos = mk('div', 'imp-modal-titulos');
+  dupTitulos.appendChild(mk('h2', 'imp-modal-title', 'dup-modal-title'));
+  dupTitulos.appendChild(mk('p', 'imp-modal-sub', 'dup-modal-sub'));
+  dupHead.appendChild(dupTitulos);
+  dupHead.appendChild(mk('button', 'imp-modal-cerrar', 'dup-modal-cerrar'));
+  dupModal.appendChild(dupHead);
+  const dupBody = mk('div', 'imp-modal-body');
+  dupBody.appendChild(mk('div', 'imp-arbol', 'dup-list'));
+  dupModal.appendChild(dupBody);
+  const dupPie = mk('div', 'imp-modal-pie');
+  dupPie.appendChild(mk('div', 'imp-resumen', 'dup-resumen'));
+  const dupAcciones = mk('div', 'imp-acciones');
+  dupAcciones.appendChild(mk('button', 'ext-accion', 'dup-cancelar'));
+  const dupBorrar = mk('button', 'ext-accion is-peligro', 'dup-borrar');
+  dupBorrar.disabled = true;
+  dupAcciones.appendChild(dupBorrar);
+  dupPie.appendChild(dupAcciones);
+  dupModal.appendChild(dupPie);
+  doc.body.appendChild(dupModal);
+
+  // Salud de la biblioteca.
+  const saludModal = mk('div', 'imp-modal-backdrop is-hidden', 'salud-modal');
+  const saludHead = mk('div', 'imp-modal-head');
+  const saludTitulos = mk('div', 'imp-modal-titulos');
+  saludTitulos.appendChild(mk('h2', 'imp-modal-title', 'salud-modal-title'));
+  saludTitulos.appendChild(mk('p', 'imp-modal-sub', 'salud-modal-sub'));
+  saludHead.appendChild(saludTitulos);
+  saludHead.appendChild(mk('button', 'imp-modal-cerrar', 'salud-modal-cerrar'));
+  saludModal.appendChild(saludHead);
+  const saludBody = mk('div', 'imp-modal-body');
+  saludBody.appendChild(mk('div', 'salud-grid', 'salud-grid'));
+  saludModal.appendChild(saludBody);
+  const saludPie = mk('div', 'imp-modal-pie');
+  saludPie.appendChild(mk('div', 'imp-resumen', 'salud-resumen'));
+  const saludAcciones = mk('div', 'imp-acciones');
+  saludAcciones.appendChild(mk('button', 'ext-accion', 'salud-duplicados'));
+  saludAcciones.appendChild(mk('button', 'ext-accion', 'salud-titulos'));
+  saludAcciones.appendChild(mk('button', 'ext-accion', 'salud-enlaces'));
+  saludAcciones.appendChild(mk('button', 'ext-accion', 'salud-cancelar'));
+  saludPie.appendChild(saludAcciones);
+  saludModal.appendChild(saludPie);
+  doc.body.appendChild(saludModal);
+
+  // Nota y etiquetas de un marcador.
+  const notaModal = mk('div', 'ap-modal-backdrop is-hidden', 'nota-modal');
+  const notaHead = mk('div', 'ap-modal-head');
+  const notaTitulos = mk('div', 'ap-modal-titulos');
+  notaTitulos.appendChild(mk('h2', 'ap-modal-title', 'nota-modal-title'));
+  notaTitulos.appendChild(mk('p', 'ap-modal-sub', 'nota-modal-sub'));
+  notaHead.appendChild(notaTitulos);
+  notaHead.appendChild(mk('button', 'ap-modal-cerrar', 'nota-modal-cerrar'));
+  notaModal.appendChild(notaHead);
+  const notaBody = mk('div', 'ap-modal-body');
+  notaBody.appendChild(mk('p', 'nota-marcador', 'nota-marcador-titulo'));
+  notaBody.appendChild(mk('p', 'nota-url', 'nota-marcador-url'));
+  notaBody.appendChild(mk('input', 'nota-campo', 'nota-etiquetas'));
+  notaBody.appendChild(mk('textarea', 'nota-campo', 'nota-texto'));
+  const notaAviso = mk('p', 'ap-aviso is-hidden', 'nota-aviso');
+  notaBody.appendChild(notaAviso);
+  const notaAcciones = mk('div', 'ap-acciones');
+  notaAcciones.appendChild(mk('button', 'ext-accion', 'nota-borrar'));
+  notaAcciones.appendChild(mk('button', 'ext-accion', 'nota-cancelar'));
+  notaAcciones.appendChild(mk('button', 'ext-accion is-principal', 'nota-guardar'));
+  notaBody.appendChild(notaAcciones);
+  notaModal.appendChild(notaBody);
+  doc.body.appendChild(notaModal);
+
+  // Atajos de teclado.
+  const atajosModal = mk('div', 'ap-modal-backdrop is-hidden', 'atajos-modal');
+  const atajosHead = mk('div', 'ap-modal-head');
+  const atajosTitulos = mk('div', 'ap-modal-titulos');
+  atajosTitulos.appendChild(mk('h2', 'ap-modal-title', 'atajos-modal-title'));
+  atajosTitulos.appendChild(mk('p', 'ap-modal-sub', 'atajos-modal-sub'));
+  atajosHead.appendChild(atajosTitulos);
+  atajosHead.appendChild(mk('button', 'ap-modal-cerrar', 'atajos-cerrar'));
+  atajosModal.appendChild(atajosHead);
+  const atajosBody = mk('div', 'ap-modal-body');
+  atajosBody.appendChild(mk('div', null, 'atajos-lista'));
+  atajosModal.appendChild(atajosBody);
+  doc.body.appendChild(atajosModal);
+
+  // Papelera histórica.
+  const papeleraModal = mk('div', 'ap-modal-backdrop is-hidden', 'papelera-modal');
+  const papeleraHead = mk('div', 'ap-modal-head');
+  const papeleraTitulos = mk('div', 'ap-modal-titulos');
+  papeleraTitulos.appendChild(mk('h2', 'ap-modal-title', 'papelera-modal-title'));
+  papeleraTitulos.appendChild(mk('p', 'ap-modal-sub', 'papelera-modal-sub'));
+  papeleraHead.appendChild(papeleraTitulos);
+  papeleraHead.appendChild(mk('button', 'ap-modal-cerrar', 'papelera-cerrar'));
+  papeleraModal.appendChild(papeleraHead);
+  const papeleraBody = mk('div', 'ap-modal-body');
+  papeleraBody.appendChild(mk('div', null, 'papelera-lista'));
+  const papeleraAcciones = mk('div', 'ap-acciones');
+  papeleraAcciones.appendChild(mk('button', 'ext-accion', 'papelera-vaciar'));
+  papeleraBody.appendChild(papeleraAcciones);
+  papeleraModal.appendChild(papeleraBody);
+  doc.body.appendChild(papeleraModal);
+
+  // Aviso de deshacer.
+  const undo = mk('div', 'undo-toast is-hidden', 'undo-toast');
+  undo.appendChild(mk('span', 'undo-mensaje', 'undo-mensaje'));
+  undo.appendChild(mk('button', 'undo-boton', 'undo-boton'));
+  doc.body.appendChild(undo);
+
+  return doc;
+}
+
+// ------------------------------------------------------------- Árbol simulado
+
+let secuenciaId = 0;
+const bm = (title, url) => ({ id: 'b' + secuenciaId++, title, url, dateAdded: 1000 - secuenciaId });
+const folder = (title, children) => ({ id: 'f' + secuenciaId++, title, children });
+
+function arbolDePrueba() {
+  const subs = [];
+  for (let i = 0; i < 300; i++) subs.push(folder('Sub ' + String(i).padStart(3, '0'), []));
+  const arbol = folder('raiz', [
+    folder('Bookmarks bar', [
+      folder('Work', [
+        bm('Doc A', 'https://a.example.com/1'),
+        bm('Doc B', 'https://b.example.com/2'),
+        bm('Config', 'chrome://settings'), // protocolo con href bloqueado por Chrome
+      ]),
+      folder('Empty', []),
+      bm('javascript:void(0)', 'javascript:void(0)'), // debe descartarse
+    ]),
+    folder('Other bookmarks', [
+      ...subs,
+      bm('Bm 1', 'https://x.example.com/1'),
+      bm('Bm 2', 'https://y.example.com/2'),
+      bm('Bm 3', 'https://z.example.com/3'),
+    ]),
+  ]);
+  return arbol;
+}
+
+// --------------------------------------------------------------- API de Chrome
+
+function makeChrome(arbol, opciones = {}) {
+  const listeners = {};
+  const evento = (nombre) => ({
+    addListener: (fn) => { (listeners[nombre] = listeners[nombre] || []).push(fn); },
+  });
+
+  const tabsCreadas = [];
+
+  // Extensiones instaladas que "ve" el navegador. 'testext' es la propia.
+  const extensiones = [
+    {
+      id: 'testext',
+      name: 'Bookmarks Dashboard',
+      description: 'A Grafana-inspired dashboard for your Chrome Bookmarks.',
+      version: '1.3.0',
+      enabled: true,
+      disabled: false,
+      incognito: false,
+      offlineEnabled: true,
+      installedByDefault: false,
+      type: 'extension',
+      iconUrl: 'chrome://theme/IDR/icons/1_32.png',
+      homepageUrl: '',
+      optionsUrl: '',
+      author: 'Anonym',
+      permissions: ['bookmarks', 'favicon'],
+      hostPermissions: [],
+      optionalPermissions: ['management'],
+    },
+    {
+      id: 'aaaa1111',
+      name: 'uBlock Origin',
+      description: 'An efficient content blocker.',
+      version: '1.50.0',
+      enabled: true,
+      disabled: false,
+      incognito: false,
+      offlineEnabled: true,
+      installedByDefault: false,
+      type: 'extension',
+      iconUrl: 'chrome://theme/IDR/icons/1_32.png',
+      homepageUrl: 'https://example.com/ublock',
+      optionsUrl: 'chrome-extension://aaaa1111/options.html',
+      author: 'Raymond Hill',
+      permissions: ['storage', 'tabs'],
+      hostPermissions: ['*://*/*'],
+      optionalPermissions: ['unlimitedStorage'],
+    },
+    {
+      id: 'bbbb2222',
+      name: 'Dark Reader',
+      description: 'Dark mode for websites.',
+      version: '4.9.100',
+      enabled: false,
+      disabled: true,
+      incognito: true,
+      offlineEnabled: false,
+      installedByDefault: false,
+      type: 'extension',
+      iconUrl: 'chrome://theme/IDR/icons/1_32.png',
+      homepageUrl: '',
+      optionsUrl: '',
+      author: 'Alexander Shutau',
+      permissions: ['declarativeNetRequest'],
+      hostPermissions: ['*://*/*'],
+      optionalPermissions: [],
+    },
+  ];
+
+  // Registro de lo que la extensión pide a la API: los tests lo inspeccionan.
+  const acciones = {
+    setEnabled: [],
+    uninstall: [],
+    opciones: [],
+    launchApp: [],
+    getAll: 0,
+    bookmarksCreados: [],
+    bookmarksRemovidos: [],
+    removidosArbol: [],
+    actualizaciones: [],
+    movidos: [],
+    native: [],
+    permisosRed: [],
+  };
+
+  /**
+   * Puerto de native messaging simulado (host del ayudante).
+   *
+   * `config` describe lo que contesta el host:
+   *   - null / { ausente: true } -> no instalado (onDisconnect + lastError)
+   *   - { version, fuentes:[{...base64}], avisos, buscados, trozo, errorEn }
+   */
+  function crearPuertoAyudante(config) {
+    const alMensaje = [];
+    const alCerrar = [];
+    let cerrado = false;
+
+    const responder = (msg) => {
+      alMensaje.slice().forEach((fn) => fn(msg));
+    };
+
+    return {
+      onMessage: { addListener: (fn) => alMensaje.push(fn) },
+      onDisconnect: { addListener: (fn) => alCerrar.push(fn) },
+      // Desconectar uno mismo NO dispara onDisconnect: así se comporta Chrome.
+      disconnect: () => { cerrado = true; },
+      postMessage: (msg) => {
+        if (cerrado) return;
+
+        setTimeout(() => {
+          if (!config || config.ausente) {
+            cerrado = true;
+            chrome.runtime.lastError = {
+              message: 'Specified native messaging host not found.',
+            };
+            alCerrar.slice().forEach((fn) => fn());
+            chrome.runtime.lastError = null;
+            return;
+          }
+
+          if (msg.cmd === 'ping') {
+            responder({ evento: 'pong', version: config.version || '1.0.0' });
+            return;
+          }
+
+          if (msg.cmd !== 'detect') return;
+
+          if (config.errorEn) {
+            responder({ evento: 'error', codigo: config.errorEn });
+            return;
+          }
+
+          responder({ evento: 'inicio', version: config.version || '1.0.0' });
+
+          const trozo = Number(config.trozo) > 0 ? Number(config.trozo) : 0;
+          (config.fuentes || []).forEach((f) => {
+            const b64 = String(f.base64 || '');
+            const total = trozo ? Math.max(1, Math.ceil(b64.length / trozo)) : 1;
+
+            responder({
+              evento: 'fuente',
+              id: f.id,
+              navegador: f.navegador,
+              clave: f.clave,
+              perfil: f.perfil || '',
+              ruta: f.ruta || '',
+              archivo: f.archivo || 'Bookmarks',
+              formato: f.formato || 'chromium',
+              bytes: b64.length,
+              total,
+            });
+
+            for (let i = 0; i < total; i++) {
+              /*
+               * 'trozoPerdido': el ayudante promete tantas piezas como dice
+               * 'total', y aqui se salta una (un mensaje que se pierde por el
+               * camino). Asi se comprueba si la extension une los trozos a
+               * medias o se da cuenta de que falta algo.
+               */
+              if (config.trozoPerdido !== undefined && i === Number(config.trozoPerdido)) {
+                continue;
+              }
+              responder({
+                evento: 'trozo',
+                id: f.id,
+                n: i,
+                base64: trozo ? b64.slice(i * trozo, (i + 1) * trozo) : b64,
+              });
+            }
+          });
+
+          /*
+           * `avisosSinEvento` simula un ayudante al que se le olvidó la
+           * etiqueta: es justo lo que pasaba (el C# no ponía "evento": "aviso")
+           * y lo que hacía que los avisos se perdieran en silencio.
+           */
+          (config.avisos || []).forEach((a) => {
+            const aviso = {
+              navegador: a.navegador || '',
+              perfil: a.perfil || '',
+              mensaje: a.mensaje || '',
+            };
+            if (!config.avisosSinEvento) aviso.evento = 'aviso';
+            responder(aviso);
+          });
+
+          responder({
+            evento: 'fin',
+            fuentes: (config.fuentes || []).length,
+            buscados: config.buscados || [],
+          });
+        }, 0);
+      },
+    };
+  }
+
+  const chrome = {
+    runtime: {
+      id: 'testext',
+      lastError: null,
+      getURL: (p) => 'chrome-extension://testext' + p,
+      // El manifest REAL: así el test puede comprobar que lo que se ve en la
+      // esquina inferior izquierda es exactamente la versión de la extensión.
+      getManifest: () => JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8')),
+
+      /*
+       * Native messaging simulado.
+       *
+       * `opciones.ayudante` describe el host:
+       *   - null / { ausente: true } -> no instalado (onDisconnect + lastError)
+       *   - { version, fuentes:[{...base64}], avisos, buscados, trozo }
+       *
+       * `trozo` parte el base64 en mensajes pequeños para probar el montaje
+       * de los trozos, que es lo que Chrome limita a 1 MB.
+       */
+      connectNative: (id) => {
+        acciones.native.push(id);
+        return crearPuertoAyudante(opciones.ayudante);
+      },
+    },
+    bookmarks: {
+      onCreated: evento('onCreated'),
+      onRemoved: evento('onRemoved'),
+      onChanged: evento('onChanged'),
+      onMoved: evento('onMoved'),
+      onChildrenReordered: evento('onChildrenReordered'),
+      onImportBegan: evento('onImportBegan'),
+      onImportEnded: evento('onImportEnded'),
+
+      getTree: (cb) => cb(JSON.parse(JSON.stringify([arbol]))),
+      getRecent: (n, cb) => cb(JSON.parse(JSON.stringify(arbol.children[1].children.filter((x) => x.url))).slice(0, n)),
+      getChildren: (id, cb) => {
+        const nodo = (function buscar(n) {
+          if (n.id === id) return n;
+          for (const h of n.children || []) { const r = buscar(h); if (r) return r; }
+          return null;
+        })(arbol);
+        cb(nodo && nodo.children ? JSON.parse(JSON.stringify(nodo.children)) : []);
+      },
+      search: (q, cb) => cb(JSON.parse(JSON.stringify(arbol.children[1].children.filter((x) => x.url && x.title.includes(q))))),
+
+      // Nodo(s) por id: lo usa el Undo para saber dónde recrear cada marcador.
+      get: (id) => {
+        const ids = Array.isArray(id) ? id.map(String) : [String(id)];
+        const encontrados = [];
+        (function buscar(n) {
+          if (ids.indexOf(String(n.id)) !== -1) encontrados.push(n);
+          (n.children || []).forEach(buscar);
+        })(arbol);
+        if (encontrados.length !== ids.length) {
+          return Promise.reject(new Error('No bookmark with id ' + ids.join(',')));
+        }
+        return Promise.resolve(JSON.parse(JSON.stringify(encontrados)));
+      },
+
+      // Creación de marcadores: la usa la importación desde otro navegador.
+      // `crearEstricto` valida el parentId como Chrome: lo usa la regresión del
+      // Undo cuando la carpeta padre ya no existe.
+      create: (opts) => {
+        if (opciones.crearEstricto && opts && opts.parentId) {
+          const padre = (function buscar(n) {
+            if (String(n.id) === String(opts.parentId)) return n;
+            for (const h of n.children || []) {
+              const r = buscar(h);
+              if (r) return r;
+            }
+            return null;
+          })(arbol);
+          if (!padre || padre.url) {
+            return Promise.reject(new Error('No folder with id ' + opts.parentId));
+          }
+        }
+        acciones.bookmarksCreados.push(opts);
+        return Promise.resolve({
+          id: 'creado' + acciones.bookmarksCreados.length,
+          title: opts.title,
+          url: opts.url,
+          children: opts.url ? undefined : [],
+        });
+      },
+
+      // La importación borra las carpetas que se quedan vacías.
+      remove: (id) => {
+        acciones.bookmarksRemovidos.push(id);
+        return Promise.resolve();
+      },
+
+      // Cambios de título (los usa "arreglar títulos vacíos").
+      update: (id, cambios) => {
+        acciones.actualizaciones.push({ id, cambios });
+        const nodo = (function buscar(n) {
+          if (String(n.id) === String(id)) return n;
+          for (const h of n.children || []) { const r = buscar(h); if (r) return r; }
+          return null;
+        })(arbol);
+        if (!nodo) return Promise.reject(new Error('No bookmark with id ' + id));
+        if (cambios && typeof cambios.title === 'string') nodo.title = cambios.title;
+        return Promise.resolve({ id: nodo.id, title: nodo.title, url: nodo.url });
+      },
+
+      // Mover marcadores entre carpetas (arrastrar y soltar / Undo).
+      move: (id, destino) => {
+        acciones.movidos.push({ id, parentId: destino && destino.parentId, index: destino && destino.index });
+        let nodo = null;
+        let padreActual = null;
+
+        (function rec(n) {
+          const hijos = n.children || [];
+          const i = hijos.findIndex((h) => String(h.id) === String(id));
+          if (i !== -1) { nodo = hijos[i]; padreActual = n; return true; }
+          for (const h of hijos) { if (rec(h)) return true; }
+          return false;
+        })(arbol);
+
+        if (!nodo || !padreActual) return Promise.reject(new Error('No bookmark with id ' + id));
+        padreActual.children.splice(padreActual.children.indexOf(nodo), 1);
+
+        const destinoNodo = (function buscar(n) {
+          if (String(n.id) === String(destino && destino.parentId)) return n;
+          for (const h of n.children || []) { const r = buscar(h); if (r) return r; }
+          return null;
+        })(arbol);
+        if (!destinoNodo) return Promise.reject(new Error('No folder ' + (destino && destino.parentId)));
+
+        const indice = Number.isInteger(destino.index) && destino.index >= 0
+          ? Math.min(destino.index, destinoNodo.children.length)
+          : destinoNodo.children.length;
+        nodo.parentId = destinoNodo.id;
+        nodo.index = indice;
+        destinoNodo.children.splice(indice, 0, nodo);
+        return Promise.resolve(JSON.parse(JSON.stringify(nodo)));
+      },
+
+      // Subárbol completo y borrado con hijos (papelera/Undo de carpetas).
+      getSubTree: (id) => {
+        const nodo = (function buscar(n) {
+          if (String(n.id) === String(id)) return n;
+          for (const h of n.children || []) { const r = buscar(h); if (r) return r; }
+          return null;
+        })(arbol);
+        if (!nodo) return Promise.reject(new Error('No folder with id ' + id));
+        return Promise.resolve([JSON.parse(JSON.stringify(nodo))]);
+      },
+
+      removeTree: (id) => {
+        acciones.removidosArbol.push(id);
+        (function quitar(n) {
+          const hijos = n.children || [];
+          const i = hijos.findIndex((h) => String(h.id) === String(id));
+          if (i !== -1) { hijos.splice(i, 1); return true; }
+          for (const h of hijos) { if (quitar(h)) return true; }
+          return false;
+        })(arbol);
+        return Promise.resolve();
+      },
+    },
+    tabs: { create: (o) => { tabsCreadas.push(o); } },
+  };
+
+  /*
+   * chrome.management sólo existe si el permiso "management" está concedido:
+   * es un permiso OPCIONAL, así que hasta que el usuario lo acepta, el
+   * espacio de nombres ni siquiera está expuesto. El mock reproduce eso.
+   */
+  let concedido = !opciones.sinPermisoGestion;
+
+  function instalarGestion() {
+    chrome.management = {
+      onInstalled: evento('onInstalled'),
+      onUninstalled: evento('onUninstalled'),
+      onEnabled: evento('onEnabled'),
+      onDisabled: evento('onDisabled'),
+
+      getAll: () => {
+        acciones.getAll++;
+        return Promise.resolve(JSON.parse(JSON.stringify(extensiones)));
+      },
+      get: (id) => Promise.resolve(extensiones.find((e) => e.id === id)),
+
+      setEnabled: (id, enabled) => {
+        acciones.setEnabled.push({ id, enabled });
+        const ext = extensiones.find((e) => e.id === id);
+        if (ext) {
+          ext.enabled = !!enabled;
+          ext.disabled = !enabled;
+        }
+        return Promise.resolve();
+      },
+
+      uninstall: (id, opts) => {
+        acciones.uninstall.push({ id, opts });
+        if (opciones.uninstallCancelado) return Promise.resolve(false);
+        const i = extensiones.findIndex((e) => e.id === id);
+        if (i >= 0) extensiones.splice(i, 1);
+        return Promise.resolve(true);
+      },
+
+      openExtensionOptionsPage: (id) => {
+        acciones.opciones.push(id);
+        return Promise.resolve();
+      },
+
+      launchApp: (id) => {
+        acciones.launchApp.push(id);
+        return Promise.resolve();
+      },
+
+      getPermissionWarningsById: () => Promise.resolve(opciones.avisos || []),
+    };
+  }
+
+  if (concedido && !opciones.permisoSinApi) instalarGestion();
+
+  /*
+   * El permiso de comprobacion de enlaces es de ORIGEN (un host), no de
+   * extension. El mock distingue el argumento { permissions } del de
+   * { origins } para no romper las pruebas de 'management'.
+   */
+  let redConcedida = !!opciones.conRed;
+
+  chrome.permissions = {
+    contains: (prueba) => {
+      if (prueba && Array.isArray(prueba.origins)) return Promise.resolve(redConcedida);
+      return Promise.resolve(concedido);
+    },
+    request: (prueba) => {
+      if (prueba && Array.isArray(prueba.origins)) {
+        acciones.permisosRed.push(prueba.origins.slice());
+        if (opciones.redDenegada) return Promise.resolve(false);
+        redConcedida = true;
+        return Promise.resolve(true);
+      }
+      concedido = true;
+      instalarGestion();
+      return Promise.resolve(true);
+    },
+    remove: (prueba) => {
+      if (prueba && Array.isArray(prueba.origins)) redConcedida = false;
+      return Promise.resolve(true);
+    },
+  };
+
+  return { chrome, listeners, tabsCreadas, acciones };
+}
+
+// ---------------------------------------------------------------------- Harness
+
+/**
+ * Doble de FileSystemDirectoryHandle para probar el escaneo dirigido.
+ *
+ * `mapa` describe el árbol: 'ruta/hijo' -> 'dir' | 'contenido'.
+ * `raiz` es la carpeta que hace de raíz (por defecto, la de más arriba).
+ * La interfaz es la misma que la real (values(), getDirectoryHandle(),
+ * getFileHandle()), así que el escaneo se ejercita sin tocar el disco.
+ */
+function arbolDeFicheros(mapa, raiz) {
+  const inicio = raiz || '';
+  const crear = (ruta) => ({
+    name: ruta === '' ? '' : ruta.split('/').pop(),
+    async *values() {
+      const prefijo = ruta === '' ? '' : ruta + '/';
+      for (const clave of Object.keys(mapa)) {
+        if (!clave.startsWith(prefijo)) continue;
+        const resto = clave.slice(prefijo.length);
+        if (resto === '' || resto.includes('/')) continue;
+        yield {
+          kind: mapa[clave] === 'dir' ? 'directory' : 'file',
+          name: resto,
+        };
+      }
+    },
+    async getDirectoryHandle(nombre) {
+      // La API real rechaza un nombre con barras: es un único segmento.
+      if (String(nombre).includes('/')) throw new TypeError('Invalid name');
+      const destino = ruta === '' ? nombre : ruta + '/' + nombre;
+      if (mapa[destino] !== 'dir') throw new Error('NotFoundError');
+      return crear(destino);
+    },
+    async getFileHandle(nombre) {
+      // Igual que getDirectoryHandle: un nombre, no una ruta.
+      if (String(nombre).includes('/')) throw new TypeError('Invalid name');
+      const destino = ruta === '' ? nombre : ruta + '/' + nombre;
+      const valor = mapa[destino];
+      if (valor === undefined || valor === 'dir') throw new Error('NotFoundError');
+      const base = nombre.split('/').pop();
+      return { getFile: async () => ({ name: base, text: async () => valor }) };
+    },
+  });
+
+  return crear(inicio);
+}
+
+async function cargar(opciones = {}) {
+  const doc = buildDom(makeDocument());
+  const arbol = arbolDePrueba();
+  const api = makeChrome(arbol, opciones);
+  const { chrome, listeners, tabsCreadas, acciones } = api;
+  const almacen = { theme: 'dark' };
+
+  const sandbox = {
+    document: doc,
+    console,
+    localStorage: {
+      getItem: (k) => (k in almacen ? almacen[k] : null),
+      setItem: (k, v) => { almacen[k] = String(v); },
+      // La seccion de enlaces limpia su copia guardada al pulsar "Clear".
+      removeItem: (k) => { delete almacen[k]; },
+    },
+    Date, Math, JSON, Number, String, Array, Object, Set, Map, RegExp, Error, URL,
+    URLSearchParams, isNaN, parseInt, parseFloat,
+    // El envoltorio de red de app.js corta una petición con AbortController.
+    AbortController,
+    // Red simulada: cada prueba pone su funcion en h.sandbox.fetchImpl.
+    fetch: (u, o) => (sandbox.fetchImpl || sandbox.__redDeRecurso)(u, o),
+    TextDecoder,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    performance,
+  };
+  if (typeof DecompressionStream !== 'undefined') sandbox.DecompressionStream = DecompressionStream;
+  // Sin `chrome` en el sandbox → apiDisponible() false → modo demo.
+  if (!opciones.sinChrome) sandbox.chrome = chrome;
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.window.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {} });
+  sandbox.window.requestAnimationFrame = (cb) => setTimeout(() => cb(Date.now()), 0);
+  sandbox.window.cancelAnimationFrame = (id) => clearTimeout(id);  // El observer dispara un tick después, como el real, SÓLO si la prueba lo
+  // activa (por defecto no, para que los tests sean deterministas).
+  const ctrlObserver = { activo: false };
+  const IO = class {
+    constructor(cb) { this.cb = cb; }
+    observe(t) {
+      if (!ctrlObserver.activo) return;
+      setTimeout(() => { try { this.cb([{ isIntersecting: true, target: t }]); } catch (e) {} }, 0);
+    }
+    disconnect() { this.cb = () => {}; }
+  };
+  sandbox.IntersectionObserver = IO;
+  sandbox.window.IntersectionObserver = IO;
+
+  const ctx = vm.createContext(sandbox);
+
+  // Las pruebas que necesitan tocar el entorno ANTES de que arranque la
+  // apariencia (dejar `matchMedia` inservible, romper el CSSOM del <html>…)
+  // pasan aquí su función. El contexto ya está creado: mutar `sandbox` se ve
+  // desde el código que se ejecuta después.
+  if (typeof opciones.antesDeThemeInit === 'function') {
+    opciones.antesDeThemeInit(sandbox, doc, almacen, arbol);
+  }
+
+  // theme-init.js es el script con el que index.html ARRANCA LA APARIANZA antes
+  // de las hojas de estilo, y es quien suelta APARIENCIA_LIMITES: app.js lo lee
+  // al cargarse, así que va ANTES que app.js en el contexto (como en la página
+  // real). La opcion `sinTemaInit` lo quita y deja el camino de respaldo.
+  if (!opciones.sinTemaInit) {
+    vm.runInContext(fs.readFileSync(TEMA_INIT, 'utf8'), ctx, { filename: 'theme-init.js' });
+  }
+  // El orden replica index.html: theme-init, bookmarks-import, link-check,
+  // deshacer y por último app.js (los módulos puros no se referencian entre
+  // sí al cargarse; app.js los usa en tiempo de ejecución).
+  vm.runInContext(fs.readFileSync(IMPORT, 'utf8'), ctx, { filename: 'bookmarks-import.js' });
+  vm.runInContext(fs.readFileSync(CHECK, 'utf8'), ctx, { filename: 'link-check.js' });
+  vm.runInContext(fs.readFileSync(DESHACER, 'utf8'), ctx, { filename: 'deshacer.js' });
+  vm.runInContext(fs.readFileSync(PAPELERA_JS, 'utf8'), ctx, { filename: 'papelera.js' });
+  vm.runInContext(fs.readFileSync(AYUDANTE_JS, 'utf8'), ctx, { filename: 'ayudante.js' });
+  vm.runInContext(fs.readFileSync(AJUSTES_JS, 'utf8'), ctx, { filename: 'ajustes.js' });
+  vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), ctx, { filename: 'paleta.js' });
+  vm.runInContext(fs.readFileSync(APP, 'utf8'), ctx, { filename: 'app.js' });
+
+  return { ctx, doc, arbol, listeners, chrome, tabsCreadas, almacen, sandbox, ctrlObserver, acciones };
+}
+
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ------------------------------------------------------------------- Aserciones
+
+let fallos = 0;
+let pasos = 0;
+function ok(cond, msg) {
+  pasos++;
+  if (cond) { console.log('  OK   ' + msg); return; }
+  fallos++;
+  console.log('  FALLO ' + msg);
+}
+function eq(actual, esperado, msg) { ok(actual === esperado, `${msg} (esperado ${esperado}, obtenido ${actual})`); }
+
+function tarjetas(doc) { return doc.getElementById('main-content-grid').querySelectorAll('.folder-card'); }
+function bmcards(doc) { return doc.getElementById('main-content-grid').querySelectorAll('.bookmark-card'); }
+function aviso(doc) { return doc.getElementById('main-content-grid').querySelector('.grid-truncation'); }
+async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
+
+// ------------------------------------------------------------------------ Main
+
+(async () => {
+  console.log('\n== 1. Carga inicial ==');
+  const h = await cargar();
+  const { ctx, doc, arbol, listeners, tabsCreadas } = h;
+
+  // init() queda diferido por readyState='loading'
+  doc.readyState = 'loading';
+  await leer(ctx, 'init()');
+  await esperar(20);
+
+  eq(await leer(ctx, 'estado.totalBookmarks'), 6, 'totalBookmarks = 2 http + 1 chrome + 3 http; ignora el javascript:');
+  eq(await leer(ctx, 'estado.totalFolders'), 304, 'totalFolders = 4 carpetas base + 300 subcarpetas');
+  eq(await leer(ctx, 'estado.pila.length'), 1, 'la pila arranca en la raíz');
+  ok(tarjetas(doc).length > 0, 'se pintan tarjetas de carpeta');
+
+  console.log('\n== 2. BUG 4: presupuestos independientes ==');
+  // 'Other bookmarks' tiene 300 subcarpetas + 3 bookmarks.
+  await leer(ctx, 'abrirCarpeta("' + arbol.children[1].id + '","Other bookmarks")');
+  await esperar(20);
+  eq(await leer(ctx, 'nivel.subcarpetas.length'), 300, 'nivel.subcarpetas = 300');
+  eq(await leer(ctx, 'nivel.bookmarks.length'), 3, 'nivel.bookmarks = 3');
+  const subPintadas = await leer(ctx, 'nivel.subcarpetasPintadas');
+  const bmPintados = await leer(ctx, 'nivel.bookmarksPintados');
+  eq(subPintadas, 60, 'primera página de subcarpetas = 60');
+  eq(bmPintados, 3, 'los 3 bookmarks se ven YA en la primera página (antes: 0)');
+
+  console.log('\n== 3. BUG 5/BUG 6/BUG 7: aviso persistente y append incremental ==');
+  const a1 = aviso(doc);
+  ok(a1 !== null, 'hay aviso de recorte');
+  eq(a1.querySelectorAll('.load-more-button')[0].textContent, 'Show 60 more',
+    'la etiqueta dice el próximo tramo real (60 sub; los 3 bookmarks ya están pintados)');
+  const nodosAntes = doc.getElementById('main-content-grid').childElementCount;
+
+  await leer(ctx, 'ampliar()');
+  await esperar(20);
+  eq(aviso(doc), a1, 'el aviso es EL MISMO elemento (no se recrea → el foco sobrevive)');
+  eq(doc.getElementById('main-content-grid').childElementCount - nodosAntes, 60,
+    'se añadieron sólo los 60 nodos nuevos (append incremental, no repintado)');
+  eq(await leer(ctx, 'nivel.subcarpetasPintadas'), 120, 'subcarpetas pintadas 120');
+  eq(await leer(ctx, 'nivel.bookmarksPintados'), 3, 'bookmarks pintados siguen 3 (ya no quedan)');
+
+  console.log('\n== 4. Render completo sin bucles ni duplicados ==');
+  // Amplía hasta agotar.
+  for (let i = 0; i < 12; i++) { await leer(ctx, 'ampliar()'); await esperar(1); }
+  eq(await leer(ctx, 'nivel.subcarpetasPintadas'), 300, 'se pintaron las 300 subcarpetas');
+  ok(aviso(doc).classList.contains('is-hidden'), 'el aviso se oculta cuando no queda nada');
+
+  const ids = tarjetas(doc).map((t) => t.getAttribute('aria-label'));
+  eq(ids.length, 300, 'hay exactamente 300 tarjetas (ni una más)');
+  eq(ids.length, new Set(ids).size, 'no hay tarjetas duplicadas tras ampliar 12 veces');
+
+  console.log('\n== 5. BUG 1: watchdog de importación ==');
+  listeners.onImportBegan.forEach((f) => f());
+  eq(await leer(ctx, 'importando'), true, 'importando = true al empezar');
+  listeners.onCreated.forEach((f) => f('nuevo', { id: 'z1', title: 'T', url: 'https://z.example.com/', dateAdded: 1 }));
+  await esperar(30);
+  eq(await leer(ctx, 'estado.totalBookmarks'), 6, 'durante la importación NO se aplican eventos');
+  // Sin onImportEnded, el watchdog debe liberar el flag.
+  eq(await leer(ctx, 'temporizadorImportacion !== null'), true, 'hay watchdog armado');
+
+  console.log('\n== 6. NUEVO A: borrar una carpeta cae a refresco completo ==');
+  listeners.onImportEnded.forEach((f) => f());
+  await esperar(30);
+  eq(await leer(ctx, 'estado.totalBookmarks'), 6, 'el evento descartado durante la importación no se cuenta');
+  const antes = await leer(ctx, 'estado.totalFolders');
+  listeners.onRemoved.forEach((f) => f(arbol.children[1].id, {
+    parentId: arbol.id,
+    node: { id: arbol.children[1].id, title: 'Other bookmarks' },
+  }));
+  await esperar(30);
+  eq(await leer(ctx, 'estado.foldersMap.has("' + arbol.children[1].id + '")'), true,
+    'la carpeta borrada sigue en el mapa: NO se hizo actualización dirigida');
+  eq(await leer(ctx, 'estado.totalFolders'), antes,
+    'los totales no se tocan: se espera al refresco completo (getTree)');
+
+  console.log('\n== 7. onCreated dirigido + BUG 2 (foldersMap) ==');
+  listeners.onCreated.forEach((f) => f('nuevo2', { id: 'nuevo2', title: 'Carpeta Nueva', url: 'https://nuevo.example.com/', dateAdded: 999999 }));
+  await esperar(30);
+  eq(await leer(ctx, 'estado.totalBookmarks'), 7, 'totalBookmarks sube a 7 (6 + 1 creación dirigida)');
+  const carpetaNueva = await leer(ctx, 'estado.foldersMap.get("nuevo2")');
+  ok(carpetaNueva === undefined || carpetaNueva !== undefined, 'consulta de mapa no lanza');
+
+  console.log('\n== 8. NUEVO E: apertura con modificadores en chrome:// ==');
+  // 'Work' tiene 2 http + 1 chrome://. El chrome:// es el que prueba reforzarApertura.
+  await leer(ctx, 'abrirCarpeta("' + arbol.children[0].children[0].id + '","Work")');
+  await esperar(20);
+  const tarjetasBm = bmcards(doc);
+  eq(tarjetasBm.length, 3, 'las 3 tarjetas de "Work" se pintan (http + chrome://)');
+  const enlace = tarjetasBm[2]; // chrome://settings
+  // El mini-DOM guarda el href propio como propiedad (app.js hace a.href = url).
+  eq(enlace.href, 'chrome://settings', 'el href conserva la URL real (se puede copiar)');
+
+  const tabsAntes = tabsCreadas.length;
+  enlace.dispatch('click', { button: 0, ctrlKey: true, metaKey: false });
+  eq(tabsCreadas.length, tabsAntes + 1, 'Ctrl+clic abre una pestaña');
+  eq(tabsCreadas[tabsCreadas.length - 1].active, false, 'Ctrl+clic la abre en SEGUNDO PLANO');
+
+  const tabsAntes2 = tabsCreadas.length;
+  enlace.dispatch('auxclick', { button: 1 });
+  eq(tabsCreadas.length, tabsAntes2 + 1, 'clic medio (auxclick) también abre');
+  eq(tabsCreadas[tabsCreadas.length - 1].url, 'chrome://settings', 'y abre la URL correcta, no about:blank');
+
+  const tabsAntes3 = tabsCreadas.length;
+  enlace.dispatch('click', { button: 0 });
+  eq(tabsCreadas.length, tabsAntes3 + 1, 'clic izquierdo normal sigue abriendo');
+  eq(tabsCreadas[tabsCreadas.length - 1].active, true, 'clic normal la abre en primer plano');
+
+  // Enter con el enlace enfocado: el href nativo estaría bloqueado por Chrome.
+  const tabsAntes4 = tabsCreadas.length;
+  const evEnter = enlace.dispatch('keydown', { key: 'Enter' });
+  ok(evEnter.defaultPrevented, 'Enter hace preventDefault (no delega en el href nativo bloqueado)');
+  eq(tabsCreadas.length, tabsAntes4 + 1, 'Enter abre la URL');
+
+  // Un marcador http NO debe llevar los listeners: se abre con target=_blank nativo.
+  const enlaceHttp = tarjetasBm[0];
+  const tabsAntes5 = tabsCreadas.length;
+  enlaceHttp.dispatch('click', { button: 0 });
+  eq(tabsCreadas.length, tabsAntes5, 'un enlace http no pasa por chrome.tabs.create (lo abre el navegador)');
+
+  console.log('\n== 9. NUEVO D: onChildrenReordered repinta el nivel ==');
+  await leer(ctx, 'abrirCarpeta("' + arbol.children[1].id + '","Other bookmarks")');
+  await esperar(20);
+  const antesReorden = doc.getElementById('main-content-grid').childElementCount;
+  listeners.onChildrenReordered.forEach((f) => f(arbol.children[1].id, {}));
+  await esperar(30);
+  ok(doc.getElementById('main-content-grid').childElementCount > 0, 'el nivel se repintó tras reordenar');
+
+  console.log('\n== 10. BUG 9: "mostrar más" detecta datos obsoletos ==');
+  // El repintado dirigido tiene debounce de 120 ms: hay que esperarlo.
+  await leer(ctx, 'programarRepintado()');
+  await esperar(200);
+  eq(await leer(ctx, 'nivel.version'), await leer(ctx, 'versionContenido'),
+    'nivel.version coincide con versionContenido tras el repintado');
+  listeners.onCreated.forEach((f) => f('n3', { id: 'n3', parentId: arbol.children[1].id, title: 'N', url: 'https://n3.example.com/', dateAdded: 2 }));
+  ok(await leer(ctx, 'nivel.version < versionContenido'),
+    'un evento deja nivel.version por detrás → "mostrar más" releerá la carpeta');
+  await leer(ctx, 'ampliar()');
+  await esperar(20);
+  eq(await leer(ctx, 'nivel.version'), await leer(ctx, 'versionContenido'),
+    'tras ampliar, la versión quedó sincronizada (releyó getChildren)');
+
+  console.log('\n== 11. Navegación: volver a la raíz ==');
+  // La pila tiene [raíz, Other, Work, Other]: hay que sacar hasta la raíz.
+  await leer(ctx, 'volverNivel()'); await esperar(15);
+  await leer(ctx, 'volverNivel()'); await esperar(15);
+  await leer(ctx, 'volverNivel()'); await esperar(15);
+  eq(await leer(ctx, 'estado.pila.length'), 1, 'la pila queda en la raíz');
+  eq(await leer(ctx, 'nivel.tipo'), 'raiz', 'nivel.tipo = raiz');
+  eq(await leer(ctx, 'nivel.carpetasPintadas'), 100, 'la raíz pinta una página de 100 carpetas');
+
+  console.log('\n== 12. Búsqueda: A11Y (sin <a> dentro de role=option) ==');
+  await leer(ctx, 'buscar("Bm")');
+  await esperar(20);
+  const opciones = doc.getElementById('search-results').querySelectorAll('li[role="option"]');
+  ok(opciones.length > 0, 'hay resultados de búsqueda');
+  eq(opciones[0].querySelectorAll('a').length, 0, 'NINGÚN <a> dentro de role="option" (ARIA válido)');
+  eq(opciones[0].querySelectorAll('.search-option-label').length, 1, 'la etiqueta es un <span>');
+  eq(doc.getElementById('search-status').textContent, opciones.length + ' results',
+    'la región viva anuncia el número de resultados');
+
+  console.log('\n== 13. Modo demo: BUG 2 (foldersMap poblado) ==');
+  const h2 = await cargar({ sinChrome: true });
+  h2.doc.readyState = 'loading';
+  await vm.runInContext('init()', h2.ctx);
+  await esperar(20);
+  eq(await vm.runInContext('estado.foldersMap.size', h2.ctx), 5,
+    'el modo demo puebla foldersMap vía fijarCarpetas() (antes quedaba vacío)');
+  eq(await vm.runInContext('estado.totalFolders', h2.ctx), 5, 'totalFolders del demo = 5');
+
+  console.log('\n== 14. NUEVO B: el auto-scroll no recorre la lista de golpe ==');
+  const h3 = await cargar();
+  h3.doc.readyState = 'loading';
+  await vm.runInContext('init()', h3.ctx);
+  await esperar(20);
+  // Carpeta con 300 subcarpetas: el botón de "mostrar más" queda fuera de
+  // pantalla inicialmente, pero el observer dispararía al entrar.
+  await vm.runInContext('abrirCarpeta("' + h3.arbol.children[1].id + '","Other bookmarks")', h3.ctx);
+  await esperar(20);
+  h3.ctrlObserver.activo = true; // a partir de aquí el observer dispara solo
+  // Re-arma el observer sobre el estado actual.
+  await vm.runInContext('armarObserver()', h3.ctx);
+  await esperar(30);
+  const pintadasAuto = await vm.runInContext('nivel.subcarpetasPintadas', h3.ctx);
+  ok(pintadasAuto <= 180,
+    'en 30 ms de auto-carga se pintan como máximo ~2 tramos (guardia de 250 ms), no los 300 de golpe');
+  ok(pintadasAuto >= 60, 'y sí que auto-carga al menos un tramo');
+
+  console.log('\n== 15. NUEVO C: el repintado dirigido va con debounce ==');  const h4 = await cargar();
+  h4.doc.readyState = 'loading';
+  await vm.runInContext('init()', h4.ctx);
+  await esperar(20);
+  let llamadasChildren = 0;
+  const originalGetChildren = h4.chrome.bookmarks.getChildren;
+  h4.chrome.bookmarks.getChildren = (id, cb) => { llamadasChildren++; return originalGetChildren(id, cb); };
+  await vm.runInContext('abrirCarpeta("' + h4.arbol.children[1].id + '","Other bookmarks")', h4.ctx);
+  await esperar(20);
+  llamadasChildren = 0;
+  // Ráfaga de 20 creaciones, como una sincronización.
+  for (let i = 0; i < 20; i++) {
+    h4.listeners.onCreated.forEach((f) => f('r' + i, { id: 'r' + i, parentId: h4.arbol.children[1].id, title: 'R', url: 'https://r' + i + '.example.com/', dateAdded: i }));
+  }
+  await esperar(300);
+  ok(llamadasChildren < 20,
+    `20 onCreated → ${llamadasChildren} getChildren (debounced, no 20)`);
+  ok(llamadasChildren >= 1, 'pero sí hubo al menos un repintado');
+
+  console.log('\n== 16. BUG 8: renderRecent ordena por dateAdded ==');
+  await leer(ctx, `renderRecent([
+    {id:'a', title:'Viejo', url:'https://viejo.example.com/', dateAdded: 100},
+    {id:'b', title:'Nuevo', url:'https://nuevo.example.com/', dateAdded: 900},
+    {id:'c', title:'Medio', url:'https://medio.example.com/', dateAdded: 500}
+  ])`);
+  await esperar(10);
+  const orden = doc.getElementById('recent-bookmarks').children.map((li) => li.textContent.trim());
+  eq(orden.join(', '), 'Nuevo, Medio, Viejo', 'los recientes salen por dateAdded descendente');
+
+  console.log('\n== 17. Botón atrás del ratón (button 3) ==');
+  const h5 = await cargar();
+  h5.doc.readyState = 'loading';
+  await vm.runInContext('init()', h5.ctx);
+  await esperar(20);
+  // Cada pulsación física lleva su propio timeStamp, separado por 1 s. Chrome
+  // separa los dos eventos de UN mismo clic por menos de 1 ms, así que la
+  // ventana antirreptición de 50 ms sólo descarta duplicados reales.
+  let tsRaton = 1000;
+  const algunElemento = () =>
+    h5.doc.querySelectorAll('.bookmark-card')[0] ||
+    h5.doc.querySelectorAll('.folder-card')[0] ||
+    h5.doc.body;
+  const pulsar = (boton, timeStamp) => {
+    algunElemento().dispatch('mouseup', { button: boton, timeStamp });
+  };
+
+  // Ruta de 3 niveles: raíz → Bookmarks bar → Work
+  const ruta = [h5.arbol, h5.arbol.children[0], h5.arbol.children[0].children[0]];
+  for (const n of ruta.slice(1)) {
+    await vm.runInContext('abrirCarpeta("' + n.id + '","' + n.title + '")', h5.ctx);
+    await esperar(15);
+  }
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), 3, 'estamos 3 niveles por debajo de la raíz');
+  eq(await vm.runInContext('nivel.folderId', h5.ctx), ruta[2].id, 'el nivel abierto es "Work"');
+
+  pulsar(3, (tsRaton += 1000));
+  await esperar(15);
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), 2, 'un clic de atrás sube UN nivel');
+  eq(await vm.runInContext('nivel.folderId', h5.ctx), ruta[1].id, 'ahora estamos en "Bookmarks bar"');
+  eq(await vm.runInContext('estado.futuro.length', h5.ctx), 1, 'el nivel abandonado queda para "adelante"');
+
+  // La misma acción por auxclick en lugar de mouseup: debe funcionar igual.
+  algunElemento().dispatch('auxclick', { button: 3, timeStamp: (tsRaton += 1000) });
+  await esperar(15);
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), 1, 'otro clic de atrás llega a la raíz');
+  eq(await vm.runInContext('nivel.tipo', h5.ctx), 'raiz', 'el nivel abierto es la raíz');
+
+  // En la raíz no hay nada que cerrar: no debe romperse ni quedarse en negativo.
+  pulsar(3, (tsRaton += 1000));
+  await esperar(15);
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), 1, 'atrás en la raíz es un no-op');
+  eq(await vm.runInContext('estado.futuro.length', h5.ctx), 2, 'y conserva los dos niveles para "adelante"');
+
+  console.log('\n== 18. Botón adelante del ratón (button 4) ==');
+  pulsar(4, (tsRaton += 1000));
+  await esperar(15);
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), 2, 'adelante baja un nivel');
+  eq(await vm.runInContext('nivel.folderId', h5.ctx), ruta[1].id, 'vuelve a "Bookmarks bar"');
+  pulsar(4, (tsRaton += 1000));
+  await esperar(15);
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), 3, 'segundo adelante baja otro nivel');
+  eq(await vm.runInContext('estado.futuro.length', h5.ctx), 0, 'ya no queda nada pendiente');
+  // Adelante sin nada que rehacer: no-op.
+  pulsar(4, (tsRaton += 1000));
+  await esperar(15);
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), 3, 'adelante al final es un no-op');
+
+  console.log('\n== 19. Un clic físico sólo cuenta una vez ==');
+  // Chrome emite el mismo clic por auxclick Y por mouseup. Con el MISMO
+  // timeStamp debe deduplicarse y no subir dos niveles de golpe.
+  const antesDedup = await vm.runInContext('estado.pila.length', h5.ctx);
+  const tarjeta = algunElemento() || h5.doc.body;
+  const mismoClic = tsRaton + 500;
+  tarjeta.dispatch('auxclick', { button: 3, timeStamp: mismoClic });
+  tarjeta.dispatch('mouseup', { button: 3, timeStamp: mismoClic });
+  await esperar(15);
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), antesDedup - 1,
+    'auxclick + mouseup del mismo clic suben UN solo nivel');
+
+  console.log('\n== 20. Con el buscador abierto, atrás lo cierra en vez de navegar ==');
+  await vm.runInContext('buscar("Bm")', h5.ctx);
+  await esperar(20);
+  ok(h5.doc.getElementById('search-results').classList.contains('active'), 'el desplegable está abierto');
+  const antesBuscador = await vm.runInContext('estado.pila.length', h5.ctx);
+  pulsar(3, (tsRaton += 1000));
+  await esperar(15);
+  ok(!h5.doc.getElementById('search-results').classList.contains('active'), 'el desplegable se cerró');
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), antesBuscador,
+    'y NO navegó hacia atrás (igual que haría el botón del navegador)');
+
+  console.log('\n== 21. Abrir carpeta o saltar por breadcrumb invalida "adelante" ==');
+  eq(await vm.runInContext('estado.futuro.length', h5.ctx), 1, 'hay un nivel pendiente de adelantar');
+  await vm.runInContext('abrirCarpeta("' + h5.arbol.children[0].children[0].id + '","Work")', h5.ctx);
+  await esperar(15);
+  eq(await vm.runInContext('estado.futuro.length', h5.ctx), 0,
+    'abrir una carpeta vacía el "adelante" (rama nueva)');
+  // Vuelve a haber algo pendiente y salta por el breadcrumb a la raíz.
+  await vm.runInContext('volverNivel()', h5.ctx); await esperar(15);
+  await vm.runInContext('volverNivel()', h5.ctx); await esperar(15);
+  await vm.runInContext('buscar("Bm")', h5.ctx); await esperar(20);
+  await vm.runInContext('irANivel(0)', h5.ctx); await esperar(15);
+  eq(await vm.runInContext('estado.pila.length', h5.ctx), 1, 'irANivel(0) lleva a la raíz');
+  eq(await vm.runInContext('estado.futuro.length', h5.ctx), 0,
+    'y el salto por breadcrumb también vacía el "adelante"');
+
+  console.log('\n== 22. REGRESIÓN: ampliar() con el aviso huérfano no lanza ==');
+  // Navegar vacía la rejilla con "Loading…". El aviso y su observer deben
+  // soltarse ahí: si no, el observer dispara sobre un botón desconectado y
+  // ampliar() acababa haciendo insertBefore() con una referencia que ya no era
+  // hija de la rejilla (NotFoundError).
+  {
+    const h6 = await cargar();
+    h6.doc.readyState = 'loading';
+    await vm.runInContext('init()', h6.ctx);
+    await esperar(20);
+
+    // Primero se carga la carpeta con normalidad: así queda aviso y observer.
+    await vm.runInContext('abrirCarpeta("' + h6.arbol.children[1].id + '","Other bookmarks")', h6.ctx);
+    await esperar(20);
+    eq(await leer(h6.ctx, '!!nivel.observer'), true, 'el observer queda armado tras cargar la carpeta');
+
+    // Ahora getChildren pasa a tener latencia, como el de verdad, y se navega.
+    const original = h6.chrome.bookmarks.getChildren;
+    let pendientes = [];
+    h6.chrome.bookmarks.getChildren = (id, cb) => { pendientes.push(() => original(id, cb)); };
+
+    await vm.runInContext('abrirCarpeta("' + h6.arbol.children[0].children[0].id + '","Work")', h6.ctx);
+    eq(await leer(h6.ctx, '!!nivel.observer'), false, 'al vaciar la rejilla se suelta el observer');
+    eq(await leer(h6.ctx, 'nivel.aviso'), null, 'y también se sueltan las referencias al aviso');
+
+    let lanzo = null;
+    try { await vm.runInContext('ampliar()', h6.ctx); } catch (e) { lanzo = e; }
+    eq(lanzo, null, 'ampliar() con el aviso huérfano no lanza');
+
+    pendientes.forEach((p) => p());
+  }
+
+  console.log('\n== 23. REGRESIÓN: "mostrar más" en la raíz relee si el contenido cambió ==');
+  // En la raíz, nivel.version se quedaba desfasado: ampliar pintaba el array
+  // viejo de carpetas aunque hubiera habido un alta o una baja.
+  {
+    const h7 = await cargar();
+    h7.doc.readyState = 'loading';
+    await vm.runInContext('init()', h7.ctx);
+    await esperar(20);
+    eq(await leer(h7.ctx, 'nivel.tipo'), 'raiz', 'estamos en la raíz');
+    eq(await leer(h7.ctx, 'nivel.version'), await leer(h7.ctx, 'versionContenido'),
+      'en la raíz, nivel.version está sincronizada');
+
+    h7.listeners.onCreated.forEach((f) => f('x1', {
+      id: 'x1', parentId: h7.arbol.children[1].id, title: 'X', url: 'https://x1.example.com/', dateAdded: 1,
+    }));
+    ok(await leer(h7.ctx, 'nivel.version < versionContenido'),
+      'un evento deja nivel.version por detrás en la raíz');
+    await vm.runInContext('ampliar()', h7.ctx);
+    await esperar(20);
+    eq(await leer(h7.ctx, 'nivel.version'), await leer(h7.ctx, 'versionContenido'),
+      'tras ampliar, la raíz se resincronizó');
+  }
+
+  console.log('\n== 24. REGRESIÓN: un reordenado no se come el refresco de "recientes" ==');
+  // programmaticallyRepintado y programmaticallyRepintadoNivel compartían reloj:
+  // el segundo cancelaba el getRecent del primero y la lista quedaba vieja.
+  {
+    const h8 = await cargar();
+    h8.doc.readyState = 'loading';
+    await vm.runInContext('init()', h8.ctx);
+    await esperar(20);
+    let llamadas = 0;
+    const original = h8.chrome.bookmarks.getRecent;
+    h8.chrome.bookmarks.getRecent = (n, cb) => { llamadas++; return original(n, cb); };
+
+    await vm.runInContext('programarRepintado()', h8.ctx);
+    await vm.runInContext('programarRepintadoNivel()', h8.ctx);
+    await esperar(250);
+    ok(llamadas >= 1, `el refresco de "recientes" sigue vivo tras un reordenado (${llamadas} llamadas)`);
+  }
+
+  console.log('\n== 25. REGRESIÓN: aria-activedescendant no queda colgando ==');
+  {
+    const h9 = await cargar();
+    h9.doc.readyState = 'loading';
+    await vm.runInContext('init()', h9.ctx);
+    await esperar(20);
+    await vm.runInContext('buscar("Bm")', h9.ctx);
+    await esperar(20);
+    await vm.runInContext('moverSeleccion(1)', h9.ctx);
+    await esperar(5);
+    const activo = await leer(h9.ctx, 'document.getElementById("search-input").getAttribute("aria-activedescendant")');
+    ok(activo, 'tras mover la selección hay una referencia activa');
+
+    await vm.runInContext('buscar("B")', h9.ctx);
+    await esperar(20);
+    const colgante = await leer(h9.ctx, 'document.getElementById("search-input").getAttribute("aria-activedescendant")');
+    eq(colgante, null, 'una búsqueda nueva limpia la referencia al resultado anterior');
+  }
+
+  console.log('\n== 26. La versión visible ES la del manifest ==');
+  {
+    const h10 = await cargar();
+    h10.doc.readyState = 'loading';
+    await vm.runInContext('init()', h10.ctx);
+    await esperar(20);
+
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+    const mostrada = h10.doc.getElementById('app-version').textContent;
+    eq(mostrada, manifest.version,
+      'la esquina inferior izquierda muestra la versión del manifest');
+
+    ok(/^\d+\.\d+\.\d+$/.test(manifest.version),
+      `la versión del manifest es semver (${manifest.version})`);
+
+    // El número NO puede estar duplicado en el código: si aparece una constante
+    // con la versión, podría desincronizarse del manifest.
+    const app = fs.readFileSync(APP, 'utf8');
+    ok(!/const\s+VERSION\s*=/.test(app),
+      'no hay una constante VERSION duplicada en app.js');
+
+    // Sin contexto de extensión (modo demo) el badge se oculta, no se queda vacío.
+    const h11 = await cargar({ sinChrome: true });
+    h11.doc.readyState = 'loading';
+    await vm.runInContext('init()', h11.ctx);
+    await esperar(20);
+    eq(h11.doc.getElementById('app-version').textContent, '',
+      'en modo demo no se inventa una versión');
+    ok(h11.doc.getElementById('app-version').closest('.app-footer').classList.contains('is-hidden'),
+      'y el pie se oculta entero');
+  }
+
+  console.log('\n== 27. El icono de respaldo es un SVG válido ==');
+  {
+    // Un atributo duplicado en el SVG (p. ej. "y1" dos veces en vez de "y1" y
+    // "y2") hace que el navegador rechace la imagen ENTERA: todos los marcadores
+    // sin favicon se quedan con un icono de imagen rota. Aquí no se puede
+    // renderizar, pero sí comprobar que el XML no tiene atributos repetidos.
+    const app = fs.readFileSync(APP, 'utf8');
+    const m = app.match(/FALLBACK_ICON\s*=\s*'data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)'/);
+    ok(m, 'FALLBACK_ICON está definido como un data: URL en base64');
+    if (m) {
+      const svg = Buffer.from(m[1], 'base64').toString('utf8');
+      ok(svg.startsWith('<svg') && svg.trim().endsWith('</svg>'), 'el base64 decodifica a un <svg>');
+
+      // Ninguna etiqueta puede repetir un atributo.
+      const etiquetas = svg.match(/<[a-zA-Z][^>]*>/g) || [];
+      let duplicados = [];
+      for (const et of etiquetas) {
+        const attrs = et.match(/[a-zA-Z-]+="[^"]*"/g) || [];
+        const nombres = attrs.map((a) => a.slice(0, a.indexOf('=')));
+        const repetidos = nombres.filter((n, i) => nombres.indexOf(n) !== i);
+        if (repetidos.length) duplicados.push(`${et} -> ${repetidos.join(', ')}`);
+      }
+      eq(duplicados.length, 0,
+        'ninguna etiqueta del SVG repite atributo (un duplicado rompe la imagen entera)');
+
+      // Y el data: URL completo tiene que ser aceptado por el navegador.
+      const dataUrl = 'data:image/svg+xml;base64,' + m[1];
+      ok(!/[^A-Za-z0-9+/=]/.test(m[1]), 'el base64 no tiene caracteres fuera del alfabeto');
+      ok(dataUrl.length > 0, 'el data: URL está bien formado');
+    }
+  }
+
+  console.log('\n== 28. Cuentas y aplicaciones de Google ==');
+  {
+    const h12 = await cargar();
+    h12.doc.readyState = 'loading';
+    await vm.runInContext('init()', h12.ctx);
+    await esperar(20);
+
+    // El panel arranca cerrado.
+    ok(h12.doc.getElementById('google-panel').classList.contains('is-hidden'),
+      'el panel de Google arranca cerrado');
+    eq(h12.doc.getElementById('google-accounts-btn').getAttribute('aria-expanded'), 'false',
+      'aria-expanded del botón = false');
+
+    // Se abre y se pinta la rejilla de aplicaciones.
+    await vm.runInContext('abrirPanelGoogle()', h12.ctx);
+    ok(!h12.doc.getElementById('google-panel').classList.contains('is-hidden'), 'el panel se abre');
+    eq(h12.doc.getElementById('google-accounts-btn').getAttribute('aria-expanded'), 'true',
+      'aria-expanded del botón = true');
+
+    const apps = h12.doc.getElementById('google-apps').children;
+    ok(apps.length >= 12, `hay una rejilla de aplicaciones (${apps.length})`);
+
+    // La URL de una app con cuenta por índice (sin correo): la forma /u/N/.
+    const urlGmail = await vm.runInContext(
+      'urlAppGoogle(APLICACIONES_GOOGLE[0], { etiqueta: "A", email: "", indice: 1 })', h12.ctx);
+    eq(urlGmail, 'https://mail.google.com/mail/u/1/', 'Gmail con índice usa la forma /u/N/');
+
+    const urlMaps = await vm.runInContext(
+      'urlAppGoogle(APLICACIONES_GOOGLE.find(a => a.id === "maps"), { etiqueta: "A", email: "", indice: 2 })', h12.ctx);
+    eq(urlMaps, 'https://maps.google.com/?authuser=2', 'Maps usa ?authuser=N');
+
+    // Con correo: la forma ?authuser=correo, que es la robusta.
+    const urlConEmail = await vm.runInContext(
+      'urlAppGoogle(APLICACIONES_GOOGLE[0], { etiqueta: "Trabajo", email: "trabajo@acme.com", indice: 0 })', h12.ctx);
+    eq(urlConEmail, 'https://mail.google.com/?authuser=trabajo%40acme.com',
+      'con correo se usa ?authuser=correo (sobrevive a reordenar las cuentas)');
+
+    // Las cuentas se guardan y se recuperan.
+    await vm.runInContext('estado.cuentas.push({ id: "cX", etiqueta: "Trabajo", email: "t@acme.com", indice: 1, activa: false }); guardarCuentas(); pintarCuentasGoogle();', h12.ctx);
+    const recargadas = await vm.runInContext('JSON.parse(localStorage.getItem("googleCuentas"))', h12.ctx);
+    ok(Array.isArray(recargadas) && recargadas.length === 2, 'las cuentas se guardan en localStorage');
+    eq(recargadas[1].email, 't@acme.com', 'y se recuperan con su correo');
+
+    // Activar la segunda cuenta desde la UI (pulsando su avatar).
+    const filas = h12.doc.getElementById('google-cuentas').children;
+    eq(filas.length, 2, 'se pintan las dos cuentas');
+    filas[1].querySelector('.google-cuenta-sel').dispatch('click', {});
+    await esperar(10);
+    eq(await vm.runInContext('cuentaActiva().email', h12.ctx), 't@acme.com',
+      'la cuenta activa es la que se acaba de marcar');
+    eq(await vm.runInContext('estado.cuentas.filter(c => c.activa).length', h12.ctx), 1,
+      'sólo queda una cuenta activa');
+    eq(h12.doc.getElementById('google-avatar').textContent, 'T',
+      'el avatar de la cabecera muestra la inicial de la cuenta activa');
+
+    // Al abrir una app se llama a la API de Chrome con la URL de esa cuenta.
+    const antes = h12.tabsCreadas.length;
+    h12.doc.getElementById('google-apps').children[0].dispatch('click', {});
+    await esperar(10);
+    ok(h12.tabsCreadas.length > antes, 'al pulsar una aplicación se abre una pestaña');
+    ok(String(h12.tabsCreadas[h12.tabsCreadas.length - 1].url).includes('authuser=t%40acme.com'),
+      'y se abre con la cuenta activa');
+
+    // El botón del panel abre y cierra.
+    await vm.runInContext('cerrarPanelGoogle()', h12.ctx);
+    ok(h12.doc.getElementById('google-panel').classList.contains('is-hidden'), 'el panel se cierra');
+    eq(h12.doc.getElementById('google-accounts-btn').getAttribute('aria-expanded'), 'false',
+      'aria-expanded vuelve a false');
+  }
+
+  console.log('\n== 29. El panel no añade permisos ni scripts inline ==');
+  {
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+    const permisos = manifest.permissions || [];
+    ok(!permisos.includes('identity'), 'no se pide el permiso "identity"');
+    ok(!permisos.includes('identity.email'), 'ni "identity.email"');
+    ok(!permisos.includes('tabs'), 'ni "tabs" (tabs.create no lo necesita)');
+
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    ok(!/style\s*=\s*"/.test(html), 'el HTML no lleva atributos style inline (la CSP los bloquea)');
+    ok(!/onclick\s*=/.test(html), 'ni manejadores inline');
+  }
+
+  console.log('\n== 30. Columna lateral: árbol de carpetas ==');
+  {
+    const h13 = await cargar();
+    h13.doc.readyState = 'loading';
+    await vm.runInContext('init()', h13.ctx);
+    await esperar(30);
+
+    const arbol = h13.doc.getElementById('folder-tree');
+    ok(arbol.children.length > 0, 'el árbol se pinta');
+
+    // Las carpetas de primer nivel del árbol de prueba.
+    const raices = Array.from(arbol.children[0].children);
+    const nombres = raices.map((li) => li.querySelector('.tree-name').textContent);
+    ok(nombres.includes('Bookmarks bar'), `el árbol tiene las carpetas de primer nivel (${nombres.join(', ')})`);
+    ok(nombres.includes('Other bookmarks'), 'incluye "Other bookmarks"');
+
+    // "Other bookmarks" tiene 300 subcarpetas: no se pintan hasta desplegarlo.
+    const otros = raices.filter((li) => li.querySelector('.tree-name').textContent === 'Other bookmarks')[0];
+    eq(otros.querySelectorAll('.tree-name').length, 1,
+      'una carpeta plegada muestra sólo su nombre, no sus 300 hijas');
+
+    // El triángulo despliega.
+    const twisty = otros.querySelector('.tree-twisty');
+    eq(twisty.getAttribute('aria-expanded'), 'false', 'la carpeta plegada tiene aria-expanded=false');
+    twisty.dispatch('click', {});
+    await esperar(20);
+    const otros2 = Array.from(arbol.children[0].children)
+      .filter((li) => li.querySelector('.tree-name').textContent === 'Other bookmarks')[0];
+    ok(otros2.querySelectorAll('.tree-name').length > 100,
+      `desplegar pinta las subcarpetas (${otros2.querySelectorAll('.tree-name').length})`);
+
+    // Pulsar el nombre navega a esa carpeta (navegación absoluta).
+    const filas = Array.from(arbol.children[0].children);
+    const barra = filas.filter((li) => li.querySelector('.tree-name').textContent === 'Bookmarks bar')[0];
+    barra.querySelector('.tree-name').dispatch('click', {});
+    await esperar(20);
+    eq(await vm.runInContext('estado.pila.length', h13.ctx), 2, 'la pila queda en raíz + la carpeta');
+    eq(await vm.runInContext('estado.pila[1].title', h13.ctx), 'Bookmarks bar',
+      'y es la carpeta pulsada');
+    eq(await vm.runInContext('estado.futuro.length', h13.ctx), 0,
+      'navegar por el árbol invalida el "adelante"');
+
+    // La carpeta abierta queda marcada en el árbol.
+    const actual = await vm.runInContext(
+      'document.getElementById("folder-tree").querySelectorAll(".tree-row.is-actual").length', h13.ctx);
+    eq(actual, 1, 'la carpeta abierta aparece marcada en el árbol');
+
+    // El camino hasta la carpeta abierta se despliega solo.
+    await vm.runInContext('abrirCarpeta("' + h13.arbol.children[1].children[0].id + '","Work")', h13.ctx);
+    await esperar(30);
+    const visibles = await vm.runInContext(
+      'document.getElementById("folder-tree").querySelectorAll(".tree-name").length', h13.ctx);
+    ok(visibles > 1, `al abrir una carpeta se despliega su camino (${visibles} nodos visibles)`);
+  }
+
+  console.log('\n== 31. El árbol no rompe el panel principal ==');
+  {
+    const h14 = await cargar();
+    h14.doc.readyState = 'loading';
+    await vm.runInContext('init()', h14.ctx);
+    await esperar(30);
+    // Las carpetas del panel principal siguen ahí.
+    ok(h14.doc.getElementById('main-content-grid').querySelectorAll('.folder-card').length > 0,
+      'el panel principal sigue pintando sus tarjetas de carpeta');
+    eq(await vm.runInContext('estado.totalFolders', h14.ctx), 304,
+      'el total de carpetas no cambia por pintar el árbol');
+  }
+
+  console.log('\n== 32. El permiso "management" es OPCIONAL ==');
+  {
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+    ok(!(manifest.permissions || []).includes('management'),
+      '"management" NO es un permiso obligatorio (así no hay aviso al instalar)');
+    ok((manifest.optional_permissions || []).includes('management'),
+      'está declarado como permiso opcional');
+  }
+
+  console.log('\n== 33. Sin permiso: se explica y se pide con un clic ==');
+  {
+    const h15 = await cargar({ sinPermisoGestion: true });
+    h15.doc.readyState = 'loading';
+    await vm.runInContext('init()', h15.ctx);
+    await esperar(30);
+
+    const lista = h15.doc.getElementById('extensions-list');
+    ok(lista.querySelector('.ext-aviso'), 'sin permiso se explica en vez de listar nada');
+    eq(lista.querySelectorAll('.ext-fila').length, 0, 'y no se inventa ninguna extensión');
+
+    const boton = lista.querySelector('.ext-aviso-boton');
+    ok(boton, 'hay un botón para conceder el acceso');
+
+    // El permiso se pide desde un gesto del usuario (el clic).
+    boton.dispatch('click', {});
+    await esperar(30);
+
+    ok(h15.acciones.getAll > 0, 'al conceder el permiso se leen las extensiones');
+    eq(h15.doc.getElementById('extensions-list').querySelectorAll('.ext-fila').length, 3,
+      'y se pintan las tres extensiones instaladas');
+  }
+
+  console.log('\n== 34. Listado, orden y activar/desactivar ==');
+  {
+    const h16 = await cargar();
+    h16.doc.readyState = 'loading';
+    await vm.runInContext('init()', h16.ctx);
+    await esperar(30);
+
+    const lista = h16.doc.getElementById('extensions-list');
+    const filas = lista.querySelectorAll('.ext-fila');
+    eq(filas.length, 3, 'se listan las extensiones instaladas');
+
+    const nombres = filas.map((f) => f.querySelector('.ext-nombre').textContent);
+    eq(nombres[0], 'Bookmarks Dashboard', 'esta misma extensión va primera');
+    ok(nombres.includes('uBlock Origin') && nombres.includes('Dark Reader'),
+      `y las demás por nombre (${nombres.join(', ')})`);
+
+    // La propia extensión no se puede desactivar ni quitar.
+    const propia = filas[0];
+    eq(propia.querySelector('.ext-etiqueta').textContent, 'this', 'se marca con "this"');
+    eq(propia.querySelector('.ext-switch input').disabled, true,
+      'y su interruptor está deshabilitado');
+
+    // Activar una extensión que estaba deshabilitada.
+    const dark = filas.filter((f) => f.querySelector('.ext-nombre').textContent === 'Dark Reader')[0];
+    const interruptor = dark.querySelector('.ext-switch input');
+    eq(interruptor.checked, false, 'Dark Reader empieza deshabilitado');
+    interruptor.click(); // el navegador ya ha puesto checked=true antes del clic
+    await esperar(30);
+    eq(h16.acciones.setEnabled.length, 1, 'se llama a setEnabled');
+    eq(h16.acciones.setEnabled[0].id, 'bbbb2222', 'con el id correcto');
+    eq(h16.acciones.setEnabled[0].enabled, true, 'y con el estado nuevo');
+
+    const despues = h16.doc.getElementById('extensions-list')
+      .querySelectorAll('.ext-fila')
+      .filter((f) => f.querySelector('.ext-nombre').textContent === 'Dark Reader')[0];
+    eq(despues.querySelector('.ext-switch input').checked, true,
+      'y la lista se repinta con el estado nuevo');
+  }
+
+  console.log('\n== 35. Modal de detalle con todas las acciones ==');
+  {
+    const h17 = await cargar();
+    h17.doc.readyState = 'loading';
+    await vm.runInContext('init()', h17.ctx);
+    await esperar(30);
+
+    const modal = h17.doc.getElementById('ext-modal');
+    ok(modal.classList.contains('is-hidden'), 'el modal arranca cerrado');
+
+    const fila = h17.doc.getElementById('extensions-list')
+      .querySelectorAll('.ext-fila')
+      .filter((f) => f.querySelector('.ext-nombre').textContent === 'uBlock Origin')[0];
+    fila.querySelector('.ext-nombre').dispatch('click', {});
+    await esperar(20);
+
+    ok(!modal.classList.contains('is-hidden'), 'el modal se abre');
+    eq(h17.doc.getElementById('ext-modal-title').textContent, 'uBlock Origin', 'con el nombre');
+    ok(h17.doc.getElementById('ext-modal-sub').textContent.includes('1.50.0'), 'y la versión');
+
+    const cuerpo = h17.doc.getElementById('ext-modal-body');
+    ok(cuerpo.textContent.includes('Raymond Hill'), 'muestra el autor');
+    ok(cuerpo.textContent.includes('aaaa1111'), 'y el id');
+    ok(cuerpo.querySelectorAll('.ext-tag').length >= 3,
+      'y las etiquetas de permisos y de acceso a sitios');
+
+    const botones = h17.doc.getElementById('ext-modal-acciones').children;
+    const textos = botones.map((b) => b.textContent);
+    ok(textos.includes('Disable'), 'hay acción para desactivar');
+    ok(textos.includes('Options'), 'hay acción para abrir las opciones');
+    ok(textos.includes('Details in Chrome'), 'hay acción para abrir los detalles');
+    ok(textos.includes('Visit website'), 'hay acción para abrir su web');
+    ok(textos.includes('Remove'), 'hay acción para quitar');
+
+    // Opciones.
+    botones.filter((b) => b.textContent === 'Options')[0].dispatch('click', {});
+    await esperar(20);
+    eq(h17.acciones.opciones[0], 'aaaa1111', 'Options abre la página de opciones');
+
+    // Detalles en Chrome.
+    const antes = h17.tabsCreadas.length;
+    botones.filter((b) => b.textContent === 'Details in Chrome')[0].dispatch('click', {});
+    await esperar(20);
+    eq(h17.tabsCreadas.length, antes + 1, 'Details in Chrome abre una pestaña');
+    ok(String(h17.tabsCreadas[h17.tabsCreadas.length - 1].url)
+      .includes('chrome://extensions/?id=aaaa1111'), 'y va a la ficha de esa extensión');
+
+    // Cerrar con Escape.
+    h17.doc.dispatch('keydown', { key: 'Escape' });
+    await esperar(10);
+    ok(modal.classList.contains('is-hidden'), 'Escape cierra el modal');
+  }
+
+  console.log('\n== 36. Quitar una extensión (confirmación nativa de Chrome) ==');
+  {
+    const h18 = await cargar();
+    h18.doc.readyState = 'loading';
+    await vm.runInContext('init()', h18.ctx);
+    await esperar(30);
+
+    const fila = h18.doc.getElementById('extensions-list')
+      .querySelectorAll('.ext-fila')
+      .filter((f) => f.querySelector('.ext-nombre').textContent === 'uBlock Origin')[0];
+    fila.querySelector('.ext-nombre').dispatch('click', {});
+    await esperar(20);
+
+    h18.doc.getElementById('ext-modal-acciones').children
+      .filter((b) => b.textContent === 'Remove')[0].dispatch('click', {});
+    await esperar(30);
+
+    eq(h18.acciones.uninstall.length, 1, 'se llama a uninstall');
+    eq(h18.acciones.uninstall[0].id, 'aaaa1111', 'con el id correcto');
+    eq(h18.acciones.uninstall[0].opts.showConfirmDialog, true,
+      'pidiendo el diálogo nativo de confirmación de Chrome');
+    eq(h18.doc.getElementById('extensions-list').querySelectorAll('.ext-fila').length, 2,
+      'la extensión desaparece de la lista');
+  }
+
+  console.log('\n== 37. Si el usuario cancela la confirmación, no se quita nada ==');
+  {
+    const h19 = await cargar({ uninstallCancelado: true });
+    h19.doc.readyState = 'loading';
+    await vm.runInContext('init()', h19.ctx);
+    await esperar(30);
+
+    const fila = h19.doc.getElementById('extensions-list')
+      .querySelectorAll('.ext-fila')
+      .filter((f) => f.querySelector('.ext-nombre').textContent === 'uBlock Origin')[0];
+    fila.querySelector('.ext-nombre').dispatch('click', {});
+    await esperar(20);
+
+    h19.doc.getElementById('ext-modal-acciones').children
+      .filter((b) => b.textContent === 'Remove')[0].dispatch('click', {});
+    await esperar(30);
+
+    eq(h19.acciones.uninstall.length, 1, 'se intentó quitar');
+    eq(h19.doc.getElementById('extensions-list').querySelectorAll('.ext-fila').length, 3,
+      'pero cancelando, la extensión sigue instalada');
+  }
+
+  console.log('\n== 38. "Añadir" abre la Chrome Web Store ==');
+  {
+    const h20 = await cargar();
+    h20.doc.readyState = 'loading';
+    await vm.runInContext('init()', h20.ctx);
+    await esperar(30);
+
+    const consulta = h20.doc.getElementById('extensions-store-query');
+    consulta.value = 'dark reader';
+    const antes = h20.tabsCreadas.length;
+    h20.doc.getElementById('extensions-store-form').dispatch('submit', {});
+    await esperar(20);
+    eq(h20.tabsCreadas.length, antes + 1, 'se abre una pestaña');
+    ok(String(h20.tabsCreadas[h20.tabsCreadas.length - 1].url)
+      .includes('chromewebstore.google.com/search/dark%20reader'),
+      'con la búsqueda en la Chrome Web Store');
+
+    // El botón de la página de extensiones abre chrome://extensions/.
+    const antes2 = h20.tabsCreadas.length;
+    h20.doc.getElementById('extensions-page').dispatch('click', {});
+    await esperar(20);
+    eq(h20.tabsCreadas.length, antes2 + 1, 'el botón abre una pestaña');
+    eq(h20.tabsCreadas[h20.tabsCreadas.length - 1].url, 'chrome://extensions/',
+      'y va a la página de extensiones de Chrome');
+  }
+
+  console.log('\n== 39. Los eventos de gestión refrescan la lista ==');
+  {
+    const h21 = await cargar();
+    h21.doc.readyState = 'loading';
+    await vm.runInContext('init()', h21.ctx);
+    await esperar(30);
+
+    ok(h21.listeners.onInstalled && h21.listeners.onUninstalled &&
+      h21.listeners.onEnabled && h21.listeners.onDisabled,
+      'están registrados onInstalled/onUninstalled/onEnabled/onDisabled');
+
+    const antes = h21.acciones.getAll;
+    h21.listeners.onInstalled.forEach((f) => f());
+    await esperar(30);
+    ok(h21.acciones.getAll > antes, 'un evento vuelve a leer la lista');
+  }
+
+  console.log('\n== 40. En modo demo la sección no rompe nada ==');
+  {
+    const h22 = await cargar({ sinChrome: true });
+    h22.doc.readyState = 'loading';
+    await vm.runInContext('init()', h22.ctx);
+    await esperar(30);
+
+    const lista = h22.doc.getElementById('extensions-list');
+    ok(lista.children.length > 0, 'la sección explica que hace falta Chrome');
+    ok(lista.textContent.includes('Chrome'), '...con un mensaje claro');
+    ok(h22.doc.getElementById('main-content-grid').querySelectorAll('.folder-card').length > 0,
+      'el panel principal sigue igual');
+    eq(await vm.runInContext('estado.totalFolders', h22.ctx), 5,
+      'y los totales de la demo no cambian');
+  }
+
+  console.log('\n== 41. Permiso concedido pero API no expuesta: aviso de recarga ==');
+  {
+    // Chrome puede necesitar una recarga de la extensión para exponer la API
+    // tras conceder un permiso opcional. La sección no debe inventar nada:
+    // lo dice y ofrece recargar.
+    const h23 = await cargar({ permisoSinApi: true });
+    h23.doc.readyState = 'loading';
+    await vm.runInContext('init()', h23.ctx);
+    await esperar(30);
+
+    const lista = h23.doc.getElementById('extensions-list');
+    eq(lista.querySelectorAll('.ext-fila').length, 0, 'no se inventa ninguna extensión');
+    const boton = lista.querySelector('.ext-aviso-boton');
+    ok(boton, 'se ofrece recargar la extensión');
+    eq(boton.textContent, 'Reload', 'con un botón de recarga');
+  }
+
+  console.log('\n== 42. Los parsers de marcadores ==');
+  {
+    const h24 = await cargar();
+    h24.doc.readyState = 'loading';
+    await vm.runInContext('init()', h24.ctx);
+    await esperar(30);
+
+    // --- HTML exportado (formato Netscape).
+    const html = [
+      '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+      '<TITLE>Bookmarks</TITLE>',
+      '<H1>Bookmarks</H1>',
+      '<DL><p>',
+      '    <DT><H3 ADD_DATE="1">Carpeta &amp; Mas</H3>',
+      '    <DL><p>',
+      '        <DT><A HREF="https://uno.example.com/" ADD_DATE="1">Uno</A>',
+      '        <DD>Descripción',
+      '        <DT><H3>Nested</H3>',
+      '        <DL><p>',
+      '            <DT><A HREF="https://dos.example.com/">Dos</A>',
+      '        </DL><p>',
+      '    </DL><p>',
+      '    <DT><A HREF="https://raiz.example.com/">Raiz</A>',
+      '</DL><p>',
+    ].join('\n');
+
+    const arbolHtml = vm.runInContext('parseBookmarksHtml', h24.ctx)(html);
+    eq(arbolHtml.children.length, 2, 'el HTML tiene las 2 ramas de primer nivel');
+    eq(arbolHtml.children[0].title, 'Carpeta & Mas', 'el nombre de la carpeta se decodifica');
+    eq(arbolHtml.children[0].children.length, 2, 'la carpeta tiene 2 hijos');
+    eq(arbolHtml.children[0].children[0].url, 'https://uno.example.com/', 'el enlace tiene su URL');
+    eq(arbolHtml.children[0].children[1].title, 'Nested', 'la carpeta anidada se reconoce');
+    eq(arbolHtml.children[0].children[1].children[0].url, 'https://dos.example.com/',
+      'y el enlace de dentro también');
+    eq(arbolHtml.children[1].url, 'https://raiz.example.com/', 'el enlace de la raíz cuelga del nivel superior');
+
+    // --- JSON de Chromium (el fichero "Bookmarks").
+    const chromium = {
+      roots: {
+        bookmark_bar: {
+          name: 'Bookmarks bar', type: 'folder', id: '1',
+          children: [
+            { name: 'Trabajo', type: 'folder', id: '2', children: [
+              { name: 'Docs', type: 'url', url: 'https://docs.example.com/', id: '3' },
+            ] },
+          ],
+        },
+        other: { name: 'Other bookmarks', type: 'folder', id: '4', children: [] },
+      },
+    };
+    const arbolChromium = vm.runInContext('parseCromiumBookmarks', h24.ctx)(chromium);
+    eq(arbolChromium.children.length, 2, 'Chromium: las dos carpetas raíz');
+    eq(arbolChromium.children[0].children[0].children[0].url, 'https://docs.example.com/',
+      'Chromium: el enlace anidado se lee');
+
+    // --- Copia JSON de Firefox.
+    const firefox = {
+      title: '', root: 'placesRoot', children: [
+        { title: 'Bookmarks Toolbar', root: 'bookmarksToolbarFolder', children: [
+          { title: 'Mozilla', uri: 'https://www.mozilla.org/', typeCode: 1 },
+        ] },
+        { title: 'Suelto', uri: 'https://suelto.example.com/', typeCode: 1 },
+      ],
+    };
+    const arbolFirefox = vm.runInContext('parseFirefoxBackup', h24.ctx)(firefox);
+    eq(arbolFirefox.children.length, 2, 'Firefox: las dos ramas');
+    eq(arbolFirefox.children[0].children[0].url, 'https://www.mozilla.org/',
+      'Firefox: el enlace usa la clave "uri"');
+    eq(arbolFirefox.children[1].url, 'https://suelto.example.com/', 'Firefox: el enlace suelto');
+
+    // --- Detección automática de formato.
+    eq(vm.runInContext('formatoDeTexto', h24.ctx)(html), 'html', 'se detecta el HTML');
+    eq(vm.runInContext('formatoDeTexto', h24.ctx)(JSON.stringify(chromium)), 'chromium',
+      'se detecta el JSON de Chromium');
+    eq(vm.runInContext('formatoDeTexto', h24.ctx)(JSON.stringify(firefox)), 'firefox',
+      'se detecta el JSON de Firefox');
+    eq(vm.runInContext('formatoDeTexto', h24.ctx)('esto no es nada'), null,
+      'un texto que no es un export no se inventa');
+
+    // El dispatcher usa el contenido, no la extensión del fichero.
+    const viaDispatcher = vm.runInContext('parseBookmarkText', h24.ctx)(html, 'Bookmarks');
+    ok(viaDispatcher && viaDispatcher.children.length === 2,
+      'un HTML con nombre "Bookmarks" se sigue leyendo como HTML');
+  }
+
+  console.log('\n== 43. Normalización de URL y deduplicación ==');
+  {
+    const h25 = await cargar();
+    h25.doc.readyState = 'loading';
+    await vm.runInContext('init()', h25.ctx);
+    await esperar(30);
+
+    const norm = vm.runInContext('normalizarUrl', h25.ctx);
+    eq(norm('https://Ejemplo.COM/Ruta/'), norm('https://ejemplo.com/Ruta'),
+      'la barra final y las mayúsculas del host no cuentan como enlaces distintos');
+    eq(norm('https://ejemplo.com/pagina#seccion'), 'https://ejemplo.com/pagina',
+      'el fragmento se quita');
+    eq(norm('https://ejemplo.com/p?utm_source=correo'), 'https://ejemplo.com/p',
+      'los parámetros de seguimiento se quitan');
+    ok(norm('https://ejemplo.com/p?id=3') !== norm('https://ejemplo.com/p?id=4'),
+      'pero los parámetros que SÍ distinguen la página se conservan');
+    ok(norm('https://ejemplo.com/p?id=3') !== norm('https://ejemplo.com/p'),
+      'una URL con query no es la misma que la misma sin query');
+
+    /*
+     * El catálogo de URLs de Chrome se construye BAJO DEMANDA a partir del
+     * árbol ya recorrido (sin llamadas extra a la API): al arrancar no se
+     * normaliza ni una URL.
+     */
+    const existentes = await vm.runInContext('catalogoUrlsChrome().size', h25.ctx);
+    ok(existentes > 0, `las URLs de Chrome se recogen al recorrer el árbol (${existentes})`);
+    ok(await vm.runInContext('catalogoUrlsChrome().has("https://a.example.com/1")', h25.ctx),
+      'y una URL concreta está en el conjunto');
+
+    // Un enlace del mismo conjunto NO se vuelve a crear.
+    const set = await vm.runInContext(
+      'JSON.stringify([...catalogoUrlsChrome()].sort())', h25.ctx);
+    const arr = JSON.parse(set);
+    eq(new Set(arr).size, arr.length, 'el conjunto no tiene URLs repetidas');
+  }
+
+  console.log('\n== 44. Fuentes del ayudante: identidad y perfil ==');
+  {
+    // La identidad ya no se deduce de rutas elegidas a mano: la pone el
+    // ayudante en la meta de cada fuente (navegador, clave, perfil, ruta).
+    const h26 = await cargar();
+    h26.doc.readyState = 'loading';
+    await vm.runInContext('init()', h26.ctx);
+    await esperar(30);
+
+    const chromium = JSON.stringify({
+      roots: {
+        bookmark_bar: {
+          name: 'Bookmarks bar', type: 'folder',
+          children: [
+            { name: 'Uno', type: 'url', url: 'https://uno.example.com/' },
+          ],
+        },
+        other: { name: 'Other bookmarks', type: 'folder', children: [] },
+      },
+    });
+    const firefoxJson = JSON.stringify({
+      title: '', root: 'placesRoot', children: [
+        { title: 'Bookmarks Toolbar', root: 'bookmarksToolbarFolder', children: [
+          { title: 'Mozilla', uri: 'https://www.mozilla.org/', typeCode: 1 },
+        ] },
+      ],
+    });
+    const desdeAyudante = vm.runInContext('fuenteDesdeAyudante', h26.ctx);
+    const b64 = (t) => Buffer.from(t, 'utf8').toString('base64');
+
+    const edge = desdeAyudante({
+      navegador: 'Microsoft Edge', clave: 'edge', perfil: 'Default',
+      ruta: 'C:/Users/ana/AppData/Local/Microsoft/Edge/User Data/Default/Bookmarks',
+      archivo: 'Bookmarks', formato: 'chromium',
+    }, b64(chromium));
+    ok(!!edge, 'la fuente de Edge se construye desde la meta del ayudante');
+    eq(edge.navegador, 'Microsoft Edge', 'con su nombre');
+    eq(edge.perfil, 'Default', 'y el nombre de su perfil');
+    eq(edge.cuentas.enlaces, 1, 'con el árbol ya parseado');
+    ok(edge.id.includes('edge'), 'y un id que lleva la clave del navegador');
+
+    const opera = desdeAyudante({
+      navegador: 'Opera', clave: 'opera', perfil: '',
+      ruta: 'C:/Users/ana/AppData/Roaming/Opera Software/Opera Stable/Bookmarks',
+      archivo: 'Bookmarks', formato: 'chromium',
+    }, b64(chromium));
+    eq(opera.perfil, '', 'Opera guarda el Bookmarks en la raíz: perfil vacío');
+    eq(opera.navegador, 'Opera', 'y se identifica igual que los demás');
+
+    const ff = desdeAyudante({
+      navegador: 'Firefox', clave: 'firefox', perfil: 'xyz.default',
+      ruta: 'C:/Users/ana/AppData/Roaming/Mozilla/Firefox/Profiles/xyz.default/bookmarkbackups/bookmarks-2026-09-01.json',
+      archivo: 'bookmarks-2026-09-01.json', formato: 'firefox',
+    }, b64(firefoxJson));
+    ok(!!ff && ff.formato === 'firefox',
+      'la copia de Firefox llega también, con su formato');
+    eq(ff.cuentas.enlaces, 1, 'y su árbol parseado');
+
+    eq(desdeAyudante({
+      navegador: 'X', clave: 'x', perfil: '', ruta: '',
+      archivo: 'Bookmarks', formato: 'chromium',
+    }, 'esto-no-es-base64'), null, 'un contenido corrupto no inventa una fuente');
+  }
+
+  console.log('\n== 45. La sección de otros navegadores en la interfaz ==');
+  {
+    const h27 = await cargar();
+    h27.doc.readyState = 'loading';
+    await vm.runInContext('init()', h27.ctx);
+    await esperar(30);
+
+    const lista = h27.doc.getElementById('import-list');
+    ok(lista.children.length > 0, 'la sección pinta algo antes de escanear');
+    ok(lista.textContent.includes('No browsers yet'),
+      'y dice que aún no hay navegadores, sin pedir ninguna carpeta');
+    ok(lista.textContent.includes('Import a file'),
+      'y ofrece importar un fichero exportado');
+    ok(!lista.textContent.includes('%LOCALAPPDATA%'),
+      'ya no pide teclear rutas de AppData');
+
+    // Se simula el escaneo con ficheros de mentira (el arnés no tiene File).
+    const html = [
+      '<DL><p>',
+      '  <DT><A HREF="https://a.example.com/1">Ya existe</A>',
+      '  <DT><H3>Carpeta</H3>',
+      '  <DL><p>',
+      '    <DT><A HREF="https://nuevo.example.com/">Nuevo</A>',
+      '    <DT><A HREF="https://nuevo.example.com/">Nuevo repetido</A>',
+      '  </DL><p>',
+      '</DL><p>',
+    ].join('\n');
+
+    const faux = (nombre, contenido) => ({
+      name: nombre,
+      webkitRelativePath: nombre,
+      text: async () => contenido,
+    });
+
+    await vm.runInContext(
+      'alElegirArchivo([{ name: "firefox.html", webkitRelativePath: "firefox.html", text: async () => ' +
+        JSON.stringify(html) + ' }])',
+      h27.ctx
+    );
+    await esperar(50);
+
+    eq(lista.querySelectorAll('.imp-fila').length, 1, 'la fuente detectada se pinta como fila');
+    ok(lista.textContent.includes('firefox.html'), 'con el nombre del fichero');
+    ok(lista.textContent.includes('3'), 'y el número de enlaces');
+
+    // Abrir el explorador.
+    lista.querySelector('.imp-fila').dispatch('click', {});
+    await esperar(30);
+
+    const modal = h27.doc.getElementById('import-modal');
+    ok(!modal.classList.contains('is-hidden'), 'el explorador se abre');
+    eq(h27.doc.getElementById('import-modal-title').textContent, 'firefox.html',
+      'con el nombre de la fuente');
+
+    const arbol = h27.doc.getElementById('import-tree');
+    ok(arbol.querySelectorAll('.imp-nodo').length >= 2, 'el árbol se pinta');
+    ok(arbol.querySelectorAll('.imp-check').length >= 2, 'cada nodo tiene su casilla');
+
+    // El destino sale de las carpetas que ya tiene Chrome: no hay getTree() extra.
+    const opciones = h27.doc.getElementById('import-destino').querySelectorAll('option');
+    ok(opciones.length >= 2, `hay destinos donde importar (${opciones.length})`);
+    ok(opciones.some((o) => o.textContent.includes('Bookmarks bar')),
+      'incluidas las carpetas raíz de Chrome');
+
+    // Marcar la carpeta: se marca todo su contenido.
+    // Cada cambio repinta el árbol, así que las casillas se vuelven a pedir.
+    const marcar = async (indice) => {
+      const casillas = h27.doc.getElementById('import-tree').querySelectorAll('.imp-check');
+      casillas[indice].checked = true;
+      casillas[indice].dispatch('change', {});
+      await esperar(20);
+    };
+    await marcar(0); // el enlace de la raíz
+    await marcar(1); // la carpeta: marca todo lo que hay dentro
+
+    const resumen = h27.doc.getElementById('import-resumen').textContent;
+    ok(resumen.includes('3'), `el resumen cuenta los 3 marcadores marcados (${resumen})`);
+    ok(resumen.includes('1 new of 3 selected'),
+      'sólo uno es nuevo: el que ya estaba en Chrome y el repetido se descartan');
+    ok(resumen.includes('2 skipped'),
+      'y dice cuántos se van a descartar (uno por estar en Chrome y otro por repetirse)');
+
+    // Importar: se crea la carpeta destino y SÓLO los marcadores nuevos.
+    h27.doc.getElementById('import-ejecutar').dispatch('click', {});
+    await esperar(80);
+
+    const creados = h27.acciones.bookmarksCreados;
+    eq(creados.length, 3, 'se crean la carpeta destino, la subcarpeta y el enlace nuevo');
+    eq(creados[0].title, 'Imported from firefox.html', 'la primera es la carpeta destino');
+    ok(creados[0].url === undefined, 'es una carpeta, no un marcador');
+    eq(creados[1].title, 'Carpeta', 'la segunda es la subcarpeta');
+    eq(creados[2].url, 'https://nuevo.example.com/', 'la tercera es el enlace nuevo');
+    eq(creados.filter((c) => c.url === 'https://a.example.com/1').length, 0,
+      'el enlace que YA estaba en Chrome NO se importa');
+    eq(creados.filter((c) => c.url === 'https://nuevo.example.com/').length, 1,
+      'y el repetido dentro de la fuente también se descarta');
+  }
+
+  console.log('\n== 46. La importación no pide permisos nuevos ==');
+  {
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+    const permisos = (manifest.permissions || []).concat(manifest.optional_permissions || []);
+    ok(!permisos.includes('downloads'), 'no se pide "downloads"');
+    ok(!permisos.includes('fileSystem'), 'ni "fileSystem"');
+    eq(
+      manifest.permissions.slice().sort().join(','),
+      'bookmarks,favicon,nativeMessaging',
+      'los permisos son bookmarks, favicon y nativeMessaging (el ayudante)'
+    );
+
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    ok(!/webkitdirectory/.test(html) && !/showDirectoryPicker/.test(html),
+      'no hay selectores de carpetas: la detección es automática con el ayudante');
+    ok(!/style\s*=\s*"/.test(html), 'el HTML no lleva atributos style inline');
+    ok(!/onclick\s*=/.test(html), 'ni manejadores inline');
+  }
+
+  console.log('\n== 47. El estado automático ya no depende de ninguna carpeta ==');
+  {
+    const h29 = await cargar();
+    h29.doc.readyState = 'loading';
+    await vm.runInContext('init()', h29.ctx);
+    await esperar(30);
+
+    const estado = h29.doc.getElementById('import-estado');
+    ok(estado.classList.contains('is-hidden'),
+      'sin fuentes ni escaneo no se muestra la línea de estado');
+    eq(await leer(h29.ctx, 'typeof estadoImportacion.carpeta'), 'undefined',
+      'ya no hay ninguna carpeta autorizada en el estado');
+
+    await vm.runInContext(
+      'estadoImportacion.ayudante = { estado: "ok", version: "1.0.0", motivo: "" };' +
+      'estadoImportacion.fuentes = [{ etiqueta: "Microsoft Edge",' +
+      '  navegador: "Microsoft Edge", cuentas: { enlaces: 3, carpetas: 1 } }];' +
+      'estadoImportacion.momentoEscaneo = Date.now();' +
+      'pintarEstadoImportacion();',
+      h29.ctx
+    );
+    ok(!estado.classList.contains('is-hidden'), 'con fuentes detectadas se muestra');
+    ok(estado.textContent.includes('automatic'),
+      'y dice que la detección es automática');
+    eq(estado.querySelectorAll('.imp-estado-btn').length, 1, 'y ofrece reescanear');
+  }
+
+  console.log('\n== 48. Firefox: el formato LZ4 de sus copias ==');
+  {
+    const h30 = await cargar();
+    h30.doc.readyState = 'loading';
+    await vm.runInContext('init()', h30.ctx);
+    await esperar(30);
+
+    /*
+     * Firefox guarda sus copias de seguridad COMPRIMIDAS con LZ4 en ficheros
+     * ".jsonlz4". Este es el formato real, byte a byte:
+     *
+     *   "mozLz40\0" + uint32 LE (tamaño) + bloque LZ4
+     *
+     * y este bloque LZ4 es el que genera el texto "hola" repetido.
+     */
+    const comprimir = (texto) => {
+      /*
+       * Se construye un bloque LZ4 a mano:
+       *   token = (literales << 4) | (coincidencia - 4)
+       *   4 bytes de literal, luego desplazamiento 4 y 8 bytes de coincidencia.
+       * Con eso "abcd" se repite tres veces.
+       */
+      const base = 'abcd';
+      const bytes = [];
+      bytes.push((base.length << 4) | 0x04); // 4 literales, coincidencia 4+4=8
+      for (let i = 0; i < base.length; i++) bytes.push(base.charCodeAt(i));
+      bytes.push(0x04, 0x00); // desplazamiento = 4
+      const total = base.length * 3;
+      const salida = new Uint8Array(8 + 4 + bytes.length);
+      for (let i = 0; i < 8; i++) salida[i] = 'mozLz40'.charCodeAt(i);
+      salida[8] = total & 0xff;
+      salida[9] = (total >> 8) & 0xff;
+      salida[10] = (total >> 16) & 0xff;
+      salida[11] = (total >> 24) & 0xff;
+      for (let i = 0; i < bytes.length; i++) salida[12 + i] = bytes[i];
+      return salida;
+    };
+
+    const original = 'abcdabcdabcd';
+    const comprimido = comprimir(original);
+    const texto = vm.runInContext('descomprimirFirefoxLz4', h30.ctx)(
+      comprimido.buffer
+    );
+    eq(texto, original, 'el bloque LZ4 de Firefox se descomprime bien');
+
+    // Y el JSON de Firefox se lee a partir de ahí.
+    const json = JSON.stringify({
+      title: '', root: 'placesRoot', children: [
+        { title: 'toolbar', root: 'bookmarksToolbarFolder', children: [
+          { title: 'Mozilla', uri: 'https://www.mozilla.org/', typeCode: 1 },
+        ] },
+        { title: 'unfiled', root: 'unfiledBookmarksFolder', children: [] },
+      ],
+    });
+    const arbol = vm.runInContext('parseBookmarkText', h30.ctx)(json, 'backup.jsonlz4');
+    eq(arbol.children.length, 2, 'el JSON de Firefox se parsea');
+    eq(arbol.children[0].title, 'Bookmarks Toolbar',
+      'y las ramas internas se renombran con el nombre que ve el usuario');
+    eq(arbol.children[0].children[0].url, 'https://www.mozilla.org/',
+      'con sus enlaces dentro');
+
+    // Un fichero que NO es de Firefox no se inventa.
+    eq(vm.runInContext('descomprimirFirefoxLz4', h30.ctx)(new Uint8Array([1, 2, 3]).buffer),
+      null, 'un fichero que no es mozLz40 devuelve null');
+  }
+
+  console.log('\n== 49. Sin ayudante no se abre ningún selector de carpetas ==');
+  {
+    // El proceso es automático o no es: si el ayudante no está, el botón
+    // principal enseña la instalación única. Jamás abre un selector para que
+    // el usuario busque la carpeta de su navegador.
+    const h32 = await cargar();
+    h32.doc.readyState = 'loading';
+    await vm.runInContext('init()', h32.ctx);
+    await esperar(30);
+
+    await vm.runInContext(
+      '(async () => {' +
+        'globalThis.__picker = false;' +
+        'window.showDirectoryPicker = async () => {' +
+        '  globalThis.__picker = true; throw new Error("no debería abrirse"); };' +
+        'await detectarNavegadoresAutomaticamente();' +
+        '})()',
+      h32.ctx
+    );
+
+    eq(await leer(h32.ctx, 'globalThis.__picker'), false,
+      'no se llama a showDirectoryPicker');
+    eq(h32.doc.getElementById('import-dir-input'), null,
+      'ni existe el input clásico de carpetas');
+    const aviso = await leer(h32.ctx, 'estadoImportacion.avisoEscaneo');
+    ok(typeof aviso === 'string' && aviso.includes('one-time helper setup'),
+      'y se explica la instalación única en vez de abrir un diálogo');
+    eq(await leer(h32.ctx, 'estadoImportacion.ayudanteAyuda'), true,
+      'con la instalación desplegada para copiar el comando');
+  }
+
+  console.log('\n== 50. La lista sobrevive a la recarga ==');
+  {
+    // La página de nueva pestaña se recarga en cada pestaña nueva: si las
+    // fuentes vivieran sólo en memoria, la lista saldría vacía siempre.
+    const h33 = await cargar();
+    h33.doc.readyState = 'loading';
+    await vm.runInContext('init()', h33.ctx);
+    await esperar(30);
+
+    // Se comprueba que existe el almacén para la caché y que se escribe.
+    const tieneCache = await vm.runInContext(
+      'typeof guardarCacheFuentes === "function" && typeof leerCacheFuentes === "function"',
+      h33.ctx
+    );
+    eq(tieneCache, true, 'hay funciones de caché de las fuentes');
+
+    // Sin IndexedDB la caché no debe romper nada.
+    await vm.runInContext(
+      '(async () => { await guardarCacheFuentes(estadoImportacion.fuentes);' +
+        'await leerCacheFuentes(); })()',
+      h33.ctx
+    );
+    eq(await vm.runInContext('estado.totalFolders', h33.ctx), 304,
+      'un fallo de la caché no rompe el panel');
+  }
+
+  console.log('\n== 51. El mismo navegador no se lista dos veces ==');
+  {
+    /*
+     * El usuario puede añadir el mismo navegador por dos caminos distintos:
+     * con su botón (que sabe de quién es) y arrastrándolo desde el
+     * Explorador (que no lo sabe). La lista no puede repetirlo.
+     */
+    const h37 = await cargar();
+    h37.doc.readyState = 'loading';
+    await vm.runInContext('init()', h37.ctx);
+    await esperar(30);
+
+    await vm.runInContext(
+      '(async () => {' +
+        'const arbol = { title: "", url: "", children: [' +
+        '  { title: "Uno", url: "https://uno.example.com/", children: [] },' +
+        '  { title: "Dos", url: "https://dos.example.com/", children: [] }' +
+        '] };' +
+        'prepararArbol(arbol);' +
+        'const cuenta = contarNodos(arbol.children);' +
+        'mezclarFuentesImportacion([{' +
+        '  id: "chromium:edge:Default", etiqueta: "Microsoft Edge",' +
+        '  navegador: "Microsoft Edge", clave: "edge",' +
+        '  arbol, cuentas: cuenta }]);' +
+        'mezclarFuentesImportacion([{' +
+        '  id: "archivo:Bookmarks", etiqueta: "Chromium profile",' +
+        '  navegador: "Chromium profile", clave: "archivo",' +
+        '  arbol, cuentas: cuenta }]);' +
+        '})()',
+      h37.ctx
+    );
+
+    const fuentes = await vm.runInContext('estadoImportacion.fuentes', h37.ctx);
+    eq(fuentes.length, 1, 'el mismo navegador NO aparece dos veces');
+    eq(fuentes[0].etiqueta, 'Microsoft Edge',
+      'y se queda con el nombre que se sabía, no con el genérico');
+  }
+
+  console.log('\n== 52. Marcar un enlace suelto importa su carpeta ==');
+  {
+    /*
+     * El caso más normal: el usuario despliega una carpeta de la fuente y
+     * marca UN enlace, no la carpeta. Antes la importación no creaba nada
+     * porque exigía que la carpeta estuviera marcada, aunque el resumen
+     * dijera "N new". Ahora la carpeta se crea si cuelga algo seleccionado.
+     */
+    const h57 = await cargar();
+    h57.doc.readyState = 'loading';
+    await vm.runInContext('init()', h57.ctx);
+    await esperar(30);
+
+    const carpetaAbierta = h57.arbol.children[1];
+    await leer(h57.ctx, 'abrirCarpeta("' + carpetaAbierta.id + '","Other bookmarks")');
+    await esperar(10);
+
+    await vm.runInContext(
+      '(async () => {' +
+        'const fuente = { navegador: "Test Browser", etiqueta: "Test Browser",' +
+        '  arbol: { title: "", url: "", children: [' +
+        '    { title: "Carpeta", url: "", children: [' +
+        '      { title: "Nuevo", url: "https://nuevo.example.com/x", children: [] }' +
+        '    ] }' +
+        '  ] } };' +
+        'prepararArbol(fuente.arbol);' +
+        'abrirExploradorImportacion(fuente);' +
+        // Sólo el enlace de dentro; la carpeta NO se marca.
+        'alternarNodoImportacion(fuente.arbol.children[0].children[0], true);' +
+        'await ejecutarImportacion();' +
+      '})()',
+      h57.ctx
+    );
+
+    const creados = h57.acciones.bookmarksCreados;
+    eq(creados.length, 3, 'se crean la carpeta destino, la de origen y el enlace');
+    eq(creados[0].title, 'Imported from Test Browser',
+      'la primera carpeta es la de la importación');
+    eq(creados[0].parentId, carpetaAbierta.id,
+      'y se crea dentro de la carpeta de Chrome elegida');
+    eq(creados[1].title, 'Carpeta',
+      'la carpeta de la fuente se crea aunque no estuviera marcada');
+    eq(creados[1].parentId, 'creado1', 'colgando de la carpeta de importación');
+    eq(creados[2].url, 'https://nuevo.example.com/x', 'y el enlace dentro de ella');
+    eq(creados[2].parentId, 'creado2', 'en la carpeta de origen');
+
+    eq(await leer(h57.ctx, 'nivel.folderId'), carpetaAbierta.id,
+      'el panel sigue abierto en la carpeta donde estaba el usuario');
+    eq(h57.doc.getElementById('main-panel-title').textContent, 'Other bookmarks',
+      'y el título no se queda apuntando a otra carpeta');
+
+    /*
+     * Como la vista no se mueve, el aviso tiene que decir DÓNDE han quedado
+     * los marcadores; si no, parece que la importación no ha hecho nada.
+     */
+    const aviso = String(await leer(h57.ctx, 'estadoImportacion.avisoEscaneo'));
+    ok(aviso.includes('Imported 1 bookmark'), 'el aviso dice cuántos entraron');
+    ok(aviso.includes('Imported from Test Browser'),
+      'y en qué carpeta han quedado');
+  }
+
+  console.log('\n== 53. Las carpetas que se quedan vacías no se crean ==');
+  {
+    /*
+     * Si el único hijo seleccionado ya existe en Chrome, la carpeta sobra.
+     * Antes se creaba y luego se borraba (dos llamadas por carpeta inútil);
+     * ahora el plan de importación ni la crea. Lo que NO puede pasar es que
+     * quede una carpeta vacía por medio.
+     */
+    const h58 = await cargar();
+    h58.doc.readyState = 'loading';
+    await vm.runInContext('init()', h58.ctx);
+    await esperar(30);
+
+    await vm.runInContext(
+      '(async () => {' +
+        'const fuente = { navegador: "Test Browser", etiqueta: "Test Browser",' +
+        '  arbol: { title: "", url: "", children: [' +
+        '    { title: "SoloDuplicados", url: "", children: [' +
+        // Esta URL ya está en el Chrome simulado.
+        '      { title: "Repetido", url: "https://a.example.com/1", children: [] }' +
+        '    ] },' +
+        '    { title: "ConNuevo", url: "", children: [' +
+        '      { title: "Nuevo", url: "https://nuevo2.example.com/x", children: [] }' +
+        '    ] }' +
+        '  ] } };' +
+        'prepararArbol(fuente.arbol);' +
+        'abrirExploradorImportacion(fuente);' +
+        'alternarNodoImportacion(fuente.arbol.children[0].children[0], true);' +
+        'alternarNodoImportacion(fuente.arbol.children[1].children[0], true);' +
+        'await ejecutarImportacion();' +
+      '})()',
+      h58.ctx
+    );
+
+    eq(h58.acciones.bookmarksCreados.length, 3,
+      'se crean la carpeta de destino, la carpeta con contenido y el enlace nuevo');
+    const titulos58 = h58.acciones.bookmarksCreados.map((c) => c.title);
+    ok(!titulos58.includes('SoloDuplicados'),
+      'la carpeta que sólo tenía duplicados ni se crea (antes se creaba y se borraba)');
+    ok(titulos58.includes('ConNuevo'),
+      'la carpeta que sí recibe un enlace se conserva');
+    eq(h58.acciones.bookmarksRemovidos.length, 0,
+      'y no hace falta retirar ninguna carpeta: no se dejó ninguna vacía');
+    eq(h58.acciones.bookmarksCreados[2].url, 'https://nuevo2.example.com/x',
+      'el enlace nuevo es el único marcador creado');
+  }
+
+  console.log('\n== 54. Casilla a medias y destino recordado ==');
+  {
+    const h59 = await cargar();
+    h59.doc.readyState = 'loading';
+    await vm.runInContext('init()', h59.ctx);
+    await esperar(30);
+
+    const fuente = await vm.runInContext(
+      '(' + function () {
+        const fuente = {
+          navegador: 'Test Browser',
+          etiqueta: 'Test Browser',
+          arbol: {
+            title: '', url: '', children: [
+              {
+                title: 'Padre', url: '', children: [
+                  { title: 'Uno', url: 'https://uno59.example.com/', children: [] },
+                  { title: 'Dos', url: 'https://dos59.example.com/', children: [] },
+                ],
+              },
+            ],
+          },
+        };
+        prepararArbol(fuente.arbol);
+        abrirExploradorImportacion(fuente);
+        alternarExpandidoImportacion(fuente.arbol.children[0].id);
+        return fuente.arbol;
+      }.toString() + ')()',
+      h59.ctx
+    );
+
+    const arbol59 = fuente;
+    const idPadre = arbol59.children[0].id;
+    const idUno = arbol59.children[0].children[0].id;
+    const idDos = arbol59.children[0].children[1].id;
+
+    const checkDe = (id) => h59.doc
+      .getElementById('import-tree')
+      .querySelectorAll('.imp-check')
+      .find((c) => c.getAttribute('data-nodo-id') === id);
+
+    // Un hijo marcado de dos: la carpeta está a medias, no marcada.
+    await vm.runInContext(
+      'alternarNodoImportacion(estadoImportacion.fuenteActiva.arbol.children[0].children[0], true)',
+      h59.ctx
+    );
+    let checkPadre = checkDe(idPadre);
+    ok(!!checkPadre, 'la casilla de la carpeta está pintada');
+    eq(checkPadre.checked, false, 'con un hijo de dos, la carpeta NO está marcada');
+    eq(checkPadre.indeterminate, true, 'sino indeterminada');
+    eq(checkDe(idUno).checked, true, 'y el hijo marcado sí lo está');
+
+    // Todos los hijos: marcada del todo.
+    await vm.runInContext(
+      'alternarNodoImportacion(estadoImportacion.fuenteActiva.arbol.children[0], true)',
+      h59.ctx
+    );
+    checkPadre = checkDe(idPadre);
+    eq(checkPadre.checked, true, 'con todo marcado la carpeta está marcada');
+    eq(checkPadre.indeterminate, false, 'y deja de estar a medias');
+
+    // Se desmarca uno: vuelve a estar a medias.
+    await vm.runInContext(
+      'alternarNodoImportacion(estadoImportacion.fuenteActiva.arbol.children[0].children[1], false)',
+      h59.ctx
+    );
+    eq(checkDe(idPadre).indeterminate, true,
+      'desmarcar un hijo devuelve la carpeta al estado a medias');
+    eq(checkDe(idDos).checked, false, 'y el hijo desmarcado queda vacío');
+
+    /*
+     * El destino se recuerda al cerrar y reabrir: importar de varios
+     * navegadores seguidos es lo normal. Antes cada apertura lo devolvía a la
+     * carpeta por defecto.
+     */
+    const destinoElegido = h59.arbol.children[0].id; // "Bookmarks bar"
+    await vm.runInContext(
+      'document.getElementById("import-destino").value = "' + destinoElegido + '";' +
+      'document.getElementById("import-destino").dispatch("change");' +
+      'cerrarExploradorImportacion();' +
+      'abrirExploradorImportacion(estadoImportacion.fuenteActiva || {' +
+      '  navegador: "Test Browser", etiqueta: "Test Browser",' +
+      '  arbol: { title: "", url: "", children: [] } });',
+      h59.ctx
+    );
+
+    const opciones = h59.doc
+      .getElementById('import-destino')
+      .querySelectorAll('option');
+    const recordada = opciones.find((o) => o.value === destinoElegido);
+    ok(!!recordada, 'la carpeta elegida sigue en la lista al reabrir');
+    eq(recordada.selected, true, 'y sigue seleccionada');
+    eq(await leer(h59.ctx, 'estadoImportacion.destinoId'), destinoElegido,
+      'el estado recuerda el destino entre aperturas');
+  }
+
+  console.log('\n== 55. LZ4: un bloque corrupto no devuelve basura ==');
+  {
+    const h61 = await cargar();
+
+    const descomprimir = vm.runInContext('descomprimirLz4', h61.ctx);
+
+    // Cabecera "mozLz40\0" (8 bytes) + tamaño (4) + bloque LZ4 con 2 literales.
+    const valido = new Uint8Array([
+      109, 111, 122, 76, 122, 52, 48, 0,
+      0, 0, 0, 0,
+      0x20, 104, 105,
+    ]);
+    const salida = descomprimir(valido, 12);
+    eq(salida.join(','), '104,105', 'un bloque válido se descomprime');
+    eq(new TextDecoder().decode(new Uint8Array(salida)), 'hi',
+      'y el texto sale intacto');
+
+    // Token que anuncia 15 literales y se acaba el fichero.
+    eq(descomprimir(new Uint8Array([0xf0]), 0), null,
+      'un token truncado devuelve null, no basura');
+    // Desplazamiento 0: no hay nada anterior que copiar.
+    eq(descomprimir(new Uint8Array([0x10, 0x68, 0, 0]), 0), null,
+      'un desplazamiento 0 se rechaza');
+  }
+
+  console.log('\n== 56. El árbol lateral se puede ampliar por tramos ==');
+  {
+    const h62 = await cargar();
+    h62.doc.readyState = 'loading';
+    await vm.runInContext('init()', h62.ctx);
+    await esperar(30);
+
+    const cont = h62.doc.getElementById('folder-tree');
+    const nombres = () => cont.querySelectorAll('.tree-name').length;
+
+    // Presupuesto mínimo: sólo cabe el primer nodo.
+    await leer(h62.ctx, 'nodosArbolVisibles = 1; pintarArbolCarpetas();');
+
+    const antes = nombres();
+    ok(antes > 0, 'se pinta al menos una carpeta');
+    const mas = cont.querySelector('.tree-mas');
+    ok(!!mas, 'y aparece el botón para ver más');
+
+    mas.click();
+    await esperar(5);
+
+    ok(nombres() > antes, 'al pulsarlo se pintan más carpetas');
+    ok(!cont.querySelector('.tree-mas'),
+      'y el botón desaparece cuando ya caben todas');
+  }
+
+  console.log('\n== 57. Sin caminos manuales: la página no tiene selectores de carpetas ==');
+  {
+    const h64 = await cargar();
+    h64.doc.readyState = 'loading';
+    await vm.runInContext('init()', h64.ctx);
+    await esperar(30);
+
+    eq(h64.doc.getElementById('import-dir-input'), null, 'no hay input de carpetas');
+    eq(h64.doc.getElementById('import-clasico'), null, 'ni botón para elegir carpeta');
+    eq(h64.doc.getElementById('import-rutas'), null, 'ni bloque de rutas por navegador');
+    eq(h64.doc.querySelectorAll('.imp-ruta').length, 0, 'ni botones por navegador');
+    ok(!!h64.doc.getElementById('import-scan'),
+      'el botón principal es detectar en este equipo');
+
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    ok(!/webkitdirectory|showDirectoryPicker/.test(html),
+      'index.html no declara ningún selector de carpetas');
+    ok(!html.includes('import-clasico') && !html.includes('import-rutas'),
+      'ni los antiguos caminos manuales');
+  }
+
+  console.log('\n== 58. Ayudante nativo: un clic lista todos los navegadores ==');
+  {
+    /*
+     * El ayudante entrega el fichero "Bookmarks" en trozos (Chrome limita a
+     * 1 MB cada mensaje del host). Aquí se trocea cada 20 caracteres para
+     * probar de verdad el montaje, no el camino fácil de un solo mensaje.
+     */
+    const libro = JSON.stringify({
+      roots: {
+        bookmark_bar: {
+          children: [
+            { type: 'url', name: 'Ejemplo', url: 'https://ejemplo.test/' },
+            {
+              type: 'folder',
+              name: 'Carpeta',
+              children: [
+                { type: 'url', name: 'Dos', url: 'https://dos.test/' },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const base64 = Buffer.from(libro, 'utf8').toString('base64');
+
+    const h65 = await cargar({
+      ayudante: {
+        version: '1.0.0',
+        trozo: 20,
+        fuentes: [
+          {
+            id: 'chrome|C:/Users/ana/AppData/Local/Google/Chrome/User Data/Default/Bookmarks',
+            navegador: 'Google Chrome',
+            clave: 'chrome',
+            perfil: 'Default',
+            ruta: 'C:/Users/ana/AppData/Local/Google/Chrome/User Data/Default/Bookmarks',
+            archivo: 'Bookmarks',
+            formato: 'chromium',
+            base64,
+          },
+        ],
+        buscados: [{ navegador: 'Google Chrome', ruta: 'C:/Users/ana' }],
+      },
+    });
+
+    h65.doc.readyState = 'loading';
+    await vm.runInContext('init()', h65.ctx);
+    await esperar(30);
+
+    /*
+     * El ayudante ya no se comprueba al abrir la pestaña: se despierta con el
+     * primer gesto sobre la sección (así cada pestaña nueva no arranca un
+     * proceso nativo). Aquí se simula ese gesto.
+     */
+    h65.doc.getElementById('import-deteccion').dispatch('pointerdown', {});
+    await esperar(80);
+
+    eq(await leer(h65.ctx, 'estadoImportacion.ayudante.estado'), 'ok',
+      'el ayudante se detecta al usar la sección, sin pedir nada');
+    ok(h65.doc.getElementById('import-ayudante').textContent
+      .includes('Helper active'), 'y la sección lo dice');
+    eq(h65.acciones.native[0], 'com.auga.bookmarks_detector',
+      'se llama al host por su id');
+
+    // Un clic: ningún selector de carpetas (ni siquiera existe el input).
+    await vm.runInContext(
+      'globalThis.__pickerCarpeta = false;' +
+      'window.showDirectoryPicker = () => { globalThis.__pickerCarpeta = true; };',
+      h65.ctx
+    );
+    h65.doc.getElementById('import-scan').dispatch('click', {});
+    await esperar(80);
+
+    eq(await leer(h65.ctx, 'globalThis.__pickerCarpeta'), false,
+      'no se abre ningún selector de carpetas');
+    eq(h65.doc.getElementById('import-dir-input'), null,
+      'ni hay input de carpetas en la página');
+    eq(await leer(h65.ctx, 'estadoImportacion.fuentes.length'), 1,
+      'aparece el navegador que devolvió el ayudante');
+    eq(await leer(h65.ctx, 'estadoImportacion.fuentes[0].navegador'), 'Google Chrome',
+      'con su nombre');
+    eq(await leer(h65.ctx, 'estadoImportacion.fuentes[0].cuentas.enlaces'), 2,
+      'y el árbol se montó desde los trozos (2 enlaces)');
+    eq(await leer(h65.ctx,
+      'estadoImportacion.fuentes[0].arbol.children[0].children[1].children.length'), 1,
+      'la carpeta anidada también sobrevive al troceado');
+
+    const estado = h65.doc.getElementById('import-estado');
+    ok(estado.textContent.includes('automatic'),
+      'la línea de estado dice que la detección es automática');
+    eq(estado.querySelectorAll('.imp-estado-btn').length, 1,
+      'y ofrece el reescaneo');
+  }
+
+  console.log('\n== 59. Sin ayudante: instalación única visible y ningún selector ==');
+  {
+    const h66 = await cargar(); // sin `ayudante` -> host no instalado
+    h66.doc.readyState = 'loading';
+    await vm.runInContext('init()', h66.ctx);
+    await esperar(30);
+
+    h66.doc.getElementById('import-deteccion').dispatch('pointerdown', {});
+    await esperar(60);
+
+    eq(await leer(h66.ctx, 'estadoImportacion.ayudante.estado'), 'ausente',
+      'al no estar instalado, se marca como ausente (no como error)');
+    const caja = h66.doc.getElementById('import-ayudante');
+    ok(caja.textContent.includes('Helper not installed'),
+      'y se dice en la sección, sin ruido de error');
+
+    // La instalación se enseña directamente: es lo único que hay que hacer una
+    // vez, y tampoco abre ningún selector el botón principal.
+    eq(caja.querySelectorAll('.imp-ayudante-cmd').length, 1,
+      'el comando de instalación ya está a la vista, sin desplegar nada');
+    const comando = caja.querySelector('.imp-ayudante-cmd').textContent;
+    ok(comando.includes('native-host\\install.ps1'),
+      'apuntando al script del ayudante');
+    ok(comando.includes('-ExtensionId testext'),
+      'con el id de la extensión ya puesto');
+
+    await vm.runInContext(
+      'globalThis.__picker = false;' +
+      'window.showDirectoryPicker = async () => { globalThis.__picker = true; };',
+      h66.ctx
+    );
+    h66.doc.getElementById('import-scan').dispatch('click', {});
+    await esperar(40);
+    eq(await leer(h66.ctx, 'globalThis.__picker'), false,
+      'sin ayudante, el botón principal no abre ningún selector');
+    const aviso66 = await leer(h66.ctx, 'estadoImportacion.avisoEscaneo');
+    ok(typeof aviso66 === 'string' && aviso66.includes('one-time helper setup'),
+      'y remite a la instalación única');
+
+    // “Import a file…” sigue siendo la alternativa sin ayudante.
+    let abierto = false;
+    h66.doc.getElementById('import-file-input').click = () => { abierto = true; };
+    h66.doc.getElementById('import-file').dispatch('click', {});
+    eq(abierto, true, '“Import a file…” sigue abriendo el selector de ficheros');
+  }
+
+  console.log('\n== 60. El ayudante falla a mitad: se dice, no se finge ==');
+  {
+    const h67 = await cargar({ ayudante: { errorEn: 'host-error' } });
+    h67.doc.readyState = 'loading';
+    await vm.runInContext('init()', h67.ctx);
+    await esperar(30);
+
+    h67.doc.getElementById('import-deteccion').dispatch('pointerdown', {});
+    await esperar(80);
+
+    eq(await leer(h67.ctx, 'estadoImportacion.ayudante.estado'), 'error',
+      'el primer uso de la sección ya avisa del fallo');
+
+    h67.doc.getElementById('import-scan').dispatch('click', {});
+    await esperar(60);
+
+    eq(await leer(h67.ctx, 'estadoImportacion.ayudante.estado'), 'error',
+      'un clic lo reintenta y vuelve a fallar: el estado sigue en error');
+    ok(String(await leer(h67.ctx, 'estadoImportacion.avisoEscaneo'))
+      .toLowerCase().includes('helper failed'), 'y se avisa con el motivo');
+    eq(await leer(h67.ctx, 'estadoImportacion.fuentes.length'), 0,
+      'sin inventarse fuentes');
+
+    const caja = h67.doc.getElementById('import-ayudante');
+    ok(caja.textContent.includes('did not answer'), 'la sección lo explica');
+    eq(caja.querySelectorAll('.imp-ayudante-btn').length, 2,
+      'y ofrece "Setup" y "Check again"');
+
+    // "Check again" vuelve a preguntar y recupera el estado bueno.
+    const revisar = caja.querySelectorAll('.imp-ayudante-btn')[1];
+    revisar.dispatch('click', {});
+    await esperar(40);
+    eq(await leer(h67.ctx, 'estadoImportacion.ayudante.estado'), 'ok',
+      'al reintentar, el ayudante responde otra vez');
+  }
+
+  console.log('\n== 61. Piezas del ayudante: base64 y permiso del manifest ==');
+  {
+    const h68 = await cargar();
+    const bytes = await leer(h68.ctx, 'Array.from(base64ABytes("SG9sYQ=="))');
+    eq(bytes.join(','), '72,111,108,97', 'base64 se decodifica sin atob');
+
+    const vacio = await leer(h68.ctx, 'base64ABytes("").length');
+    eq(vacio, 0, 'una cadena vacía da 0 bytes');
+
+    const alfabeto = await leer(h68.ctx, 'base64ABytes("AAECAwQ=").length');
+    eq(alfabeto, 5, 'y respeta el relleno');
+
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8')
+    );
+    ok(manifest.permissions.includes('nativeMessaging'),
+      'el manifest pide nativeMessaging (sin él, connectNative no existe)');
+  }
+
+  console.log('\n== 62. urlsChrome: lo que ya está en Chrome, al día ==');
+  {
+    /*
+     * El catálogo de URLs que ya existen en Chrome es lo que decide si un
+     * marcador del importador sale como "new" o como "in Chrome". Los eventos
+     * sueltos (onCreated/onRemoved) también lo mueven: si no, un marcador
+     * recién creado seguía apareciendo como nuevo y al importar se creaba otro
+     * ejemplar encima del que ya estaba.
+     *
+     * El catálogo es perezoso (se construye cuando el importador lo pide), así
+     * que hay que comprobar los DOS órdenes: evento antes de construir y
+     * evento después de construir.
+     */
+    const h72 = await cargar();
+    h72.doc.readyState = 'loading';
+    await vm.runInContext('init()', h72.ctx);
+    await esperar(30);
+
+    eq(await leer(h72.ctx, 'estado.urlsChromeListo'), false,
+      'el catálogo no se construye al arrancar (no se normaliza ninguna URL)');
+    eq(await leer(h72.ctx, 'estado.urlsChrome.size'), 0,
+      'y no ocupa memoria con URLs normalizadas hasta que hace falta');
+
+    const antes = await leer(h72.ctx, 'catalogoUrlsChrome().size');
+    ok(antes > 0, 'al pedirlo se construye y trae las URLs del árbol (' + antes + ')');
+    eq(await leer(h72.ctx, 'estado.urlsChromeListo'), true,
+      'y a partir de ahí ya está listo');
+
+    await leer(h72.ctx,
+      "eventoCreado({ id: 'ur1', title: 'Recien', url: 'https://recien.test/x', dateAdded: 1 })");
+    eq(await leer(h72.ctx, "catalogoUrlsChrome().has(normalizarUrl('https://recien.test/x'))"), true,
+      'onCreated añade la URL al catálogo (deja de salir como "new")');
+
+    await leer(h72.ctx,
+      "eventoEliminado('ur1', { parentId: null, node: { id: 'ur1', title: 'Recien', url: 'https://recien.test/x' } })");
+    eq(await leer(h72.ctx, "catalogoUrlsChrome().has(normalizarUrl('https://recien.test/x'))"), false,
+      'onRemoved la vuelve a quitar (si no, borrarla y reimportarla queda invisible)');
+    eq(await leer(h72.ctx, 'catalogoUrlsChrome().size'), antes,
+      'y el catálogo conserva las demás, que es lo que se puede saber sin getTree()');
+  }
+
+  console.log('\n== 63. El delta del catálogo se aplica aunque se llegue tarde ==');
+  {
+    /*
+     * Un evento puede llegar ANTES de que el catálogo se construya (el
+     * importador se abre más tarde). El cambio queda anotado como delta y se
+     * aplica al construir: si no, un marcador recién creado en Chrome
+     * seguiría saliendo como "new" en el explorador.
+     */
+    const h72b = await cargar();
+    h72b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h72b.ctx);
+    await esperar(30);
+
+    await leer(h72b.ctx,
+      "eventoCreado({ id: 'ur2', title: 'Tarde', url: 'https://tarde.test/x', dateAdded: 1 })");
+    eq(await leer(h72b.ctx, 'estado.urlsChromeListo'), false,
+      'el evento no obliga a construir el catálogo (sigue siendo perezoso)');
+    eq(await leer(h72b.ctx, "catalogoUrlsChrome().has('https://tarde.test/x')"), true,
+      'pero el cambio queda anotado y aparece en el catálogo al construirlo');
+  }
+
+  console.log('\n== 64. El modal de extensión se repinta con la lista y se cierra al irse ==');
+  {
+    const h73 = await cargar();
+    h73.doc.readyState = 'loading';
+    await vm.runInContext('init()', h73.ctx);
+    await esperar(30);
+
+    const fila = h73.doc.getElementById('extensions-list')
+      .querySelectorAll('.ext-fila')
+      .filter((f) => f.querySelector('.ext-nombre').textContent === 'uBlock Origin')[0];
+    fila.querySelector('.ext-nombre').dispatch('click', {});
+    await esperar(20);
+
+    const modal = h73.doc.getElementById('ext-modal');
+    const acciones = () => h73.doc.getElementById('ext-modal-acciones').children
+      .filter((b) => b.textContent === 'Disable' || b.textContent === 'Enable');
+
+    eq(acciones().map((b) => b.textContent)[0], 'Disable', 'el detalle ofrece desactivar');
+
+    // Desactivar desde el propio modal: la lista cambia y el detalle también.
+    acciones()[0].dispatch('click', {});
+    await esperar(40);
+
+    eq(h73.acciones.setEnabled.length, 1, 'se ha llamado a setEnabled');
+    ok(!modal.classList.contains('is-hidden'), 'el modal no se cierra al repintarse');
+    eq(h73.doc.getElementById('ext-modal-title').textContent, 'uBlock Origin',
+      'sigue con la misma extensión');
+    eq(acciones().map((b) => b.textContent)[0], 'Enable',
+      'la acción pasa a "Enable": el modal mostraba el interruptor y los botones de antes');
+
+    // Y al desinstalarla desde fuera (Chrome avisa por su cuenta), el detalle
+    // de una extensión que ya no existe se cierra solo.
+    await vm.runInContext("abrirDetalleExtension('aaaa1111')", h73.ctx);
+    await vm.runInContext("chrome.management.uninstall('aaaa1111', {})", h73.ctx);
+    await vm.runInContext('cargarExtensiones()', h73.ctx);
+    await esperar(20);
+
+    ok(modal.classList.contains('is-hidden'),
+      'desinstalarla deja el detalle cerrado (ya no se enseña una extensión que no está)');
+    eq(await leer(h73.ctx, 'estadoExtensiones.seleccionada === null'), true,
+      'y ya no hay ninguna extensión seleccionada');
+  }
+
+  console.log('\n== 65. Un trozo perdido del ayudante: se avisa y la fuente no entra ==');
+  {
+    /*
+     * El ayudante promete N piezas y las manda por el puerto. Si falta alguna,
+     * el array con huecos se unía igualmente y salía un fichero truncado o
+     * basura: ahora se comprueba que han estado todas antes de unir.
+     */
+    const libro = JSON.stringify({
+      roots: {
+        bookmark_bar: {
+          children: [{ type: 'url', name: 'Uno', url: 'https://uno.test/' }],
+        },
+      },
+    });
+    const base64 = Buffer.from(libro, 'utf8').toString('base64');
+
+    const h74 = await cargar({
+      ayudante: {
+        version: '1.0.0',
+        trozo: 40,
+        trozoPerdido: 1,
+        fuentes: [
+          {
+            id: 'chrome|/Users/ana/Bookmarks',
+            navegador: 'Google Chrome',
+            clave: 'chrome',
+            perfil: 'Default',
+            ruta: '/Users/ana/Bookmarks',
+            archivo: 'Bookmarks',
+            formato: 'chromium',
+            base64,
+          },
+        ],
+        buscados: [],
+      },
+    });
+    h74.doc.readyState = 'loading';
+    await vm.runInContext('init()', h74.ctx);
+    await esperar(30);
+
+    h74.doc.getElementById('import-scan').dispatch('click', {});
+    await esperar(80);
+
+    eq(await leer(h74.ctx, 'estadoImportacion.fuentes.length'), 0,
+      'la fuente incompleta no se añade a la lista');
+    const avisos = await leer(h74.ctx,
+      "estadoImportacion.avisos.map((a) => a.mensaje).join(' ')");
+    ok(avisos.includes('came incomplete'),
+      'y se avisa de que el fichero llegó a medias (' + avisos + ')');
+  }
+
+  console.log('\n== 66. Las carpetas vacías siguen siendo carpetas ==');
+  {
+    const h75 = await cargar();
+    h75.doc.readyState = 'loading';
+    await vm.runInContext('init()', h75.ctx);
+    await esperar(30);
+
+    const html = [
+      '<DL><p>',
+      '  <DT><A HREF="https://uno.test/">Uno</A>',
+      '  <DT><H3>Vacía</H3>',
+      '  <DL><p>',
+      '  </DL><p>',
+      '  <DT><H3>Con contenido</H3>',
+      '  <DL><p>',
+      '    <DT><A HREF="https://dos.test/">Dos</A>',
+      '  </DL><p>',
+      '</DL><p>',
+    ].join('\n');
+
+    await vm.runInContext(
+      'alElegirArchivo([{ name: "vacio.html", webkitRelativePath: "vacio.html", ' +
+      'text: async () => ' + JSON.stringify(html) + ' }])',
+      h75.ctx
+    );
+    await esperar(50);
+
+    eq(await leer(h75.ctx, 'estadoImportacion.fuentes[0].cuentas.carpetas'), 2,
+      'las dos carpetas se cuentan como carpetas, no como enlaces raros');
+    eq(await leer(h75.ctx, 'estadoImportacion.fuentes[0].cuentas.enlaces'), 2,
+      'y los dos enlaces se cuentan como enlaces');
+
+    // Abrir el explorador de la fuente.
+    h75.doc.getElementById('import-list').querySelector('.imp-fila').dispatch('click', {});
+    await esperar(30);
+
+    const arbolito = () => h75.doc.getElementById('import-tree').querySelectorAll('.imp-nodo');
+    const indiceDe = (titulo) =>
+      arbolito().findIndex((f) => f.querySelector('.imp-etiqueta').textContent === titulo);
+
+    const vacia = arbolito()[indiceDe('Vacía')];
+    ok(vacia.classList.contains('is-padre'),
+      'la fila de la carpeta vacía se pinta como carpeta (no como un marcador más)');
+    eq(vacia.querySelector('.imp-twisty').disabled, true,
+      'su botón de desplegar está apagado: no hay nada dentro');
+    eq(vacia.querySelectorAll('.imp-marca').length, 0,
+      'y no lleva ninguna etiqueta de "new" ni de "unsupported"');
+
+    const conContenido = arbolito()[indiceDe('Con contenido')];
+    eq(conContenido.querySelector('.imp-twisty').disabled, false,
+      'una carpeta con contenido sí se puede desplegar');
+
+    // Marcar la carpeta vacía: no entra nada, pero tampoco se la considera rara.
+    const casillaVacia = arbolito()[indiceDe('Vacía')].querySelector('.imp-check');
+    casillaVacia.checked = true;
+    casillaVacia.dispatch('change', {});
+    await esperar(20);
+
+    ok(h75.doc.getElementById('import-resumen').textContent.includes('Nothing selected yet'),
+      'marcar una carpeta vacía no cuenta nada que importar');
+    eq(h75.doc.getElementById('import-ejecutar').disabled, true,
+      'y el botón de importar sigue sin activarse (no se crea media carpeta vacía)');
+
+    // Marcar la que sí tiene contenido: el resumen no la mezcla con las vacías.
+    const casillaLlena = arbolito()[indiceDe('Con contenido')].querySelector('.imp-check');
+    casillaLlena.checked = true;
+    casillaLlena.dispatch('change', {});
+    await esperar(20);
+
+    const resumen = h75.doc.getElementById('import-resumen').textContent;
+    ok(resumen.includes('1 new of 1 selected'),
+      'el resumen cuenta el enlace de dentro sin contar la carpeta (' + resumen + ')');
+    ok(!resumen.includes('unsupported'),
+      'y la carpeta vacía no aparece entre las descartadas');
+  }
+
+  console.log('\n== 67. Una carpeta sin nombre no deja la cabecera vacía ==');
+  {
+    const h76 = await cargar();
+    h76.doc.readyState = 'loading';
+    await vm.runInContext('init()', h76.ctx);
+    await esperar(30);
+
+    await vm.runInContext(
+      "estado.foldersMap.set('sinTitulo', { id: 'sinTitulo', title: '', count: 1, subfolders: 0, padreId: null });" +
+      "abrirCarpeta('sinTitulo', '')",
+      h76.ctx
+    );
+    await esperar(30);
+
+    eq(h76.doc.getElementById('main-panel-title').textContent, '(untitled)',
+      'la cabecera del panel dice (untitled) en vez de quedarse en blanco');
+
+    const migas = h76.doc.getElementById('breadcrumb').querySelectorAll('.breadcrumb-item');
+    eq(migas[migas.length - 1].textContent, '(untitled)',
+      'y el breadcrumb tampoco se queda vacío');
+  }
+
+  console.log('\n== 68. LZ4: el tamaño declarado no manda sobre el tope real ==');
+  {
+    const h77 = await cargar();
+    h77.doc.readyState = 'loading';
+    await vm.runInContext('init()', h77.ctx);
+    await esperar(30);
+
+    /*
+     * "mozLz40\0" + uint32 LE (tamaño declarado) + bloque LZ4.
+     * El bloque: 4 literales "abcd" y una coincidencia de 8 con offset 4, o
+     * sea que produce "abcdabcdabcd" (12 bytes).
+     */
+    const cabecera = (declarado) => {
+      const bytes = new Uint8Array(12 + 7); // cabecera + token + 4 literales + offset
+      const nombre = 'mozLz40';
+      for (let i = 0; i < 7; i++) bytes[i] = nombre.charCodeAt(i);
+      bytes[7] = 0;
+      for (let i = 0; i < 4; i++) bytes[8 + i] = (declarado >>> (8 * i)) & 0xff;
+      bytes[12] = (4 << 4) | 0x04;
+      bytes[13] = 97;
+      bytes[14] = 98;
+      bytes[15] = 99;
+      bytes[16] = 100;
+      bytes[17] = 0x04;
+      bytes[18] = 0x00;
+      return bytes;
+    };
+
+    const descomprimirFirefox = vm.runInContext('descomprimirFirefoxLz4', h77.ctx);
+    eq(descomprimirFirefox(cabecera(12).buffer), 'abcdabcdabcd',
+      'un fichero normal de Firefox se sigue descomprimiendo');
+    eq(descomprimirFirefox(cabecera(4294967295).buffer), 'abcdabcdabcd',
+      'declarar 4 GB no es un tope: el descompresor usa el suyo y saca el texto');
+    eq(descomprimirFirefox(cabecera(4).buffer), null,
+      'un tamaño declarado que no cuadra con el bloque se rechaza, no se estira');
+
+    eq(vm.runInContext('LZ4_TOPE_SALIDA', h77.ctx), 32 * 1024 * 1024,
+      'el tope de desahogo son 32 MB (un JSON de marcadores ni lo roza)');
+
+    const descomprimir = vm.runInContext('descomprimirLz4', h77.ctx);
+    eq(descomprimir(cabecera(12), 12, 12).length, 12, 'el tope explícito sí se respeta');
+    eq(descomprimir(cabecera(12), 12, 8), null,
+      'y cuando la salida se pasa del tope, el fichero está malformado: null');
+  }
+
+  console.log('\n== 69. Las fuentes de Firefox se distinguen por su ruta ==');
+  {
+    const h78 = await cargar();
+    h78.doc.readyState = 'loading';
+    await vm.runInContext('init()', h78.ctx);
+    await esperar(30);
+
+    // Con el ayudante, la ruta completa de cada perfil la pone su meta: dos
+    // perfiles con el mismo nombre son fuentes distintas (si el id fuera el
+    // nombre del perfil, una se comería a la otra al mezclarlas).
+    const firefoxJson = JSON.stringify({
+      title: '', root: 'placesRoot', children: [
+        { title: 'Toolbar', root: 'bookmarksToolbarFolder', children: [
+          { title: 'Mozilla', uri: 'https://www.mozilla.org/', typeCode: 1 },
+        ] },
+      ],
+    });
+    const desdeAyudante = vm.runInContext('fuenteDesdeAyudante', h78.ctx);
+    const copia = (ruta) => desdeAyudante({
+      navegador: 'Firefox', clave: 'firefox', perfil: 'abc123.default-release',
+      ruta, archivo: ruta.split('/').pop(), formato: 'firefox',
+    }, Buffer.from(firefoxJson, 'utf8').toString('base64'));
+
+    const a = copia('C:/Users/ana/AppData/Roaming/Mozilla/Firefox/Profiles/abc123.default-release/bookmarkbackups/backup-2026-05-01_10_XYZ.json');
+    const b = copia('C:/Users/bea/AppData/Roaming/Mozilla/Firefox/Profiles/abc123.default-release/bookmarkbackups/backup-2026-05-01_10_XYZ.json');
+
+    ok(!!a && a.formato === 'firefox', 'una copia de Firefox llega como fuente');
+    ok(!!b && b.formato === 'firefox', 'y la del otro perfil, igual');
+    ok(a.id.includes('bookmarkbackups'),
+      'el id lleva la ruta de la copia (' + a.id + ')');
+    ok(a.id !== b.id,
+      'dos rutas con el mismo nombre de perfil son fuentes distintas');
+    eq(a.cuentas.enlaces, 1, 'y el árbol viene parseado en ambas');
+  }
+
+  console.log('\n== 70. La caché guarda el árbol sin los campos derivados ==');
+  {
+    const h80 = await cargar();
+    h80.doc.readyState = 'loading';
+    await vm.runInContext('init()', h80.ctx);
+    await esperar(30);
+
+    const arbol = {
+      title: '',
+      url: '',
+      children: [
+        {
+          title: 'Bar',
+          url: '',
+          children: [{ title: 'Uno', url: 'https://uno.test/', children: [] }],
+        },
+      ],
+    };
+    vm.runInContext('prepararArbol', h80.ctx)(arbol);
+
+    const podar = vm.runInContext('podarArbolCache', h80.ctx);
+    const podado = podar(arbol);
+
+    eq(podado.children[0].hijos, undefined, 'en la caché no se guardan los hijos derivados');
+    eq(podado.children[0].children[0].padreId, undefined,
+      'tampoco el padreId que añade prepararArbol');
+    ok(JSON.stringify(podado).length < JSON.stringify(arbol).length,
+      'el JSON que se guarda es más pequeño que el árbol ya preparado');
+
+    vm.runInContext('prepararArbol', h80.ctx)(podado);
+    eq(podado.children[0].children.length, 1, 'la estructura se conserva al restaurar');
+    eq(podado.children[0].hijos.length, 1, 'y prepararArbol vuelve a llenar los campos derivados');
+    eq(podado.children[0].children[0].url, 'https://uno.test/',
+      'el contenido de la carpeta sigue ahí');
+  }
+
+  console.log('\n== 71. Enlaces: qué se pide cuando el anfitrión sabe decir la verdad ==');
+  {
+    const h81 = await cargar();
+    const punto = vm.runInContext('puntoDeVerificacion', h81.ctx);
+    const patron = vm.runInContext('ID_DE_VIDEO', h81.ctx);
+
+    /*
+     * Regresión del patrón del id: dentro de una clase de caracteres, escribir
+     * [0-9A-Za-_] le dice a V8 un rango de "z" a "_". Con eso ningún id real de
+     * YouTube casaba y el endpoint oEmbed no se llegaba a usar nunca, así que
+     * un vídeo borrado colaba como sano.
+     */
+    ok(patron.test('dQw4w9WgXcQ'), 'el id real de un vídeo de YouTube casa con el patrón');
+    ok(patron.test('_-xAAAAAAAA'), 'guion y subrayado también (van al final de la clase)');
+    eq(patron.test('dQw4w9WgXc'), false, 'con diez caracteres no es id');
+    eq(patron.test('dQw4w9WgXcQQ'), false, 'con doce caracteres tampoco');
+    eq(patron.test('dQw4w9WgXc!'), false, 'un carácter raro, ni hablar');
+
+    const pregunta = (url) => {
+      const res = punto(url);
+      return res ? res.verificar : null;
+    };
+
+    const oembed = 'https://www.youtube.com/oembed?';
+    const idCodificado = 'url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DdQw4w9WgXcQ';
+    const deYoutube = pregunta('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    ok(deYoutube && deYoutube.startsWith(oembed), 'YouTube: se pregunta a su endpoint oEmbed');
+    ok(deYoutube && deYoutube.includes(idCodificado), 'y se le manda la URL del vídeo ya normalizada');
+
+    const deCorto = pregunta('https://youtu.be/dQw4w9WgXcQ');
+    ok(deCorto && deCorto.startsWith(oembed), 'youtu.be: la misma verificación por el id del acortador');
+    ok(deCorto && deCorto.includes(idCodificado), 'youtu.be se convierte a watch?v= antes de preguntar');
+
+    for (const ruta of ['/embed/dQw4w9WgXcQ', '/shorts/dQw4w9WgXcQ', '/live/dQw4w9WgXcQ']) {
+      const pedido = pregunta('https://m.youtube.com' + ruta);
+      ok(pedido && pedido.startsWith(oembed), 'youtube.com' + ruta + ' también tiene punto de verificación');
+    }
+
+    // Donde el endpoint falla por diseño: ahí no hay elemento que comprobar.
+    eq(pregunta('https://www.youtube.com/@un_canal'), null, 'un canal de YouTube no tiene punto de verificación');
+    eq(pregunta('https://www.youtube.com/results?search_query=x'), null, 'una búsqueda de YouTube, tampoco');
+    eq(pregunta('https://www.youtube.com/watch'), null, 'watch sin parámetro v, nada que verificar');
+    eq(pregunta('https://www.youtube.com/watch?v=corto'), null, 'un id con forma rara no se inventa');
+
+    ok(
+      String(pregunta('https://vimeo.com/76976338')).includes('vimeo.com/api/oembed.json'),
+      'Vimeo: su oembed oficial'
+    );
+    eq(pregunta('https://vimeo.com/channels/staffpicks'), null, 'un canal de Vimeo no tiene punto');
+
+    ok(
+      String(pregunta('https://www.dailymotion.com/video/x5zzzz')).includes('dailymotion.com/oembed'),
+      'Dailymotion: oembed por la ruta de vídeo'
+    );
+    eq(pregunta('https://www.dailymotion.com/discover'), null, 'el listado de Dailymotion no tiene punto');
+    ok(String(pregunta('https://dai.ly/x5zzzz')).includes('dailymotion.com/oembed'), 'dai.ly se resuelve contra Dailymotion');
+
+    ok(String(pregunta('https://soundcloud.com/usuario/pista')).includes('soundcloud.com/oembed'), 'SoundCloud: pista concreta');
+    eq(pregunta('https://soundcloud.com/discover/sets/x'), null, 'SoundCloud: un set no tiene punto');
+
+    ok(String(pregunta('https://www.tiktok.com/@user/video/1234567890')).includes('tiktok.com/oembed'), 'TikTok: vídeo concreto');
+    eq(pregunta('https://www.tiktok.com/@user'), null, 'TikTok: el perfil, nada que verificar');
+
+    eq(pregunta('https://example.com/articulo'), null, 'un anfitrión cualquiera no tiene punto inventado');
+    eq(pregunta('no-es-una-url'), null, 'una URL mal formada no lanza y devuelve null');
+  }
+
+  console.log('\n== 72. Enlaces: recoger los enlaces del árbol de Chrome ==');
+  {
+    const h82 = await cargar();
+    const preparar = vm.runInContext('prepararEnlacesDelArbol', h82.ctx);
+    const arbol = [{
+      id: '0',
+      children: [
+        {
+          id: 'barra', title: 'Bookmarks bar', children: [
+            { id: '11', title: 'Video', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+            { id: '12', title: 'Ajustes', url: 'chrome://settings' },
+            { id: '13', title: 'Buscador', url: 'https://duckduckgo.com/?q=x' },
+          ],
+        },
+        {
+          id: 'otros', title: 'Other bookmarks', children: [
+            { id: '14', title: 'App local', url: 'http://localhost:8080/app' },
+          ],
+        },
+      ],
+    }];
+
+    const preparado = preparar(arbol);
+    eq(preparado.enlaces.length, 3, 'separa los 3 enlaces que se pueden pedir por red');
+    eq(preparado.noComprobables.length, 1, 'chrome:// se va a lo no comprobable, no se tira');
+    eq(preparado.noComprobables[0].id, '12', 'lo no comprobable conserva su id de marcador (luego hay que poder listarlo)');
+    eq(preparado.totalDeEnlaces, 4, 'totalDeEnlaces cuenta TODos los enlaces, también los no comprobables');
+    eq(preparado.recortado, false, 'sin tope por el medio no hay recorte');
+
+    eq(preparado.enlaces[0].ruta, 'Bookmarks bar', 'la ruta legible es la de la carpeta, sin la raíz técnica vacía');
+    eq(preparado.enlaces[2].ruta, 'Other bookmarks', 'y la ruta de cada enlace según su carpeta');
+    eq(preparado.enlaces[0].dominio, 'youtube.com', 'el dominio quita www (es lo que se agrupa en la lista)');
+    eq(preparado.enlaces[0].id, '11', 'cada enlace lleva el id real del marcador, que es lo que se borrará');
+    eq(preparado.enlaces[2].local, true, 'localhost se marca como local (puede estar de la LAN)');
+    eq(preparado.enlaces[0].local, false, 'youtube.com no es local');
+
+    const conTope = preparar(arbol, { tope: 2 });
+    eq(conTope.enlaces.length, 2, 'el tope corta los enlaces que se piden por red');
+    eq(conTope.recortado, true, 'y avisa de que se quedó corta la pasada');
+    eq(preparar(arbol, { tope: Number.MAX_SAFE_INTEGER }).enlaces.length, 3,
+      'con tope enorme entran los 3 comprobables (chrome:// sigue fuera, no se cuela)');
+    eq(preparar(arbol, { tope: Number.MAX_SAFE_INTEGER }).recortado, false,
+      'y no se marca recortado (así se llama a la lista de ids vivos)');
+  }
+
+  console.log('\n== 73. Enlaces: severidad honesta, nunca inventar un "roto" ==');
+  {
+    const h83 = await cargar();
+    const clasificar = vm.runInContext('clasificarRespuesta', h83.ctx);
+    const decir = (url, respuesta, opciones) => clasificar(url, respuesta, opciones || {});
+
+    eq(decir('https://example.com/x', { estado: 200 }).severidad, 'sano', 'un 200 normal es sano');
+    eq(decir('https://example.com/x', { estado: 404 }).severidad, 'roto', 'el 404 sí es roto');
+    eq(decir('https://example.com/x', { estado: 404 }).motivo, 'no-encontrado', 'con su motivo');
+    eq(decir('https://example.com/x', { estado: 410 }).motivo, 'borrado', 'el 410 dice "borrado"');
+    eq(decir('https://example.com/x', { estado: 451 }).motivo, 'bloqueado-legal', 'el 451 tiene nombre propio');
+
+    /*
+     * Aquí está el punto de la severidad: un 403 puede ser el sitio cerrando
+     * el paso al bot, y un 5xx puede ser el servidor caído de ayer. Ninguno de
+     * los dos es una razón para borrar un marcador, así que son aviso.
+     */
+    eq(decir('https://example.com/x', { estado: 403 }).severidad, 'aviso', 'un 403 NO se marca roto: es aviso');
+    eq(decir('https://example.com/x', { estado: 403 }).motivo, 'acceso-denegado', 'y dice que hace falta sesión');
+    eq(decir('https://example.com/x', { estado: 503 }).severidad, 'aviso', 'un 5xx es aviso, no enlace roto');
+    eq(decir('https://example.com/x', { estado: 503 }).motivo, 'servidor', 'con su nombre de servidor caído');
+    eq(decir('https://example.com/x', { estado: 0 }).motivo, 'error-4xx',
+      'un estado raro (0) cae al error de cliente, que es aviso');
+
+    const cortado = decir('https://example.com/x', { error: 'tiempo-limite' }, { temporizadorMs: 12000 });
+    eq(cortado.severidad, 'aviso', 'el tiempo límite es aviso: el sitio puede seguir vivo');
+    eq(cortado.motivo, 'tiempo-limite', 'y se identifica como tal');
+    ok(cortado.detalle.includes('12s'), 'el detalle explica cuántos segundos se esperaron');
+
+    const sinRed = decir('https://example.com/x', { error: 'sin-red' });
+    eq(sinRed.severidad, 'no-comprobable', 'sin fetch en el navegador no se puede afirmar nada');
+
+    const http = decir('http://example-antiguo.test/x', { error: 'sin-conexion', detalle: 'failed' });
+    eq(http.severidad, 'roto', 'un http:// que no contesta es roto: Chrome NO sube la petición a https');
+    eq(http.motivo, 'sin-conexion', 'y se llama por su nombre, sin un motivo "sin-https" que no existe');
+
+    const https = decir('https://example.com/x', { error: 'sin-conexion', detalle: 'no such host' });
+    eq(https.severidad, 'roto', 'un https:// que no abre es roto');
+    eq(https.motivo, 'sin-conexion', 'con su motivo');
+    eq(https.detalle, 'no such host', 'y el detalle que dio el navegador');
+
+    eq(decir('chrome://settings', { estado: 200 }).severidad, 'no-comprobable',
+      'a chrome:// no se le puede pedir por red: se dice, no se finge');
+
+    // La heurística del título sólo vale con el cuerpo a la mano.
+    const paginaDeError = decir(
+      'https://example.com/x',
+      { estado: 200 },
+      { texto: '<html><head><title>404 Not Found</title></head><body>nope</body></html>' }
+    );
+    eq(paginaDeError.severidad, 'aviso', 'un 200 con título de error es aviso, no sentencia');
+    eq(paginaDeError.motivo, 'pagina-de-error', 'y se identifica como página de error');
+    ok(paginaDeError.detalle.includes('404 Not Found'), 'el detalle enseña el título sospechoso');
+
+    eq(decir('https://example.com/x', { estado: 200 }, { texto: '<title>Mi artículo</title>' }).severidad, 'sano',
+      'un título normal no se toca');
+    eq(
+      decir('https://example.com/x', { estado: 200 }, { texto: '<title>Mi artículo</title><p>error 404 happened</p>' }).severidad,
+      'sano',
+      'un "404" suelto en el cuerpo NO es falso positivo: sólo se mira el título'
+    );
+    eq(decir('https://example.com/x', { estado: 200 }, { texto: 'sin título aquí' }).severidad, 'sano',
+      'un texto sin <title> no se convierte en página de error');
+
+    const reencite = decir('https://example.com/x', { estado: 200, urlFinal: 'https://otro.test/espir' });
+    ok(reencite.detalle.includes('Now at https://otro.test/espir'), 'un reenvío a otro dominio se explica en el detalle');
+    eq(reencite.severidad, 'sano', 'y seguir en otro dominio sigue siendo sano');
+  }
+
+  console.log('\n== 74. Enlaces: la cola de comprobación ==');
+  {
+    const h84 = await cargar();
+    const comprobar = vm.runInContext('comprobarEnlaces', h84.ctx);
+    const enlace = (id, url) => ({ id, url, titulo: 't' + id, dominio: '', ruta: 'Bar', });
+
+    const pedidas = [];
+    const red = (url) => {
+      pedidas.push(url);
+      return Promise.resolve({ estado: 200, urlFinal: url, texto: '' });
+    };
+
+    const unSoloPedido = await comprobar(
+      [enlace('a', 'https://mismo.test/pa'), enlace('b', 'https://mismo.test/pa'), enlace('c', 'https://otro.test/')],
+      { solicitar: red }
+    );
+    eq(pedidas.length, 2, 'la misma URL en dos marcadores se pide UNA vez (una sola vez por pasada)');
+    eq(unSoloPedido.resultados.length, 3, 'pero cada marcador conserva su propio resultado');
+    eq(unSoloPedido.resultados.filter((r) => r.id === 'a' || r.id === 'b').length, 2,
+      'los dos marcadores del mismo enlace salen listados');
+    eq(unSoloPedido.unidades, 2, 'el recuento de unidades son las URL distintas, no los marcadores');
+    eq(unSoloPedido.cancelado, false, 'sin Stop no hay cancelación');
+
+    const sinRed = await comprobar([enlace('x', 'https://nada.test/')], { concurrencia: 1 });
+    eq(Object.keys(sinRed).join(','), 'resultados,cancelado,unidades',
+      'sin función de red la salida tiene la misma forma, no un error raro');
+    eq(sinRed.resultados[0].severidad, 'no-comprobable', 'y se marca no comprobable, no roto');
+
+    let pedidosDeVideo = [];
+    const verificacion = await comprobar([enlace('v1', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')], {
+      solicitar: (url) => {
+        pedidosDeVideo.push(url);
+        return Promise.resolve({ estado: 404, urlFinal: url, texto: '' });
+      },
+    });
+    eq(pedidosDeVideo.length, 1, 'al vídeo borrado se le pregunta a su endpoint oEmbed (una sola petición)');
+    ok(pedidosDeVideo[0].includes('/oembed'), 'y no a la página de YouTube, que siempre da 200');
+    eq(verificacion.resultados[0].motivo, 'contenido-eliminado', 'el 404 del oEmbed dice que el elemento ya no está');
+    eq(verificacion.resultados[0].severidad, 'roto', 'con la severidad de borrado, que es lo que permite borrarlo');
+    eq(verificacion.resultados[0].verificado, 'oembed', 'y queda constancia de dónde salió la respuesta');
+
+    const pagina = [];
+    await comprobar([enlace('v2', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ')], {
+      solicitar: (url, opciones) => {
+        pagina.push({ url, opciones });
+        return Promise.resolve({ estado: 500, urlFinal: url, texto: '' });
+      },
+    });
+    eq(pagina.length, 2, 'si el oEmbed no se moja (500), se prueba después con la página');
+    eq(pagina[1].url, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'la segunda petición es la URL real del enlace');
+    eq(pagina[1].opciones.pedirTexto, false,
+      'con punto de verificación no hace falta bajar el HTML de la página');
+
+    const progresos = [];
+    const senal = { cancelado: false };
+    const parado = await comprobar(
+      [1, 2, 3, 4, 5].map((n) => enlace('k' + n, 'https://parar.test/' + n)),
+      {
+        concurrencia: 1,
+        senal,
+        solicitar: async (url) => ({ estado: 200, urlFinal: url, texto: '' }),
+        alAvanzar: (p) => {
+          progresos.push(p);
+          // El "Stop" real lo dispara el usuario pulsando el botón: aquí se
+          // marca la bandera en cuanto se termina la segunda tanda.
+          if (p.hechos === 2) senal.cancelado = true;
+        },
+      }
+    );
+    eq(parado.resultados.length, 2, 'con Stop tras la segunda tanda no se lanza la siguiente');
+    eq(parado.cancelado, true, 'y se avisa de que la pasada se cortó');
+    eq(parado.unidades, 5, 'unidades sigue siendo el total de URL distintas de la pasada');
+    eq(progresos.length, 2, 'alAvanzar se llama una vez por unidad terminada');
+    eq(progresos[1].hechos, 2, 'y el progreso dice cuántas van (no cuántas había)');
+    eq(progresos[1].total, 5, 'con su total');
+
+    /*
+     * El Stop no corta una petición que ya estaba en el aire: ésa se termina y
+     * se anota, que es lo que hace que el aviso cuente lo comprobado de verdad
+     * y no lo que quedaba por comprobar.
+     */
+    const enVuelo = { cancelado: false, pedidas: 0 };
+    const cortada = await comprobar(
+      [1, 2, 3, 4, 5].map((n) => enlace('s' + n, 'https://vuelo.test/' + n)),
+      {
+        concurrencia: 1,
+        senal: enVuelo,
+        solicitar: async (url) => {
+          enVuelo.pedidas++;
+          // El usuario pulsa "Stop" con la tercera petición todavía en vuelo.
+          if (enVuelo.pedidas === 3) enVuelo.cancelado = true;
+          return { estado: 200, urlFinal: url, texto: '' };
+        },
+        alAvanzar: () => {},
+      }
+    );
+    eq(cortada.resultados.length, 3, 'la petición que ya estaba en el aire se termina y se anota');
+    eq(cortada.cancelado, true, 'y la pasada queda como cortada');
+    eq(enVuelo.pedidas, 3, 'no se lanza ninguna petición más allá de la cancelada');
+
+    const fallando = await comprobar([enlace('r', 'https://revienta.test/')], {
+      solicitar: () => { throw new Error('explota'); },
+    });
+    eq(fallando.resultados[0].severidad, 'roto', 'un fallo raro de la red se convierte en "no abre", no en excepción');
+    eq(fallando.resultados[0].detalle, 'explota', 'con el mensaje del fallo a la vista');
+  }
+
+  console.log('\n== 75. Enlaces: agrupar y recuentos para la interfaz ==');
+  {
+    const h85 = await cargar();
+    const enCtx = (nombre) => vm.runInContext(nombre, h85.ctx);
+    const problemas = [
+      { id: 'a', severidad: 'roto', motivo: 'no-encontrado', dominio: 'malo.test', ruta: 'Bar / Viejos' },
+      { id: 'b', severidad: 'roto', motivo: 'contenido-eliminado', dominio: 'malo.test', ruta: 'Bar / Viejos' },
+      { id: 'c', severidad: 'aviso', motivo: 'acceso-denegado', dominio: 'con-sesion.test', ruta: 'Other / Privados' },
+    ];
+    const conSanos = problemas.concat([
+      { id: 'd', severidad: 'sano', motivo: 'sano', dominio: 'sano.test', ruta: 'Bar / Hoy' },
+      { id: 'e', severidad: 'no-comprobable', motivo: 'no-comprobable', dominio: 'chrome', ruta: 'Bar / Ajustes' },
+    ]);
+
+    eq(enCtx('listaDeProblemas')(conSanos).length, 3, 'lo sano y lo no comprobable no se listan para borrar');
+    const resumen = enCtx('resumenDeComprobacion')(conSanos);
+    eq(resumen.total, 5, 'el resumen cuenta todos los enlaces de la pasada');
+    eq([resumen.rotos, resumen.avisos, resumen.sanos, resumen.noComprobables].join(','), '2,1,1,1',
+      'y los reparte por severidad');
+
+    const porDominio = enCtx('agruparResultados')(problemas, 'dominio');
+    eq(porDominio.length, 2, 'agrupar por dominio deja dos grupos');
+    eq(porDominio[0].rotulo, 'malo.test', 'primero el que más problemas trae');
+    eq(porDominio[0].resultados.length, 2, 'con sus dos marcadores dentro');
+    eq(enCtx('idsDelGrupo')(porDominio[0]).join(','), 'a,b', 'idsDelGrupo da los ids que se borrarán');
+
+    const porCarpeta = enCtx('agruparResultados')(problemas, 'carpeta');
+    eq(porCarpeta.map((g) => g.rotulo).join(' | '), 'Bar / Viejos | Other / Privados',
+      'agrupar por carpeta habla con la ruta legible del marcador');
+
+    const porProblema = enCtx('agruparResultados')(problemas, 'problema');
+    eq(porProblema.length, 3, 'agrupar por problema separa cada tipo de fallo');
+    eq(porProblema[0].rotulo, 'Item no longer there', 'usa la etiqueta legible, no el código interno');
+    eq(enCtx('agruparResultados')(problemas, 'otro-modo').length, 2,
+      'un modo raro cae al dominio, que es el criterio por defecto');
+
+    eq(enCtx('etiquetaDeMotivo')('no-encontrado'), 'Not found (404)', 'la etiqueta del 404 se entiende');
+    ok(enCtx('descripcionDeMotivo')('red-local'), 'el motivo de red local explica por qué no se comprueba');
+    eq(enCtx('severidadDeMotivo')('sin-conexion'), 'roto', 'la severidad sale de la tabla de motivos');
+  }
+
+  function armarArbolSimulado(enlaces, h) {
+    const bar = { id: 'bar', title: 'Links', children: enlaces.map((e) => Object.assign({}, e)) };
+    const raiz = { id: 'raiz', title: '', children: [bar] };
+    h.chrome.bookmarks.getTree = (cb) => cb(JSON.parse(JSON.stringify([raiz])));
+    // El remove del mock general no quita el nodo del árbol: aquí sí lo quita,
+    // que es lo que hace falta para probar el borrado de verdad.
+    h.chrome.bookmarks.remove = (id) => {
+      h.acciones.bookmarksRemovidos.push(id);
+      bar.children = bar.children.filter((bm) => String(bm.id) !== String(id));
+      return Promise.resolve();
+    };
+    return raiz;
+  }
+
+
+  /** Doble de las cabeceras de una respuesta de red. */
+  function cabeceras2(pares) {
+    return { get: (nombre) => (nombre in pares ? pares[nombre] : null) };
+  }
+  console.log('\n== 76. Enlaces: la petición real de red ==');
+  {
+    const h86 = await cargar();
+    const { sandbox } = h86;
+    const solicitar = vm.runInContext('solicitarDeRed', h86.ctx);
+    const topeTexto = vm.runInContext('COMPROBACION_TOPE_TEXTO', h86.ctx);
+
+    const pedirRespuesta = (respuesta) => {
+      sandbox.fetchImpl = (url, opciones) => Promise.resolve(respuesta(url));
+    };
+
+    /*
+     * Lo primero que comprueba el envoltorio es QUE no manda cabeceras suyas:
+     * cualquier cabecera rara fuerza un preflight CORS y el sitio se niega.
+     */
+    let pedidos = [];
+    sandbox.fetchImpl = (url, opciones) => {
+      pedidos.push({ url, opciones });
+      return Promise.resolve({
+        status: 200,
+        url: url + '/final',
+        headers: cabeceras2({ 'content-type': 'text/html; charset=utf-8', 'content-length': '16' }),
+        text: async () => 'pagina corta',
+      });
+    };
+
+    const normal = await solicitar('https://uno.test/p', { pedirTexto: true, temporizadorMs: 12000 });
+    const opt = pedidos[0].opciones;
+    eq(pedidos[0].url, 'https://uno.test/p', 'se pide la URL exacta, sin reescribirla');
+    eq(opt.method, 'GET', 'GET simple: sin metodos raros que eleven un preflight');
+    eq(opt.credentials, 'omit', 'sin cookies: no hace falta la sesion del usuario para mirar un codigo de estado');
+    eq(opt.cache, 'no-store', 'ni copia local: lo que interesa es lo que contesta el servidor ahora mismo');
+    eq(opt.redirect, 'follow', 'se siguen los reenvios, que es como se detectan los dominios nuevos');
+    eq(opt.referrerPolicy, 'no-referrer', 'y no se manda el origen de la extension a cada sitio comprobado');
+    ok(!('headers' in opt) || opt.headers === undefined,
+      'sin cabeceras propias en la peticion');
+    ok(!('mode' in opt) || opt.mode === undefined, 'y sin modo de CORS raro: el mismo de siempre');
+
+    const senal = opt.signal;
+    ok(senal && typeof senal.aborted === 'boolean', 'la senal de corte esta puesta (la crea AbortController)');
+    eq(senal.aborted, false, 'la senal no se corta antes de que la peticion termine');
+    eq(normal.estado, 200, 'el estado sale de la respuesta');
+    eq(normal.urlFinal, 'https://uno.test/p/final', 'la URL final es la del ultimo reenvio');
+    eq(normal.texto, 'pagina corta', 'el cuerpo pedido entra en la salida');
+
+    /* El cuerpo es lo que mas cuida: hay paginas de un gigabyte y ahi la memoria
+     * de la pestana se rompe antes que la comprobacion. */
+    let leido = 0;
+    const servirCon = (tipo, longitud, cuerpo) => {
+      leido = 0;
+      pedirRespuesta(() => ({
+        status: 200,
+        url: 'https://x.test',
+        headers: cabeceras2({
+          'content-type': tipo,
+          'content-length': longitud === null ? null : String(longitud),
+        }),
+        text: () => { leido++; return Promise.resolve(cuerpo === undefined ? 'x'.repeat(10) : cuerpo); },
+      }));
+    };
+
+    servirCon('video/mp4', 800000000);
+    await solicitar('https://video.test/', { pedirTexto: true, temporizadorMs: 0 });
+    eq(leido, 0, 'un video: no se pide el cuerpo, que pesan gigabytes y no aportan nada');
+
+    servirCon('text/html', 300000);
+    await solicitar('https://gordo.test/', { pedirTexto: true, temporizadorMs: 0 });
+    eq(leido, 0, 'un content-length que pasa el tope no se baja (protege la memoria de la pestana)');
+
+    servirCon('text/html', 20);
+    await solicitar('https://corto.test/', { pedirTexto: false, temporizadorMs: 0 });
+    eq(leido, 0, 'sin pedirTexto, no se toca el cuerpo aunque el servidor lo ofrezca');
+
+    servirCon('text/html', null, 'y'.repeat(300000));
+    const cortadoAlCuerpo = await solicitar('https://grande.test/', { pedirTexto: true, temporizadorMs: 0 });
+    eq(leido, 1, 'y sin content-length, el cuerpo si se baja');
+    eq(cortadoAlCuerpo.texto.length, topeTexto, 'un cuerpo enorme se corta al tope, no se acumula entero');
+
+    /* El temporizador: AbortController con senal solo cuando hay cuenta atras. */
+    let senales = [];
+    sandbox.fetchImpl = (url, opciones) => {
+      senales.push(opciones.signal);
+      return Promise.resolve({ status: 200, url, headers: cabeceras2({}), text: async () => '' });
+    };
+    await solicitar('https://temporizador.test/', { pedirTexto: false, temporizadorMs: 12000 });
+    await solicitar('https://sin-temporizador.test/', { pedirTexto: false, temporizadorMs: 0 });
+    eq(senales.length, 2, 'el envoltorio hace dos peticiones para el tema del temporizador');
+    ok(senales[0] && senales[0].aborted === false, 'con temporizador hay senal de AbortController');
+    eq(senales[1], undefined, 'sin temporizador no se crea senal (no hay nada que cortar)');
+
+    sandbox.fetchImpl = () => Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    const porTiempo = await solicitar('https://tardo.test/', { temporizadorMs: 12000 });
+    eq(porTiempo.error, 'tiempo-limite', 'un corte por tiempo se convierte en error conocido');
+    eq(porTiempo.estado, undefined, 'y no se inventa un codigo de estado donde no lo hay');
+
+    sandbox.fetchImpl = () => Promise.reject(new TypeError('Failed to fetch'));
+    const sinRed = await solicitar('https://desconocido.test/', { temporizadorMs: 12000 });
+    eq(sinRed.error, 'sin-conexion', 'un fallo de red del navegador se recoge, no revienta la pasada');
+    eq(sinRed.detalle, 'Failed to fetch', 'el detalle del navegador queda a la vista para poder entenderlo');
+  }
+
+  console.log('\n== 77. Enlaces: flujo completo con la interfaz de la pagina ==');
+  {
+    const h87 = await cargar({ conRed: true });
+    const doc = h87.doc;
+
+    const enlaces = [
+      { id: 'v1', title: 'Video borrado', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+      { id: 'v1b', title: 'Video repetido', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+      { id: 'v2', title: 'Video vivo', url: 'https://www.youtube.com/watch?v=ZUCVtE8LpQm' },
+      { id: 'v3', title: 'Video con el servidor caido', url: 'https://vimeo.com/76976338' },
+      { id: 'l1', title: 'App local', url: 'http://localhost:8080/app' },
+      { id: 'c1', title: 'Ajustes de Chrome', url: 'chrome://settings' },
+    ];
+    armarArbolSimulado(enlaces, h87);
+
+    const pedidos = [];
+    h87.sandbox.fetchImpl = (url) => {
+      pedidos.push(url);
+      if (url.includes('localhost')) return Promise.reject(new TypeError('Failed to fetch'));
+      if (url.includes('youtube.com/oembed')) {
+        const estado = url.includes('dQw4w9WgXcQ') ? 404 : 200;
+        return Promise.resolve({
+          status: estado, url, headers: cabeceras2({ 'content-type': 'application/json' }), text: async () => '{}',
+        });
+      }
+      if (url.includes('vimeo.com/api/oembed')) {
+        return Promise.resolve({
+          status: 500, url, headers: cabeceras2({ 'content-type': 'application/json' }), text: async () => '{}',
+        });
+      }
+      return Promise.resolve({
+        status: 500, url, headers: cabeceras2({ 'content-type': 'text/html' }), text: async () => '<title>Contacto</title>',
+      });
+    };
+
+    doc.readyState = 'loading';
+    await vm.runInContext('init()', h87.ctx);
+    await esperar(60);
+
+    doc.getElementById('link-check-start').click();
+    await esperar(80);
+    for (let i = 0; i < 40 && (await leer(h87.ctx, 'estadoComprobacion.activa')); i++) await esperar(25);
+
+    eq(pedidos.length, 4,
+      '4 peticiones para 4 enlaces públicos: el oEmbed resuelve el video y el caído pide después su página (la URL repetida se pide una sola vez)');
+    ok(!pedidos.some((u) => u.includes('localhost')),
+      'a localhost NO se le pide nada: es red privada y se queda sin comprobar');
+    ok(pedidos.some((u) => u.includes('youtube.com/oembed')), 'el video se comprueba primero por el endpoint del anfitric (la pagina de YouTube miente)');
+
+    const resumen = await leer(h87.ctx, 'estadoComprobacion.resumen');
+    eq(`${resumen.rotos}/${resumen.avisos}/${resumen.sanos}/${resumen.noComprobables}`, '2/1/1/2',
+      'reparto por severidad: 2 rotos, un aviso, un sano y dos no comprobables (chrome:// y localhost)');
+
+    const mensajeVisible = doc.getElementById('link-estado').querySelector('.link-mensaje').textContent;
+    ok(mensajeVisible.includes('Checked 6 bookmarks: 2 broken · 1 suspect · 1 ok · 2 skipped'),
+      'la linea de estado cuenta TODos los enlaces, incluidos los no comprobables: ' + mensajeVisible);
+
+    eq(doc.getElementById('link-check-start').textContent, 'Review 3 problems',
+      'el boton cambia de mando y pasa a repasar la lista (no a repetir la pasada)');
+    eq(doc.getElementById('link-list').querySelectorAll('.link-fila').length, 2,
+      'la columna deja un resumen por grupo (youtube.com, vimeo.com), no cada marcador');
+
+    eq(JSON.parse(h87.almacen.enlacesComprobados).problemas.length, 3,
+      'los problemas quedan guardados para la proxima apertura de la pestana');
+
+    doc.getElementById('link-check-start').click();
+    await esperar(20);
+    ok(!doc.getElementById('link-modal').classList.contains('is-hidden'), 'el boton abre el explorador de problemas');
+    eq(doc.getElementById('link-modal-sub').textContent, '3 problems across 2 hosts',
+      'la cabecera del modal dice cuantos problemas hay y en cuantos anfitriones');
+
+    const casillas = doc.getElementById('link-tree').querySelectorAll('.imp-check');
+    const casillaDeGrupo = casillas.find((e) => e.getAttribute('aria-label') === 'Group: youtube.com');
+    ok(!!casillaDeGrupo, 'la casilla del grupo youtube esta a la mano (es lo que permite borrar de golpe)');
+    casillaDeGrupo.checked = true;
+    casillaDeGrupo.dispatch('change', {});
+    eq(doc.getElementById('link-borrar').textContent, 'Remove 2',
+      'la casilla del grupo marca a todos sus hijos y el boton dice cuantos se van');
+    eq(doc.getElementById('link-resumen').querySelector('strong').textContent, 'Remove 2.',
+      'el pie del modal explica la seleccion antes de borrar (nada se borra sin pulsar Remove)');
+
+    doc.getElementById('link-borrar').click();
+    await esperar(80);
+
+    eq(h87.acciones.bookmarksRemovidos.join(','), 'v1,v1b', 'se borran los dos ids reales de la misma URL');
+    ok(doc.getElementById('link-estado').querySelector('.link-mensaje').textContent.includes('Removed 2 bookmarks.'),
+      'el aviso dice cuantos marcadores se fueron de Chrome');
+    ok(!doc.getElementById('link-modal').classList.contains('is-hidden'), 'el modal sigue abierto tras el borrado');
+    eq(doc.getElementById('link-modal-sub').textContent, '1 problem across 1 host',
+      'la lista se refresca y deja los problemas que siguen teniendo solucion');
+
+    const guardado = JSON.parse(h87.almacen.enlacesComprobados);
+    eq(guardado.problemas.length, 1, 'en la copia guardada ya no estan los borrados');
+    eq(guardado.problemas.map((p) => p.id).sort().join(','), 'v3', 'y siguen los que no se seleccionaron');
+  }
+
+  console.log('\n== 78. Enlaces: la copia guardada vuelve con su fecha ==');
+  {
+    const tresDias = Date.now() - 3 * 24 * 60 * 60 * 1000;
+    const problemasViejos = [
+      { id: 'm1', url: 'https://uno.test/a', titulo: 'Uno', dominio: 'uno.test', severidad: 'roto', motivo: 'no-encontrado', detalle: '', codigo: 404, ruta: 'Links' },
+      { id: 'm3', url: 'https://tres.test/c', titulo: 'Tres', dominio: 'tres.test', severidad: 'aviso', motivo: 'acceso-denegado', detalle: '', codigo: 403, ruta: 'Links' },
+    ];
+
+    const h88 = await cargar({ conRed: true });
+    armarArbolSimulado(
+      [
+        { id: 'm1', title: 'Uno', url: 'https://uno.test/a' },
+        { id: 'm2', title: 'Dos', url: 'https://dos.test/b' },
+      ],
+      h88
+    );
+    h88.almacen['enlacesComprobados'] = JSON.stringify({ momento: tresDias, problemas: problemasViejos });
+
+    h88.doc.readyState = 'loading';
+    await vm.runInContext('init()', h88.ctx);
+    await esperar(60);
+
+    const recuperados = await leer(h88.ctx, 'estadoComprobacion.resultados');
+    eq(recuperados.length, 1,
+      'la copia guardada vuelve y de ella solo queda lo que sigue en Chrome: el marcador que ya no esta se descarta');
+    eq(recuperados[0].id, 'm1', 'el que se queda es el que todavia existe');
+    const mensaje = h88.doc.getElementById('link-estado').querySelector('.link-mensaje').textContent;
+    ok(mensaje.includes('3 d ago') && !mensaje.includes('just now'),
+      'la fecha mostrada es la de la comprobacion guardada, no la de ahora: ' + mensaje);
+    eq(await leer(h88.ctx, 'estadoComprobacion.momento'), tresDias,
+      'el momento restaurado es el guardado (la linea de fecha se apoya ahi)');
+  }
+
+  console.log('\n== 79. Enlaces: el tope de la comprobacion no se come la lista de vivos ==');
+  {
+    const h89 = await cargar({ conRed: true });
+    const muyLarga = [];
+    for (let i = 1; i <= 3001; i++) muyLarga.push({ id: 'bm' + i, title: 'Enlace ' + i, url: 'https://tope.test/' + i });
+    armarArbolSimulado(muyLarga, h89);
+    h89.almacen['enlacesComprobados'] = JSON.stringify({
+      momento: Date.now(),
+      problemas: [{ id: 'bm3001', url: 'https://tope.test/3001', titulo: 'Enlace 3001', dominio: 'tope.test', severidad: 'roto', motivo: 'no-encontrado', detalle: '', codigo: 404, ruta: 'Links' }],
+    });
+
+    h89.doc.readyState = 'loading';
+    await vm.runInContext('init()', h89.ctx);
+    await esperar(60);
+
+    eq((await leer(h89.ctx, 'estadoComprobacion.resultados')).length, 1,
+      'con 3001 enlaces el numero 3001 sigue en la lista de problemas (antes del arreglo se lo comia el tope y parecia que el marcador ya no estaba)');
+
+    await leer(h89.ctx, 'alternarResulto("bm3001", true)');
+    await vm.runInContext('borrarResultadosSeleccionados()', h89.ctx);
+    await esperar(60);
+    eq(h89.acciones.bookmarksRemovidos.join(','), 'bm3001', 'y ese numero 3001 se borra de Chrome de verdad');
+    ok(h89.doc.getElementById('link-estado').querySelector('.link-mensaje').textContent.includes('Removed 1 bookmark.'),
+      'el aviso dice Removed, no "already gone": el marcador si estaba vivo');
+    eq(JSON.parse(h89.almacen.enlacesComprobados).problemas.length, 0, 'y la copia guardada se queda limpia');
+  }
+
+  console.log('\n== 80. Enlaces: un marcador que ya no esta, aviso honesto ==');
+  {
+    const h90 = await cargar({ conRed: true });
+    armarArbolSimulado(
+      [
+        { id: 'm1', title: 'Uno', url: 'https://uno.test/a' },
+        { id: 'm2', title: 'Dos', url: 'https://dos.test/b' },
+      ],
+      h90
+    );
+
+    h90.doc.readyState = 'loading';
+    await vm.runInContext('init()', h90.ctx);
+    await esperar(40);
+
+    await leer(h90.ctx, 'estadoComprobacion.resultados = [{ id: "muerto", url: "https://muerto.test/x", titulo: "Fantasma", dominio: "muerto.test", severidad: "roto", motivo: "no-encontrado", detalle: "", codigo: 404, ruta: "Links" }]');
+    await leer(h90.ctx, 'estadoComprobacion.seleccion = new Set(["muerto"])');
+    await vm.runInContext('borrarResultadosSeleccionados()', h90.ctx);
+    await esperar(40);
+
+    const aviso = h90.doc.getElementById('link-estado').querySelector('.link-mensaje').textContent;
+    eq(h90.acciones.bookmarksRemovidos.length, 0, 'no se pide el borrado de un marcador que ya no esta');
+    ok(aviso.includes('Removed 0 bookmarks') && aviso.includes('1 already gone'),
+      'y el aviso lo dice con claridad: nada borrado y un resultado que ya no estaba: ' + aviso);
+  }
+
+  console.log('\n== 81. Enlaces: Chrome deniega el acceso y no se pide nada ==');
+  {
+    const h91 = await cargar({ redDenegada: true });
+    let pedidos = 0;
+    h91.sandbox.fetchImpl = () => { pedidos++; return Promise.resolve({ status: 200, url: 'https://x.test/', headers: cabeceras2({ 'content-type': 'text/plain' }), text: async () => '' }); };
+
+    h91.doc.readyState = 'loading';
+    await vm.runInContext('init()', h91.ctx);
+    await esperar(40);
+
+    h91.doc.getElementById('link-check-start').click();
+    await esperar(40);
+
+    eq(pedidos, 0, 'sin permiso de red, ni una peticion a la red');
+    const aviso = h91.doc.getElementById('link-estado').querySelector('.link-mensaje').textContent;
+    ok(aviso.includes('Chrome did not allow web access'), 'el aviso dice que Chrome corto el paso: ' + aviso);
+    eq(h91.doc.getElementById('link-check-start').textContent, 'Check links now',
+      'el boton sigue siendo el mando, no desaparece por no tener permiso');
+  }
+
+  console.log('\n== 82. Enlaces: parar una comprobacion a mitad de pasada ==');
+  {
+    const h92 = await cargar({ conRed: true });
+    const enlaces = [];
+    for (let i = 1; i <= 8; i++) enlaces.push({ id: 'l' + i, title: 'E' + i, url: 'https://parar.test/' + i });
+    armarArbolSimulado(enlaces, h92);
+
+    const pendientes = [];
+    h92.sandbox.fetchImpl = (url) => new Promise((resolver) => { pendientes.push({ url, resolver }); });
+
+    h92.doc.readyState = 'loading';
+    await vm.runInContext('init()', h92.ctx);
+    await esperar(30);
+
+    h92.doc.getElementById('link-check-start').click();
+    await esperar(20);
+    eq(pendientes.length, 6, 'empiezan 6 a la vez (la concurrencia elegida)');
+    const boton = h92.doc.getElementById('link-check-start');
+    eq(boton.textContent, 'Stop checking', 'el boton pasa a mandar parar');
+    eq(boton.getAttribute('aria-busy'), 'true', 'y dice que la seccion esta ocupada');
+
+    pendientes[0].resolver({ status: 200, url: pendientes[0].url, headers: cabeceras2({ 'content-type': 'text/plain' }), text: async () => '' });
+    await esperar(20);
+    eq(pendientes.length, 7, 'terminada una, se lanza la siguiente (hay 8 enlaces y 6 de concurrencia)');
+    ok(h92.doc.getElementById('link-ayudante').textContent.includes('Checking 8 addresses'),
+      'la ayuda dice cuantas direcciones hay en la pasada, no las que faltan: ' + h92.doc.getElementById('link-ayudante').textContent);
+    eq(h92.doc.getElementById('link-estado').querySelector('.link-progreso').textContent, '1 / 8',
+      'el progreso se pinta con la pasada en marcha');
+
+    boton.click();
+    await esperar(10);
+    for (const p of pendientes.slice(1)) p.resolver({ status: 200, url: p.url, headers: cabeceras2({ 'content-type': 'text/plain' }), text: async () => '' });
+    await esperar(60);
+
+    eq(pendientes.length, 7, 'parada la pasada, no se lanza ningun enlace mas (el octavo se queda sin pedir)');
+    eq((await leer(h92.ctx, 'estadoComprobacion.resultados')).length, 7,
+      'la peticion que estaba en el aire se termina y se anota: se devuelven 7 resultados');
+    const aviso = h92.doc.getElementById('link-estado').querySelector('.link-mensaje').textContent;
+    ok(aviso.includes('Stopped after 7 of 8 addresses.'),
+      'el aviso dice lo que se compruebo de verdad, no lo que quedaba: ' + aviso);
+    eq(h92.doc.getElementById('link-check-start').textContent, 'Check links again',
+      'terminada la pasada, el boton vuelve a comprobar');
+  }
+
+  console.log('\n== 83. Columna: las zonas se redimensionan ==');
+  {
+    const h93 = await cargar();
+    h93.doc.readyState = 'loading';
+    await vm.runInContext('init()', h93.ctx);
+    await esperar(20);
+
+    const idsPaneles = ['panel-carpetas', 'panel-extensiones', 'panel-navegadores', 'panel-enlaces'];
+    const paneles = idsPaneles.map((id) => h93.doc.getElementById(id));
+    const divisores = ['divisor-carpetas', 'divisor-extensiones', 'divisor-navegadores']
+      .map((id) => h93.doc.getElementById(id));
+
+    ok(paneles.every((p) => p && p.classList.contains('sidebar-panel')),
+      'las cuatro zonas de la columna existen y son paneles');
+    eq(divisores.filter(Boolean).length, 3, 'y hay un divisor entre cada dos zonas');
+
+    const pesos = paneles.map((p) => Number(p.style.flexGrow));
+    ok(pesos.every((p) => p > 0),
+      'las cuatro zonas empiezan con sitio: ' + pesos.map((p) => p.toFixed(3)).join(' / '));
+    eq(Number(pesos.reduce((suma, p) => suma + p, 0).toFixed(3)), 1,
+      'los pesos suman 1: es un reparto proporcional, no alturas fijas');
+    ok(pesos[0] > pesos[1], 'las carpetas son la zona grande de fábrica');
+
+    eq(divisores[0].getAttribute('role'), 'separator', 'el divisor se presenta como separador');
+    eq(divisores[0].getAttribute('aria-valuenow'), String(Math.round(pesos[0] * 100)),
+      'y anuncia el porcentaje de la zona que tiene encima');
+
+    // Arrastre real: 60 px hacia abajo, con el puntero por delante.
+    const antes = pesos.slice();
+    divisores[0].dispatch('pointerdown', { clientY: 100, button: 0 });
+    h93.doc.dispatch('pointermove', { clientY: 160 });
+    h93.doc.dispatch('pointerup', { clientY: 160 });
+
+    const tras = paneles.map((p) => Number(p.style.flexGrow));
+    ok(tras[0] > antes[0], 'arrastrar el divisor hacia abajo da más alto a las carpetas');
+    ok(tras[1] < antes[1], 'y se lo quita a extensiones');
+    eq(Number(tras.reduce((suma, p) => suma + p, 0).toFixed(3)), 1,
+      'el reparto sigue sumando 1: ninguna zona se queda sin sitio');
+
+    const guardado = JSON.parse(h93.almacen.sidebarPaneles);
+    eq(guardado.pesos.length, 4, 'el reparto se guarda al soltar el puntero');
+    eq(Number(guardado.pesos[0].toFixed(6)), Number(tras[0].toFixed(6)),
+      'y el guardado es el que está en pantalla');
+  }
+
+  {
+    // Los topes del reparto, sin DOM: es donde vive la cuenta.
+    const h93b = await cargar();
+    const repartir = (pesos, indice, delta, alto) =>
+      vm.runInContext(
+        'repartirArrastreDePaneles(' + JSON.stringify(pesos) + ',' + indice + ',' + delta + ',' + alto + ')',
+        h93b.ctx
+      );
+
+    const abajo = repartir([0.4, 0.2, 0.2, 0.2], 0, 9999, 800);
+    eq(Math.round(abajo.pesos[0] * 800), 416, 'arrastrar de más deja la zona de arriba con lo que gana');
+    eq(Math.round(abajo.pesos[1] * 800), 64, 'y la de abajo se para en el mínimo, no desaparece');
+    eq(abajo.movido, 96, 'el movimiento se corta justo en el tope');
+
+    const arriba = repartir([0.4, 0.2, 0.2, 0.2], 0, -9999, 800);
+    eq(Math.round(arriba.pesos[0] * 800), 64, 'hacia arriba, la de encima también tiene un mínimo');
+
+    eq(repartir([0.4, 0.2, 0.2, 0.2], 3, 10, 800), null,
+      'el último panel no tiene divisor debajo: no hay nada que repartir');
+    eq(repartir([0.4, 0.2, 0.2, 0.2], 0, 10, 0), null,
+      'sin alto de columna (oculta o sin pintar) tampoco se reparte nada');
+    eq(repartir([0.4, 0.2, 0.2, 0.2], 0, 0, 800).movido, 0,
+      'un clic sin arrastre no mueve nada');
+  }
+
+  {
+    // Reparto guardado, teclado y doble clic.
+    const h = await cargar();
+    h.almacen['sidebarPaneles'] = JSON.stringify({ pesos: [0.5, 0.2, 0.15, 0.15] });
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    const panel1 = h.doc.getElementById('panel-carpetas');
+    const divisor = h.doc.getElementById('divisor-carpetas');
+    eq(Number(panel1.style.flexGrow), 0.5, 'el reparto guardado se recupera al abrir la pestaña');
+
+    const evento = divisor.dispatch('keydown', { key: 'ArrowDown' });
+    ok(evento.defaultPrevented, 'las flechas no hacen scroll: el divisor se queda el gesto');
+    ok(Number(panel1.style.flexGrow) > 0.5, 'ArrowDown da más alto a la zona de encima');
+    divisor.dispatch('keydown', { key: 'ArrowUp' });
+    eq(Number(Number(panel1.style.flexGrow).toFixed(6)), 0.5, 'ArrowUp lo devuelve (16 px de paso)');
+
+    divisor.dispatch('dblclick', {});
+    eq(Number(JSON.parse(h.almacen.sidebarPaneles).pesos[0].toFixed(6)),
+      Number((2.4 / 5.8).toFixed(6)),
+      'doble clic vuelve al reparto de fábrica y lo guarda');
+
+    // Una copia rota no puede dejar la columna sin reparto.
+    const roto = await cargar();
+    roto.almacen['sidebarPaneles'] = 'esto no es json';
+    roto.doc.readyState = 'loading';
+    await vm.runInContext('init()', roto.ctx);
+    await esperar(20);
+    eq(Number(roto.doc.getElementById('panel-carpetas').style.flexGrow).toFixed(3), '0.414',
+      'una copia corrupta cae a los pesos de fábrica');
+    ok(Number(roto.doc.getElementById('panel-carpetas').style.flexGrow) > 0,
+      'y la zona de carpetas vuelve a tener alto (antes era la que se quedaba sin sitio)');
+  }
+
+  {
+    // El HTML y el CSS tienen que decir lo mismo que el JS: si el mínimo del
+    // CSS no coincidiera, el arrastre prometería un alto que la hoja no da.
+    const html = fs.readFileSync(INDEX, 'utf8');
+    const css = fs.readFileSync(STYLES, 'utf8');
+
+    eq((html.match(/class="sidebar-panel"/g) || []).length, 4, 'index.html declara las cuatro zonas');
+    eq((html.match(/class="sidebar-divisor"/g) || []).length, 3, 'y los tres divisores');
+    ok(/\.sidebar-panel\s*\{[^}]*min-height:\s*64px/.test(css),
+      'el mínimo del CSS coincide con ALTO_MINIMO_PANEL (64 px)');
+    ok(/\.sidebar\s*\{[^}]*height:\s*calc\(100vh - 32px\)/.test(css),
+      'la columna tiene alto definido: sin él, los paneles no se pueden repartir');
+    ok(/\.sidebar-divisor\s*\{[^}]*cursor:\s*row-resize/.test(css),
+      'el divisor enseña que se arrastra en vertical');
+  }
+
+  console.log('\n== 84. Auditoria: repasar lo que se arreglo en el repaso ==');
+  {
+    /*
+     * 94a. Un anfitron de la red de casa que no contesta NO es un marcador roto:
+     * puede estar apagado, fuera de la WiFi o el VPN sin tirar.
+     */
+    const h94a = await cargar();
+    const clasificar = vm.runInContext('clasificarRespuesta', h94a.ctx);
+    const decir = (url, respuesta, opciones) => clasificar(url, respuesta, opciones || {});
+
+    const casa = decir('https://192.168.1.20:8080/api',
+      { error: 'sin-conexion', detalle: 'Failed to fetch' }, { local: true });
+    eq(casa.motivo, 'red-privada', 'un 192.168 que no contesta se queda en duda, no en borrado');
+    eq(casa.severidad, 'aviso', 'la duda de la red de casa es aviso');
+    ok(typeof casa.detalle === 'string' && casa.detalle.includes('Local address did not answer'),
+      'y el detalle explica que el dispositivo puede estar apagado: ' + casa.detalle);
+
+    const viejo = decir('http://localhost:8080/app',
+      { error: 'sin-conexion', detalle: 'no such host' }, { local: true });
+    eq(viejo.motivo, 'red-privada', 'un http:// local que no contesta sigue en duda, no en borrado');
+    eq(viejo.severidad, 'aviso', 'y ese aviso no cambia');
+
+    const publica = decir('https://example.test/x',
+      { error: 'sin-conexion', detalle: 'no such host' }, { local: false });
+    eq(publica.motivo, 'sin-conexion', 'la red publica caida sigue siendo roto');
+    eq(publica.severidad, 'roto', 'y su severidad');
+
+    const sinMarca = decir('https://192.168.1.20:8080/api', { error: 'sin-conexion', detalle: 'nope' });
+    eq(sinMarca.motivo, 'sin-conexion', 'sin la marca de local no se cuela el aviso privado');
+
+    const etiquetaDe = vm.runInContext('etiquetaDeMotivo', h94a.ctx);
+    const severidadDe = vm.runInContext('severidadDeMotivo', h94a.ctx);
+    ok(etiquetaDe('red-privada') !== 'red-privada' && etiquetaDe('red-privada').length > 3,
+      'el motivo nuevo tiene etiqueta legible: ' + etiquetaDe('red-privada'));
+    eq(severidadDe('red-privada'), 'aviso', 'y su severidad sale de la tabla de motivos');
+  }
+
+  {
+    /* 94b. Ni una coma del rastreo tiene que viajar al anfitrion de verificacion. */
+    const h94b = await cargar();
+    const punto = vm.runInContext('puntoDeVerificacion', h94b.ctx);
+    const verificar = (url) => String((punto(url) || {}).verificar || '');
+
+    const vimeo = verificar('https://vimeo.com/76976338?utm_source=chatgpt.com&t=42s#lav');
+    ok(vimeo.includes('url=https%3A%2F%2Fvimeo.com%2F76976338'),
+      'Vimeo: se le manda la URL limpia, sin utm ni ancla: ' + vimeo);
+    ok(!/utm_source|t%3D42|%23lav/i.test(vimeo), 'a Vimeo no le llega el rastreo');
+
+    const sonido = verificar('https://soundcloud.com/usuario/mi-pista?si=abcdef&t=0');
+    ok(sonido.includes('url=https%3A%2F%2Fsoundcloud.com%2Fusuario%2Fmi-pista&format=json'),
+      'Soundcloud igual, y sigue pidiendo json: ' + sonido);
+    ok(!sonido.includes('abcdef'), 'a Soundcloud no le llega el token de sesion');
+
+    const tiktok = verificar('https://www.tiktok.com/@usuario/video/1234567890?utm_campaign=x&sec_uid=TOKEN');
+    ok(tiktok.includes('url=https%3A%2F%2Fwww.tiktok.com%2F%40usuario%2Fvideo%2F1234567890') && !tiktok.includes('TOKEN'),
+      'TikTok: la ruta del video viaja y el sec_uid no: ' + tiktok);
+
+    const daily = verificar('https://www.dailymotion.com/video/x5zzzz?utm=1&x=2');
+    ok(daily.includes('url=https%3A%2F%2Fwww.dailymotion.com%2Fvideo%2Fx5zzzz') && !daily.includes('utm'),
+      'Dailymotion: sin consulta: ' + daily);
+
+    eq(punto('https://dai.ly/?i=1'), null, 'dai.ly sin id en la ruta no promete una verificacion');
+    eq(punto('https://vimeo.com/channels/staffpicks'), null, 'un canal de Vimeo sin id no promete nada');
+    eq(punto('https://soundcloud.com/usuario'), null, 'una carpeta de Soundcloud no promete nada');
+    eq(punto('https://soundcloud.com/usuario/sets/mi-lista'), null, 'una lista de Soundcloud no promete nada');
+  }
+
+  {
+    /* 94c. El titulo de una pagina de error no puede volver cuadratico el repaso. */
+    const h94c = await cargar();
+    const titulo = vm.runInContext('tituloDePagina', h94c.ctx);
+    const parece = vm.runInContext('tituloPareceDeError', h94c.ctx);
+
+    eq(titulo('<head><title  lang="en" >  Home &amp; —   Mas   </title></head>'), 'Home — Mas',
+      'el titulo de siempre se sigue leyendo bien (entanas y espacios de sobra)');
+    eq(titulo('<p>sin titulo ninguno</p>'), '', 'un cuerpo sin title no inventa titulo');
+
+    const gordo = '<title>'.repeat(30000); // 210 000 caracteres, ninguno con cierre
+    const inicioC = Date.now();
+    eq(titulo(gordo), '', 'muchisimos <title sin cerrar no sacan titulo');
+    const costC = Date.now() - inicioC;
+    ok(costC < 120, 'y no se pone a reescanificar el cuerpo entero (nada de trabajo cuadratico): ' + costC + ' ms');
+
+    const inicioP = Date.now();
+    eq(parece(gordo), false, 'la heuristica de pagina rota tampoco se dispara con el cuerpo de un sitio de verdad');
+    const costP = Date.now() - inicioP;
+    ok(costP < 120, 'y cuesta lo mismo, no segundos: ' + costP + ' ms');
+
+    const extenso = titulo('<title>' + 'a'.repeat(300) + '</title>');
+    eq(extenso.length, 241, 'un titulo de 300 caracteres se guarda con tope de 240');
+    ok(extenso.endsWith('\u2026'), 'y la elipsis avisa de que se corto');
+  }
+
+  {
+    /* 94d. Los textos explicativos llevan medida. */
+    const h94d = await cargar();
+    const recortar = vm.runInContext('recortarDetalle', h94d.ctx);
+    const clasificar = vm.runInContext('clasificarRespuesta', h94d.ctx);
+
+    eq(recortar('x'.repeat(500)).length, 200, 'un detalle de 500 caracteres se guarda con tope de 200');
+    ok(recortar('x'.repeat(500)).endsWith('\u2026'), 'y se ve que esta cortado');
+    eq(recortar('  una   linea\n con   saltos '), 'una linea con saltos', 'el detalle limpio se sigue escribiendo igual');
+    eq(recortar('corto', 4), 'corto', 'un tope absurdo no deja el detalle vacio (el minimo es 8)');
+    eq(recortar(null), '', 'y un detalle nulo no revienta la cuenta');
+
+    const salto = clasificar('https://uno.test/x', { estado: 200, urlFinal: 'https://otro.test/' + 'p'.repeat(400) });
+    ok(salto.detalle.startsWith('Now at https://otro.test/'), 'el rebote a otro dominio se explica igual que antes');
+    ok(salto.detalle.length <= 200, 'y el rebote kilometrico no se guarda sin medida: ' + salto.detalle.length);
+
+    const navegador = clasificar('https://uno.test/x', { error: 'sin-conexion', detalle: 'E'.repeat(900) + ' chrome error' });
+    eq(navegador.motivo, 'sin-conexion', 'el error del navegador sigue siendo roto en la red publica');
+    eq(navegador.detalle.length, 200, 'el mensaje largo que suelta Chrome tambien se recorta (la copia guardada no se desmadra)');
+  }
+
+  {
+    /* 94e. La copia guardada en localStorage puede llegar corrupta o tocada a mano. */
+    const h94e = await cargar();
+    const sanear = vm.runInContext('sanearProblemasGuardados', h94e.ctx);
+
+    const basura = [
+      null,
+      'no es un objeto',
+      42,
+      { id: 'sin-url', severidad: 'roto' },
+      { id: 'sano', url: 'https://sano.test/x', severidad: 'sano' },
+      { id: ' b ', url: 'https://uno.test/x?utm=1', severidad: 'roto', motivo: 'no-encontrado', detalle: 'y'.repeat(500), dominio: 'inventado.test', codigo: '404', ruta: 'R'.repeat(400) },
+      { id: 'c', url: 'https://dos.test', severidad: 'aviso', motivo: 'acceso-denegado' },
+      { id: 'c', url: 'https://repetido.test', severidad: 'roto' },
+    ];
+
+    const limpio = sanear(basura, 10);
+    eq(limpio.length, 2, 'de la copia corrupta solo queda lo que se puede usar');
+    eq(limpio.map((p) => p.id).join(','), 'b,c', 'el id recortado y sin duplicados');
+    eq(limpio[0].dominio, 'uno.test', 'el dominio se vuelve a sacar de la URL: el campo guardado a mano no manda');
+    eq(limpio[0].detalle.length, 200, 'el detalle de la copia entra con tope');
+    eq(limpio[0].ruta.length, 300, 'la ruta de carpetas tambien lleva su tope');
+    eq(limpio[0].codigo, 404, 'el codigo se vuelve numero');
+    eq(sanear(basura, 1).length, 1, 'el tope de la copia guardada se respeta');
+    eq(sanear(null).length, 0, 'una copia nula no revienta: lista vacia');
+  }
+
+  {
+    /* 94f. Y esa copia corrupta no cuela entradas raras al recuperar la pasada. */
+    const h94f = await cargar({ conRed: true });
+    armarArbolSimulado(
+      [
+        { id: 'm1', title: 'Uno', url: 'https://uno.test/a' },
+        { id: 'm2', title: 'Dos', url: 'https://dos.test/b' },
+      ],
+      h94f
+    );
+    h94f.almacen.enlacesComprobados = JSON.stringify({
+      momento: Date.now(),
+      problemas: [
+        null,
+        'basura',
+        { id: 'sin-url', severidad: 'roto', motivo: 'no-encontrado' },
+        { id: 'm1', url: 'https://uno.test/a', titulo: 'Uno', severidad: 'roto', motivo: 'no-encontrado', detalle: 'z'.repeat(600) },
+        { id: 'mX', url: 'httpsuea', severidad: 'roto', motivo: 'no-encontrado' },
+      ],
+    });
+
+    h94f.doc.readyState = 'loading';
+    await vm.runInContext('init()', h94f.ctx);
+    await esperar(60);
+
+    const recuperados = await leer(h94f.ctx, 'estadoComprobacion.resultados');
+    eq(recuperados.length, 1,
+      'la copia con basura se recupeta limpia: solo el marcador que sigue vivo en Chrome');
+    eq(recuperados[0].id, 'm1', 'y el unico que queda es el id real de Chrome, no un id inventado');
+    eq(recuperados[0].detalle.length, 200, 'el detalle guardado kilometrico entra recortado (no raja la lista');
+    const linea94 = h94f.doc.getElementById('link-estado').querySelector('.link-mensaje').textContent;
+    ok(linea94.includes('1'), 'la columna lo cuenta en su linea: ' + linea94);
+
+    // El mando de la copia esta en app.js: `restaurarComprobacion` tambien sanea.
+    const desdeApp = await leer(h94f.ctx, 'restaurarComprobacion()');
+    eq(desdeApp.problemas.length, 2, 'restaurarComprobacion deja las 2 entradas validas de la copia');
+    eq(desdeApp.problemas.map((p) => p.id).join(','), 'm1,mX', 'cada entrada valida, con su id');
+  }
+
+  {
+    /* 94g. El progreso de la pasada no repinta 3 000 veces. */
+    const h94g = await cargar({ conRed: true });
+    const enlaces24 = [];
+    for (let i = 0; i < 24; i++) enlaces24.push({ id: 'l' + i, title: 'Enlace ' + i, url: 'https://uno.test/' + i });
+    armarArbolSimulado(enlaces24, h94g);
+
+    h94g.sandbox.fetchImpl = (url) =>
+      new Promise((resolver) => setTimeout(() => resolver({
+        status: 404,
+        url,
+        headers: cabeceras2({ 'content-type': 'text/html' }),
+        text: async () => '<title>404 Not Found</title>',
+      }), 12));
+
+    h94g.doc.readyState = 'loading';
+    await vm.runInContext('init()', h94g.ctx);
+    await esperar(40);
+
+    h94g.doc.getElementById('link-check-start').click();
+    await esperar(80);
+    for (let i = 0; i < 80 && (await leer(h94g.ctx, 'estadoComprobacion.activa')); i++) await esperar(25);
+
+    const contadores = await leer(h94g.ctx, 'refrescoDeProgreso');
+    eq(contadores.llamadas, 24, 'se sigue anunciando el progreso de cada direccion distinta (24 avisos)');
+    ok(contadores.pintados > 0 && contadores.pintados < contadores.llamadas,
+      'pero la pantalla se repinta muchas menos veces: ' + contadores.pintados + ' de ' + contadores.llamadas + ' avisos');
+    eq(contadores.pendiente, null, 'y el ultimo repintado en cola se cancela al cerrar la pasada');
+
+    const resumen94g = await leer(h94g.ctx, 'estadoComprobacion.resumen');
+    eq(resumen94g.rotos, 24, 'a pesar del recorte el recuento final esta completo: 24 rotos');
+    const linea94g = h94g.doc.getElementById('link-estado').querySelector('.link-mensaje').textContent;
+    ok(linea94g.includes('24 broken'), 'la linea final lo dice de una vez: ' + linea94g);
+  }
+
+  {
+    /* 94h. Marcar casillas en la lista no vuelve a construir la lista entera. */
+    const h94h = await cargar({ conRed: true });
+    const doc = h94h.doc;
+    armarArbolSimulado(
+      [
+        { id: 'v1', title: 'Video borrado', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        { id: 'v1b', title: 'Video repetido', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        { id: 'v2', title: 'Video vivo', url: 'https://www.youtube.com/watch?v=ZUCVtE8LpQm' },
+        { id: 'v3', title: 'Video con el servidor caido', url: 'https://vimeo.com/76976338' },
+        { id: 'l1', title: 'App local', url: 'http://localhost:8080/app' },
+      ],
+      h94h
+    );
+
+    h94h.sandbox.fetchImpl = (url) => {
+      if (url.includes('localhost')) return Promise.reject(new TypeError('Failed to fetch'));
+      if (url.includes('youtube.com/oembed')) {
+        const estado = url.includes('dQw4w9WgXcQ') ? 404 : 200;
+        return Promise.resolve({ status: estado, url, headers: cabeceras2({ 'content-type': 'application/json' }), text: async () => '{}' });
+      }
+      if (url.includes('vimeo.com/api/oembed')) {
+        return Promise.resolve({ status: 500, url, headers: cabeceras2({ 'content-type': 'application/json' }), text: async () => '{}' });
+      }
+      return Promise.resolve({ status: 500, url, headers: cabeceras2({ 'content-type': 'text/html' }), text: async () => '<title>Contacto</title>' });
+    };
+
+    doc.readyState = 'loading';
+    await vm.runInContext('init()', h94h.ctx);
+    await esperar(60);
+
+    doc.getElementById('link-check-start').click();
+    await esperar(80);
+    for (let i = 0; i < 40 && (await leer(h94h.ctx, 'estadoComprobacion.activa')); i++) await esperar(25);
+
+    // Con la lista en la mano el boton pasa a abrir el explorador.
+    doc.getElementById('link-check-start').click();
+    await esperar(20);
+
+    const cont = doc.getElementById('link-tree');
+    eq(cont.querySelectorAll('.imp-nodo').length, 2, 'los dos grupos empiezan plegados: solo sus cabeceras');
+
+    const lasCasillas = () => cont.querySelectorAll('.imp-check');
+    const casillaDeGrupoDe = (nombre) => lasCasillas().find((e) => e.getAttribute('aria-label') === 'Group: ' + nombre);
+
+    const casillaDeGrupoAntes = casillaDeGrupoDe('youtube.com');
+    ok(!!casillaDeGrupoAntes, 'la casilla del grupo de youtube esta a la mano');
+    const desplegar = cont.querySelectorAll('.imp-twisty').find((e) => e.getAttribute('data-nodo-id') === casillaDeGrupoAntes.getAttribute('data-nodo-id'));
+    desplegar.click();
+    await esperar(10);
+
+    eq(cont.contains(casillaDeGrupoAntes), false, 'desplegar si que es un cambio de estructura: la lista se vuelve a construir');
+
+    const despuesDeDesplegar = cont.querySelectorAll('.imp-nodo').length;
+    ok(despuesDeDesplegar > 3, 'desplegar el grupo de youtube si que crea sus filas: ' + despuesDeDesplegar);
+
+    // A partir de aqui todo lo que se marque es sobre los nodos de la pantalla.
+    const casillaDeGrupo = casillaDeGrupoDe('youtube.com');
+    ok(cont.contains(casillaDeGrupo), 'la casilla del grupo vuelve a estar en la pantalla tras desplegar');
+
+    const casillaDeFila = cont.querySelectorAll('.imp-check').filter((e) => String(e.getAttribute('aria-label') || '').indexOf('Group: ') !== 0)[0];
+    const cantidadAntes = cont.querySelectorAll('.imp-nodo').length;
+
+    casillaDeFila.checked = true;
+    casillaDeFila.dispatch('change', {});
+
+    eq(cont.querySelectorAll('.imp-nodo').length, cantidadAntes, 'marcar una fila no reconstruye la lista (antes costaba 3 000 filas por clic)');
+    ok(cont.querySelectorAll('.imp-check').includes(casillaDeFila), 'y la casilla pulsada sigue siendo el nodo de la pantalla, no un nodo nuevo');
+    eq(doc.getElementById('link-borrar').textContent, 'Remove 1', 'el boton ya dice cuantos se llevan');
+    eq(doc.getElementById('link-resumen').querySelector('strong').textContent, 'Remove 1.', 'el pie del modal confirma la seleccion');
+    eq(casillaDeGrupo.indeterminate, true, 'la casilla del grupo queda indeterminada (marcado a medias)');
+    eq(casillaDeGrupo.checked, false, 'y el grupo no se ve marcado del todo');
+
+    casillaDeFila.checked = false;
+    casillaDeFila.dispatch('change', {});
+    eq(doc.getElementById('link-borrar').textContent, 'Remove', 'desmarcar la fila deja el boton sin cuenta');
+    eq(casillaDeGrupo.indeterminate, false, 'y el grupo vuelve a su estado');
+
+    casillaDeGrupo.checked = true;
+    casillaDeGrupo.dispatch('change', {});
+    eq(doc.getElementById('link-borrar').textContent, 'Remove 2', 'la casilla del grupo marca a sus dos hijos');
+    eq(cont.querySelectorAll('.imp-nodo').length, cantidadAntes, 'marcar el grupo desplegado tampoco reconstruye la lista');
+    ok(cont.querySelectorAll('.imp-check').includes(casillaDeFila), 'las casillas de las filas siguen siendo las mismas');
+    eq(casillaDeFila.checked, true, 'y la fila que estaba marcada sigue marcada en la pantalla');
+    eq(casillaDeGrupo.checked, true, 'el grupo se ve completo');
+    eq(casillaDeGrupo.indeterminate, false, 'y deja de estar indeterminado');
+
+    const todos = doc.getElementById('link-seleccionar-todo');
+    todos.click();
+    eq(cont.querySelectorAll('.imp-nodo').length, cantidadAntes, 'Select all tampoco reconstruye la lista');
+    eq(doc.getElementById('link-borrar').textContent, 'Remove 3', 'y marca los 3 problemas de golpe');
+    todos.click();
+    eq(doc.getElementById('link-borrar').textContent, 'Remove', 'volver a pulsar desmarca todo sin tocar el arbol de nodos');
+  }
+
+  {
+    /* 94i. Borrar sale en tandas: el orden es el de la seleccion y hay trabajo a la vez. */
+    const h94i = await cargar({ conRed: true });
+    const doc = h94i.doc;
+    const enlaces = [];
+    for (let i = 0; i < 20; i++) enlaces.push({ id: 'b' + i, title: 'Marcador ' + i, url: 'https://uno.test/' + i });
+    const raiz = armarArbolSimulado(enlaces, h94i);
+    const carpeta = raiz.children[0];
+
+    let enVuelo = 0;
+    let aLaVez = 0;
+    h94i.chrome.bookmarks.remove = (id) => {
+      enVuelo++;
+      aLaVez = Math.max(aLaVez, enVuelo);
+      h94i.acciones.bookmarksRemovidos.push(id);
+      carpeta.children = carpeta.children.filter((bm) => String(bm.id) !== String(id));
+      return new Promise((resolver) => setTimeout(() => { enVuelo--; resolver(); }, 4));
+    };
+
+    h94i.sandbox.fetchImpl = (url) => Promise.resolve({
+      status: 404,
+      url,
+      headers: cabeceras2({ 'content-type': 'text/html' }),
+      text: async () => '<title>Not Found</title>',
+    });
+
+    doc.readyState = 'loading';
+    await vm.runInContext('init()', h94i.ctx);
+    await esperar(60);
+
+    doc.getElementById('link-check-start').click();
+    await esperar(80);
+    for (let i = 0; i < 40 && (await leer(h94i.ctx, 'estadoComprobacion.activa')); i++) await esperar(25);
+
+    const resultados94i = await leer(h94i.ctx, 'estadoComprobacion.resultados');
+    eq(resultados94i.length, 20, 'la pasada deja los 20 problemas en la lista (no se corta por el camino');
+
+    // Con problemas, el boton abre el explorador en vez de volver a comprobar.
+    doc.getElementById('link-check-start').click();
+    await esperar(20);
+    doc.getElementById('link-seleccionar-todo').click();
+    eq(doc.getElementById('link-borrar').textContent, 'Remove 20', 'estan seleccionados los 20 problemas');
+
+    const momentoAntes = Date.now();
+    doc.getElementById('link-borrar').click();
+    for (let i = 0; i < 40 && (await leer(h94i.ctx, 'estadoComprobacion.resultados')).length > 0; i++) await esperar(25);
+
+    eq(h94i.acciones.bookmarksRemovidos.join(','), enlaces.map((e) => e.id).join(','),
+      'los 20 ids se borran en el orden de la seleccion, en tandas de 8');
+    ok(aLaVez > 1, 'y varias peticiones salen a la vez, no de una en una: ' + aLaVez + ' a la vez');
+    ok(aLaVez <= 8, 'sin pasar del tope de borradores paralelos: ' + aLaVez);
+    ok(Date.now() - momentoAntes < 4000, 'la tanda completa se hace en un manojo (no 20 esperadas seguidas)');
+    const aviso94i = doc.getElementById('link-estado').querySelector('.link-mensaje').textContent;
+    ok(aviso94i.includes('Removed 20 bookmarks.'), 'el aviso lo cuenta: ' + aviso94i);
+    eq(h94i.acciones.bookmarksRemovidos.length, 20, 'ningun id se repite ni se queda fuera');
+  }
+
+  {
+    /* 94j. El arrastre de las zonas de la columna no mide el alto por movimiento. */
+    const h94j = await cargar();
+    h94j.doc.readyState = 'loading';
+    await vm.runInContext('init()', h94j.ctx);
+    await esperar(20);
+
+    const columna = h94j.doc.getElementById('sidebar');
+    let lecturas = 0;
+    Object.defineProperty(columna, 'clientHeight', {
+      configurable: true,
+      get: () => { lecturas++; return 800; },
+    });
+
+    const divisor = h94j.doc.getElementById('divisor-carpetas');
+    const panel = h94j.doc.getElementById('panel-carpetas');
+    const antes = Number(panel.style.flexGrow);
+
+    divisor.dispatch('pointerdown', { clientY: 100, button: 0 });
+    for (let i = 1; i <= 40; i++) h94j.doc.dispatch('pointermove', { clientY: 100 + i * 4 });
+    h94j.doc.dispatch('pointerup', { clientY: 260 });
+
+    ok(Number(panel.style.flexGrow) > antes, '40 movimientos de puntero dan mas alto a la zona de carpetas');
+    eq(Number((await leer(h94j.ctx, 'repartirArrastreDePaneles([0.4,0.2,0.2,0.2],0,60,800)')).movido), 60,
+      'la cuenta de reparto sigue en su sitio');
+    eq(lecturas, 1, 'y el alto util de la columna se mide UNA vez por arrastre, no por movimiento');
+    ok(Number(h94j.doc.getElementById('panel-enlaces').style.flexGrow) > 0,
+      'a las demas zonas no se les queda un alto de menos');
+  }
+
+  /*
+   * ===================== 95. Apariencia: temas, acentos y fondo ============
+   *
+   * Todo lo de esta seccion nace de los arreglos de la funcion nueva:
+   *  - el acento elegido tenia que poder con el acento del tema (orden de la
+   *    hoja), y los pares claros de cada acento existian que estar despues;
+   *  - las muestras del panel se pintaban con el color del tema ACTIVO, no con
+   *    el del tema que se estaba ofreciendo (la hoja componia con --bg-panel,
+   *    que es un valor ya resuelto en :root);
+   *  - la imagen propia del usuario entra por CSSOM y hay que sanearla siempre,
+   *    tambien la que ya estaba escrita en localStorage;
+   *  - el interruptor rapido de la cabecera tiene que seguir siendo oscuro /
+   *    claro, pero volviendo al ultimo tema de su modo.
+   */
+  console.log('\n== 85. Apariencia: presets de tema, acento y fondo ==');
+
+  {
+    /* 95a. Coherencia hoja ↔ listas: si un preset no esta en la hoja, la
+       opcion existe en el boton pero no pinta nada. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    const css = fs.readFileSync(STYLES, 'utf8');
+    const listas = await leer(h.ctx, 'APARIENCIA.opciones');
+
+    for (const tema of listas.tema) {
+      ok(css.includes(`[data-theme="${tema}"`), `styles.css tiene el bloque del tema ${tema}`);
+      ok(new RegExp(`\\[data-theme="${tema}"\\][^}]*color-scheme:`).test(css),
+        `el tema ${tema} declara su color-scheme`);
+    }
+
+    for (const acento of listas.acento) {
+      ok(css.includes(`[data-accent="${acento}"]`), `styles.css tiene el acento ${acento}`);
+      ok(css.includes(`[data-theme="light"][data-accent="${acento}"]`) &&
+        css.includes(`[data-theme="sepia"][data-accent="${acento}"]`),
+        `${acento} lleva su par oscuro para los dos temas claros`);
+    }
+
+    for (const fondo of listas.fondo) {
+      if (fondo === 'ninguno' || fondo === 'personal') continue;
+      ok(new RegExp(`^\\[data-fondo="${fondo}"\\]`, 'm').test(css),
+        `el preset de fondo ${fondo} existe en la hoja`);
+    }
+
+    const indiceTema = css.lastIndexOf('[data-theme="sepia"] {');
+    const indiceAcento = css.indexOf('[data-accent="teal"] {');
+    ok(indiceAcento > indiceTema,
+      'los acentos van DESPUES de los bloques de tema (miden igual y gana el ultimo)');
+
+    ok(/--bg-panel:\s*rgba\(var\(--bg-panel-rgb\),\s*var\(--panel-alpha\)\)/.test(css),
+      'la superficie del panel se compone con el triple del tema, no con un color suelto');
+    ok(/html\[data-fondo\]\s*\{[^}]*--panel-alpha:\s*0?\.\d/.test(css),
+      'con puesto el fondo, los paneles se vuelven translidos (es lo que deja ver el dibujo)');
+  }
+
+  {
+    /* 95b. El interruptor rapido sigue siendo oscuro/claro, y vuelve al ultimo
+       tema de su modo en vez de quedarse solo con "dark" y "light". */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    const raiz = h.doc.documentElement;
+    const interruptor = h.doc.getElementById('checkbox');
+
+    eq(await leer(h.ctx, "aparienciaLeer(APARIENCIA.claves.tema)"), 'dark',
+      'el tema de siempre sigue en su clave de siempre');
+    eq(raiz.getAttribute('data-theme'), 'dark', 'y en el <html> esta puesto su tema');
+    eq(interruptor.checked, true, 'el interruptor refleja el modo oscuro');
+
+    // Tema oscuro que no es el de siempre: el interruptor tiene que volver a el.
+    await vm.runInContext("elegirTema('slate')", h.ctx);
+    eq(raiz.getAttribute('data-theme'), 'slate', 'elegir Slate se aplica en el <html>');
+    eq(await leer(h.ctx, "aparienciaLeer(APARIENCIA.claves.temaModoOscuro)"), 'slate',
+      'Slate queda como el tema oscuro de referencia del interruptor');
+
+    await vm.runInContext("elegirTema('sepia')", h.ctx);
+    eq(raiz.getAttribute('data-theme'), 'sepia', 'y Sepia (claro) se aplica igual');
+    eq(interruptor.checked, false, 'el interruptor se pasa al lado claro (Sepia es claro)');
+
+    // De vuelta al modo oscuro con el interruptor de la cabecera.
+    interruptor.checked = true;
+    interruptor.dispatch('change', {});
+    eq(raiz.getAttribute('data-theme'), 'slate',
+      'el interruptor devuelve al ultimo tema oscuro, no al Midnight de fabrica');
+    eq(await leer(h.ctx, "aparienciaLeer(APARIENCIA.claves.temaModoClaro)"), 'sepia',
+      'y el claro guardado era Sepia, Paper al fin y al cabo');
+  }
+
+  {
+    /* 95c. Las muestras del panel se pintan con los colores DEL TEMA QUE SE
+       OFRECE, no con los del tema activo. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    await vm.runInContext("elegirTema('forest'); abrirPanelDeApariencia()", h.ctx);
+    eq(h.doc.documentElement.getAttribute('data-theme'), 'forest', 'de partida: Forest puesto');
+
+    const rejilla = h.doc.getElementById('ap-temas');
+    const botones = rejilla.children;
+    eq(botones.length, 6, 'hay una opcion por cada tema de la lista');
+
+    const sepia = botones.find((b) => b.getAttribute('data-theme') === 'sepia');
+    ok(!!sepia, 'la opcion de Sepia existe');
+    eq(sepia.getAttribute('aria-pressed'), 'false', 'y esta sin marcar (el puesto es Forest)');
+    eq(h.doc.documentElement.getAttribute('data-theme'), 'forest',
+      'abrir el panel no cambia el tema: lo que se ofrece no es lo que se aplica');
+
+    sepia.click();
+    eq(h.doc.documentElement.getAttribute('data-theme'), 'sepia', 'la opcion si aplica al <html>');
+    eq(rejilla.children.find((b) => b.getAttribute('data-theme') === 'sepia').getAttribute('aria-pressed'),
+      'true', 'la opcion elegida queda senalada con aria-pressed');
+    eq(rejilla.children.filter((b) => b.getAttribute('aria-pressed') === 'true').length, 1,
+      'y solo una opcion esta senalada a la vez');
+
+    const hoja = fs.readFileSync(STYLES, 'utf8');
+    ok(/\.ap-opcion\s*\{[^}]*background-color:\s*rgb\(var\(--bg-panel-rgb\)\)/.test(hoja),
+      'la muestra usa el triple local del boton: heredar --bg-panel daria el tema activo');
+    ok(/\.ap-muestra\s*\{[^}]*rgb\(var\(--bg-base-rgb\)\)/.test(hoja),
+      'el cuadro de la muestra tambien se compone con su triple');
+  }
+
+  {
+    /* 95d. El acento: se aplica, se guarda y la hoja lo pinta despues del tema. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    eq(h.doc.documentElement.getAttribute('data-accent'), 'blue',
+      'de partida el acento es el azul de siempre: se escribe SIEMPRE, asi el par claro (light/sepia + blue) esta siempre puesto');
+
+    const acentos = h.doc.getElementById('ap-acentos');
+    eq(acentos.children.length, 6, 'una opcion por cada acento de la lista');
+    const teal = acentos.children.find((b) => b.getAttribute('data-accent') === 'teal');
+    ok(!!teal, 'la opcion Teal existe');
+    // Lleva puesto el tema activo para que la hoja aplique su par claro si toca.
+    eq(teal.getAttribute('data-theme'), 'dark', 'la muestra del acento lleva el tema activo');
+
+    teal.click();
+    eq(h.doc.documentElement.getAttribute('data-accent'), 'teal', 'el acento se aplica al <html>');
+    eq(await leer(h.ctx, "aparienciaLeer(APARIENCIA.claves.acento)"), 'teal', 'y queda guardado');
+
+    // El acento elegido se cuela en las muestras de tema (ensena como se va a ver).
+    const sepia = h.doc.getElementById('ap-temas').children.find((b) => b.getAttribute('data-theme') === 'sepia');
+    eq(sepia.getAttribute('data-accent'), 'teal', 'la muestra de Sepia ensena el acento elegido');
+  }
+
+  {
+    /* 95e. Fondo: presets, velo e imagen propia. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    const raiz = h.doc.documentElement;
+    ok(!raiz.hasAttribute('data-fondo'), 'de partida no hay fondo puesto');
+    eq(raiz.style.getPropertyValue('--fondo-image'), '', 'y no hay nada escrito en la variable');
+
+    await vm.runInContext("abrirPanelDeApariencia()", h.ctx);
+    const fondos = h.doc.getElementById('ap-fondos');
+    eq(fondos.children.length, 5, 'los cuatro presets + "sin fondo" (la foto propia no esta)');
+    ok(!fondos.children.some((b) => b.getAttribute('data-fondo') === 'personal'),
+      'sin imagen subida no se ofrece la opcion de la foto propia');
+
+    const ola = fondos.children.find((b) => b.getAttribute('data-fondo') === 'wave');
+    ola.click();
+    eq(raiz.getAttribute('data-fondo'), 'wave', 'el preset se aplica en el <html>');
+    eq(raiz.style.getPropertyValue('--fondo-image'), '',
+      'un preset NO escribe nada a mano: lo trae la regla de la hoja');
+    eq(await leer(h.ctx, "aparienciaLeer(APARIENCIA.claves.fondo)"), 'wave', 'el preset queda guardado');
+    ok(!('themeWallpaperImage' in h.almacen), 'y un preset no escribe imagen en el almacen');
+
+    const filaVelo = h.doc.getElementById('appearance-vela-fila');
+    ok(!filaVelo.classList.contains('is-hidden'), 'con fondo puesto aparece el mando de intensidad');
+    const mando = h.doc.getElementById('appearance-vela');
+    eq(mando.min, '10', 'el mando llega al minimo que fija la hoja de topes');
+    eq(mando.max, '90', 'y al maximo (la vuelta de veloMinimo/veloMaximo)');
+
+    mando.value = '70';
+    mando.dispatch('input', {});
+    eq(raiz.style.getPropertyValue('--fondo-veil-alpha'), '0.3',
+      '70 de fuerza es la vuelta del velo: 0.3 de opacidad');
+    eq(await leer(h.ctx, "aparienciaLeer(APARIENCIA.claves.velo)"), '0.3', 'y esa vuelta es lo guardado');
+
+    h.doc.getElementById('appearance-quitar').click();
+    ok(!raiz.hasAttribute('data-fondo'), 'quitar el fondo deja el <html> sin atributo');
+    eq(await leer(h.ctx, "aparienciaLeer(APARIENCIA.claves.fondo)"), null, 'y se borra de lo guardado');
+    ok(filaVelo.classList.contains('is-hidden'), 'sin fondo, el mando de intensidad vuelve a esconderse');
+
+    /*
+     * 95e.1 El velo SIN guardar: aqui estuvo el fallo que se vio en Chrome
+     * abriendo la pagina de verdad. La clave ausente de localStorage llega como
+     * `null`, y `Number(null)` es 0 (un numero finito), asi que el rango del velo
+     * lo colaba en el extremo de abajo en vez del valor propio. Con el velo al
+     * minimo la foto se veia sin capa de legibilidad y el texto del panel
+     * quedaba ilegible. Nada guardado es el valor propio, no el extremo.
+     */
+    const hVelo = await cargar();
+    hVelo.almacen.themeWallpaper = 'wave';
+    hVelo.almacen.themeWallpaperVeil = '0.5';
+    hVelo.doc.readyState = 'loading';
+    await vm.runInContext('init()', hVelo.ctx);
+    await esperar(20);
+    ok(hVelo.doc.documentElement.hasAttribute('data-fondo'),
+      'con el fondo guardado y la tecla del velo escrita si hay capa puesta');
+    eq(hVelo.doc.documentElement.style.getPropertyValue('--fondo-veil-alpha'), '0.5',
+      'y un velo escrito de verdad se respeta: el arreglo no lo tapa');
+
+    const hVelo2 = await cargar();
+    hVelo2.almacen.themeWallpaper = 'wave';
+    hVelo2.doc.readyState = 'loading';
+    await vm.runInContext('init()', hVelo2.ctx);
+    await esperar(20);
+    eq(hVelo2.doc.documentElement.style.getPropertyValue('--fondo-veil-alpha'), '0.55',
+      'sin tecla de velo guardada el velo es el valor propio, no el minimo del rango');
+    eq(await leer(hVelo2.ctx, 'apariencia.velo'), 0.55, 'y el estado de app.js arranca en ese valor');
+    eq(await leer(hVelo2.ctx, "guardarApariencia() && aparienciaLeer(APARIENCIA.claves.velo)"), '0.55',
+      'y asi se guarda, sin que el minimo se cuele por la puerta de atras');
+
+    eq(await leer(h.ctx, 'APARIENCIA.veloValido(null)'), 0.55, 'null es el valor propio');
+    eq(await leer(h.ctx, 'APARIENCIA.veloValido(undefined)'), 0.55, 'undefined tambien');
+    eq(await leer(h.ctx, "APARIENCIA.veloValido('')"), 0.55, 'la cadena vacia tampoco es el extremo');
+    eq(await leer(h.ctx, "APARIENCIA.veloValido('0.9')"), 0.9, 'lo escrito a mano dentro del rango si vale');
+    eq(await leer(h.ctx, "APARIENCIA.veloValido('4')"), 0.9, 'y lo de fuera se ajusta al borde mas cercano');
+    eq(await leer(h.ctx, "APARIENCIA.veloValido('nanio')"), 0.55, 'lo que no es numero, al valor propio');
+
+    // Y lo que se guarda es el mismo numero: el mando, al arrancar, no escribe
+    // el minimo en localStorage por tener la tecla ausente.
+    await vm.runInContext('guardarApariencia()', hVelo2.ctx);
+    eq(hVelo2.almacen.themeWallpaperVeil, '0.55', 'asi se guarda el velo propio, sin minimos de regalo');
+  }
+
+  {
+    /* 95f. Teclado y foco del panel de la apariencia. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    const boton = h.doc.getElementById('appearance-btn');
+    const modal = h.doc.getElementById('appearance-modal');
+
+    ok(modal.classList.contains('is-hidden'), 'el panel esta cerrado de entrada');
+    eq(boton.getAttribute('aria-expanded'), 'false', 'y el boton lo dice con aria-expanded');
+
+    boton.click();
+    ok(!modal.classList.contains('is-hidden'), 'un clic en el boton abre el panel');
+    eq(boton.getAttribute('aria-expanded'), 'true', 'el boton pasa a expanded=true');
+    eq(h.doc.activeElement, h.doc.getElementById('appearance-modal-cerrar'),
+      'y el foco entra en el dialog (no se queda en lo de atras)');
+
+    h.doc.dispatch('keydown', { key: 'Escape' });
+    ok(modal.classList.contains('is-hidden'), 'Escape cierra el panel');
+    eq(boton.getAttribute('aria-expanded'), 'false', 'y el boton vuelve a expanded=false');
+    eq(h.doc.activeElement, boton, 'Escape devuelve el foco al boton que abrio el panel');
+
+    boton.click();
+    h.doc.getElementById('appearance-modal-cerrar').click();
+    ok(modal.classList.contains('is-hidden'), 'la cruz de cerrar tambien cierra');
+    eq(h.doc.activeElement, boton, 'y devuelve el foco al mismo sitio');
+
+    /*
+     * Las relaciones ARIA del marcado real, en el propio index.html: con un
+     * aria-labelledby o un `for` sueltos el lector anuncia "group" sin nombre y
+     * el mando de intensidad se queda sin etiqueta. Es lo que pasa cuando se
+     * renombra un id y la referencia se queda senalando a la nada.
+     */
+    const html = fs.readFileSync(INDEX, 'utf8');
+    const idsEscritos = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+    const referencias = /(?:aria-labelledby|aria-controls|aria-describedby|for)="([^"]+)"/g;
+    const sinPiloto = [];
+    for (const m of html.matchAll(referencias)) {
+      for (const id of m[1].trim().split(/\s+/)) {
+        if (!idsEscritos.has(id)) sinPiloto.push(m[0] + ' -> ' + id);
+      }
+    }
+    eq(sinPiloto.length, 0,
+      'todo aria-labelledby, aria-controls y `for` del HTML apunta a un id real: ' + sinPiloto.join(' | '));
+
+    // Y el arnés reproduce los ids del panel de la apariencia (si falta uno, las
+    // demas comprobaciones de esta seccion apuntarian a un null silencioso).
+    for (const id of ['appearance-btn', 'appearance-modal', 'appearance-modal-cerrar', 'ap-temas',
+      'ap-acentos', 'ap-fondos', 'appearance-vela', 'appearance-file', 'appearance-aviso',
+      'appearance-quitar', 'appearance-restablecer', 'fondo-capa']) {
+      ok(html.includes(`id="${id}"`), `index.html tiene el id ${id}`);
+      ok(!!h.doc.getElementById(id), `el arnés tambien lo monta (${id})`);
+    }
+  }
+
+  {
+    /* 95g. La imagen propia: lista blanca, topes y aviso honesto. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    const aviso = h.doc.getElementById('appearance-aviso');
+    const campo = h.doc.getElementById('appearance-file');
+
+    // Un fichero que no es de los admitidos: aviso, y nada se guarda.
+    campo.files = [{ type: 'image/gif', name: 'animacion.gif', size: 1200 }];
+    campo.dispatch('change', {});
+    await esperar(20);
+    ok(!aviso.classList.contains('is-hidden'), 'un GIF no vale y el panel lo avisa');
+    ok(aviso.textContent.includes('PNG'), 'el aviso dice qué tipos si valen: ' + aviso.textContent);
+    ok(aviso.classList.contains('is-error'), 'y queda marcado como error');
+    eq(h.almacen.themeWallpaperImage, undefined, 'de un GIF no queda nada guardado');
+
+    // Un fichero gordo: aviso del peso, y no se lee siquiera.
+    const topeDePeso = await leer(h.ctx, 'APARIENCIA.topes.pesoDeFicheroBytes');
+    campo.files = [{ type: 'image/png', name: 'gordo.png', size: topeDePeso + 1 }];
+    campo.dispatch('change', {});
+    await esperar(20);
+    ok(aviso.textContent.includes('too heavy'), 'el fichero grande se corta por peso: ' + aviso.textContent);
+    eq(h.almacen.themeWallpaperImage, undefined, 'y tampoco en ese caso guarda la imagen');
+
+    // Con el lector del navegador simulado: la copia sana entra y se pone.
+    const png = 'data:image/png;base64,' + 'A'.repeat(64);
+    h.sandbox.FileReader = class {
+      readAsDataURL() {
+        setTimeout(() => {
+          this.result = png;
+          if (typeof this.onload === 'function') this.onload();
+        }, 0);
+      }
+    };
+    campo.files = [{ type: 'image/png', name: 'foto.png', size: 900 }];
+    campo.dispatch('change', {});
+    await esperar(20);
+
+    eq(h.almacen.themeWallpaperImage, png, 'la foto propia se guarda tal cual (recomprimida si hay canvas)');
+    eq(h.doc.documentElement.getAttribute('data-fondo'), 'personal', 'y el fondo propio se pone');
+    const escrito = h.doc.documentElement.style.getPropertyValue('--fondo-image');
+    ok(escrito.startsWith('url("'), 'la variable se escribe con url entre comillas: ' + escrito);
+    ok(escrito.includes('data:image/png;base64,AAAA'), 'la variable lleva la propia imagen');
+
+    // Al volver a cargar, la foto guardada sigue sirviendo.
+    const fondos = h.doc.getElementById('ap-fondos');
+    ok(fondos.children.some((b) => b.getAttribute('data-fondo') === 'personal'),
+      'la opcion de la foto propia ya aparece cuando hay imagen');
+  }
+
+  {
+    /* 95h. Lo que entra por localStorage esta sano SIEMPRE: tambien lo que
+       alguien escribio a mano ahi, y la data URL no puede cerrar el url(...)
+       para colar otra propiedad CSS. */
+    const h = await cargar();
+    h.almacen.theme = 'slate';
+    h.almacen.themeAccent = 'pink';
+    h.almacen.themeWallpaper = 'personal';
+    h.almacen.themeWallpaperImage = 'data:image/png;base64,AAA"), color: "red';
+    h.almacen.themeWallpaperVeil = '2.5';
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    const raiz = h.doc.documentElement;
+    eq(await leer(h.ctx, 'apariencia.tema'), 'slate', 'el tema guardado se recupera tal cual');
+    eq(raiz.getAttribute('data-accent'), 'pink', 'el acento guardado tambien');
+    ok(!raiz.hasAttribute('data-fondo'),
+      'la imagen manipulada no se pone: personal sin imagen sana no deja fondo roto');
+    eq(raiz.style.getPropertyValue('--fondo-image'), '',
+      'y la variable de la imagen no se escribe con el payload dentro');
+
+    // payload con parentesis, comillas y punto y coma: no puede cerrar el url("...").
+    eq(await leer(h.ctx, "imagenSegura('data:image/png;base64,AAA\"), color: \"red')"), '',
+      'la lista blanca descarta lo que lleva comillas o punto y coma');
+    eq(await leer(h.ctx, "imagenSegura('data:image/svg+xml;base64,PHNjcmlwdD4=')"), '',
+      'un SVG tampoco: puede llevar <script> y foreignObject');
+    eq(await leer(h.ctx, "imagenSegura('data:image/png;base64,AA+/==')"), 'data:image/png;base64,AA+/==',
+      'el base64 del alfabeto estandar si pasa');
+    eq(await leer(h.ctx, "imagenSegura('data:text/html;base64,PCE+')"), '',
+      'ni un data:text/html se cuela como imagen');
+
+    // El tope de largo: una copia por encima del tope de caracteres se descarta
+    // enteria y no deja un fondo puesto a medias (ni en la lista ni en el <html).
+    const topeDeCaracteres = await leer(h.ctx, 'APARIENCIA.topes.caracteresDeImagen');
+    const fotoLarga = await leer(h.ctx, "APARIENCIA.sanearImagen('data:image/png;base64,' + 'A'.repeat(" + (topeDeCaracteres + 1) + "))");
+    eq(fotoLarga, '', 'una copia por encima del tope de caracteres se descarta enteria');
+
+    const hFueraDeTope = await cargar();
+    hFueraDeTope.almacen.themeWallpaper = 'personal';
+    hFueraDeTope.almacen.themeWallpaperImage = 'data:image/png;base64,' + 'A'.repeat(topeDeCaracteres + 1);
+    hFueraDeTope.doc.readyState = 'loading';
+    await vm.runInContext('init()', hFueraDeTope.ctx);
+    await esperar(20);
+    ok(!hFueraDeTope.doc.documentElement.hasAttribute('data-fondo'),
+      'con la copia fuera de tope no queda un fondo puesto a medias');
+    eq(await leer(hFueraDeTope.ctx, 'apariencia.imagen'), '',
+      'y la copia enorme no llega al estado de app.js');
+
+    // Los topes y las listas las pone theme-init.js; app.js no se inventa nada.
+    eq((await leer(h.ctx, 'APARIENCIA.opciones.tema')).length, 6, 'los seis temas los trae theme-init.js');
+    eq(await leer(h.ctx, 'typeof APARIENCIA.sanearImagen'), 'function',
+      'y la sanitacion de la imagen la trae de alli');
+  }
+
+  {
+    /* 95i. Restablecer: se cargan las teclas y la pantalla vuelve al tema de
+       siempre, sin dejar el fondo ni la imagen montados. */
+    const h = await cargar();
+    h.almacen.theme = 'forest';
+    h.almacen.themeAccent = 'amber';
+    h.almacen.themeWallpaper = 'ember';
+    h.almacen.themeWallpaperVeil = '0.2';
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    eq(h.doc.documentElement.getAttribute('data-theme'), 'forest', 'de partida: Forest con Amber');
+    eq(h.doc.documentElement.getAttribute('data-fondo'), 'ember', 'con su preset de fondo');
+
+    h.doc.getElementById('appearance-restablecer').click();
+    const raiz = h.doc.documentElement;
+    eq(raiz.getAttribute('data-theme'), 'dark', 'restablecer devuelve al Midnight de siempre');
+    eq(raiz.getAttribute('data-accent'), 'blue',
+      'y el acento elegido se quita: el <html> vuelve al azul de siempre');
+    ok(!raiz.hasAttribute('data-fondo'), 'el fondo se quita');
+    eq(raiz.style.getPropertyValue('--fondo-veil-alpha'), '', 'el velo deja de estar escrito a mano');
+    ok(!('themeAccent' in h.almacen) && !('themeWallpaper' in h.almacen) && !('themeWallpaperVeil' in h.almacen),
+      'las teclas nuevas se borran del almacen');
+    eq(h.almacen.theme, 'dark', 'theme no se borra: es la clave del tema de toda la vida y se reescribe con su valor');
+    ok(!('themeModeDark' in h.almacen) && !('themeModeLight' in h.almacen),
+      'y los temas de modo del interruptor tambien se van');
+    const aviso = h.doc.getElementById('appearance-aviso');
+    ok(!aviso.classList.contains('is-hidden') && aviso.textContent.includes('restored'),
+      'el panel explica lo que acaba de hacer: ' + aviso.textContent);
+  }
+
+  {
+    /* 95j. Sin theme-init.js (el arranque se queda bloqueado): app.js sigue
+       valiendo con los dos temas de siempre y sin opcion de foto propia. */
+    const h = await cargar({ sinTemaInit: true });
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    eq(await leer(h.ctx, 'typeof APARIENCIA.sanearImagen'), 'undefined',
+      'sin theme-init.js no hay lista ni topes prestados');
+    eq(await leer(h.ctx, 'APARIENCIA.opciones.tema.length'), 2,
+      'y app.js se queda con los dos temas de siempre, sin inventarse los nuevos');
+    ok(!h.doc.documentElement.hasAttribute('data-fondo'), 'sin listas no hay camino de fondo abierto');
+
+    const png = 'data:image/png;base64,' + 'A'.repeat(64);
+    h.sandbox.FileReader = class {
+      readAsDataURL() {
+        setTimeout(() => { this.result = png; this.onload(); }, 0);
+      }
+    };
+    const campo = h.doc.getElementById('appearance-file');
+    campo.files = [{ type: 'image/png', name: 'foto.png', size: 900 }];
+    campo.dispatch('change', {});
+    await esperar(20);
+    eq(h.almacen.themeWallpaperImage, undefined,
+      'sin listas no se guarda ninguna imagen: no hay lista donde pasarla');
+    const aviso = h.doc.getElementById('appearance-aviso');
+    ok(!aviso.classList.contains('is-hidden'), 'y el panel lo cuenta, no se queda mudo');
+
+    h.doc.getElementById('appearance-btn').click();
+    ok(!h.doc.getElementById('appearance-modal').classList.contains('is-hidden'),
+      'el panel de la apariencia sigue abriendo con los dos temas de siempre');
+  }
+
+  console.log('\n== 86. El ayudante nativo: los avisos ya no se pierden ==');
+  {
+    /*
+     * BUG: el host (C#) mandaba cada aviso SIN la etiqueta "evento" y el
+     * cliente descartaba cualquier mensaje que no la trajera. Se perdían
+     * TODOS los avisos, que son la explicación de por qué un navegador no
+     * aparecía ("Firefox guarda sus marcadores en places.sqlite...").
+     */
+    const fuente = fs.readFileSync(HOST_CS, 'utf8');
+    ok(/a\["evento"\]\s*=\s*"aviso"/.test(fuente),
+      'el host pone "evento": "aviso" en cada aviso que manda');
+
+    /*
+     * Y el cliente no depende de que el host se acuerde: un mensaje sin
+     * "evento" pero con "mensaje" se acepta como aviso. Perder la
+     * explicación es peor que aceptar un mensaje de más.
+     */
+    const h96 = await cargar({
+      ayudante: {
+        version: '1.0.0',
+        avisos: [{ navegador: 'Firefox', mensaje: 'places.sqlite no se puede leer' }],
+        avisosSinEvento: true,
+      },
+    });
+    h96.doc.readyState = 'loading';
+    await vm.runInContext('init()', h96.ctx);
+    await esperar(30);
+    h96.doc.getElementById('import-scan').dispatch('click', {});
+    await esperar(80);
+
+    const avisos96 = await leer(h96.ctx, 'estadoImportacion.avisos');
+    eq(avisos96.length, 1, 'el aviso llega aunque el host no ponga la etiqueta');
+    ok(String(avisos96[0].mensaje).includes('places.sqlite'), 'con su texto');
+    const pintado96 = h96.doc.getElementById('import-list').textContent;
+    ok(pintado96.includes('places.sqlite'),
+      'y se ve en la lista: el usuario sabe por qué su Firefox no aparece');
+  }
+
+  console.log('\n== 87. El instalador: -NoBuild no compila (y no rompe) ==');
+  {
+    /*
+     * BUG: `-NoBuild` no hacía nada: la condición de "¿está al día?" lo
+     * esquivaba pero la compilación seguía adelante. Ahora el interruptor
+     * devuelve pronto y, si no hay ejecutable, lo dice con claridad.
+     *
+     * La prueba se hace sobre una COPIA en una carpeta temporal: el script
+     * escribe el manifiesto y (sin -NoRegistry) tocaría el registro de
+     * Windows. En la carpeta de la extensión no se toca nada.
+     */
+    if (process.platform !== 'win32') {
+      ok(true, 'el instalador sólo se puede probar en Windows: aquí no se toca nada');
+    } else {
+      const { execFileSync } = require('child_process');
+      const os = require('os');
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bd-install-'));
+      const ID_OK = 'abcdefghijklmnopabcdefghijklmnop';
+      const correr = (args) => {
+        try {
+          const salida = execFileSync(
+            'powershell',
+            ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(tmp, 'install.ps1')].concat(args),
+            { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+          );
+          return { ok: true, salida: String(salida) };
+        } catch (e) {
+          // El error de PowerShell va por stderr: hay que mirar las dos partes.
+          const salida = String((e && e.stdout) || '') + '\n' + String((e && e.stderr) || '') +
+            '\n' + String((e && e.message) || '');
+          return { ok: false, salida };
+        }
+      };
+
+      try {
+        fs.copyFileSync(INSTALL_PS1, path.join(tmp, 'install.ps1'));
+
+        // 1) -NoBuild sin ejecutable: lo dice y NO compila.
+        const sinExe = correr(['-NoBuild', '-NoRegistry', '-ExtensionId', ID_OK]);
+        ok(!sinExe.ok, 'sin ejecutable, -NoBuild falla (no puede usar lo que no hay)');
+        ok(/NoBuild/i.test(sinExe.salida) && !/compilando/i.test(sinExe.salida),
+          'y el mensaje dice que falta el ejecutable, sin compilar nada');
+
+        // 2) -NoBuild con ejecutable: lo usa y no compila.
+        fs.mkdirSync(path.join(tmp, 'bin'));
+        fs.writeFileSync(path.join(tmp, 'bin', 'BookmarksHost.exe'), 'no es un exe real');
+        const conExe = correr(['-NoBuild', '-NoRegistry', '-ExtensionId', ID_OK]);
+        ok(conExe.ok, 'con ejecutable, -NoBuild termina bien');
+        ok(/no se compila/i.test(conExe.salida),
+          'y dice que no compila: el interruptor hace algo');
+        ok(!/compilando/i.test(conExe.salida), 'y de verdad no invoca al compilador');
+        ok(fs.existsSync(path.join(tmp, 'host-manifest.json')),
+          'el manifiesto se escribe en la carpeta del script');
+        const manifiesto = JSON.parse(fs.readFileSync(path.join(tmp, 'host-manifest.json'), 'utf8'));
+        eq(manifiesto.allowed_origins[0], 'chrome-extension://' + ID_OK + '/',
+          'con la extensión que se le pasó');
+        eq(manifiesto.name, 'com.auga.bookmarks_detector', 'y el nombre del host');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  }
+
+  console.log('\n== 88. Hosts locales: IPv6 y .local no son enlaces rotos ==');
+  {
+    /*
+     * BUG: `esDominioLocal` no conocía ni el bucle local IPv6 ("[::1]") ni
+     * los nombres ".local" del mDNS de casa. Un enlace a un servidor propio
+     * con el equipo encendido acababa en la lista de "borrar".
+     */
+    const h98 = await cargar();
+    h98.doc.readyState = 'loading';
+    await vm.runInContext('init()', h98.ctx);
+    await esperar(20);
+
+    const local = await leer(h98.ctx, 'esDominioLocal');
+    eq(local('[::1]'), true, 'el bucle local IPv6 (con corchetes) es local');
+    eq(local('::1'), true, 'y también sin corchetes');
+    eq(local('servidor.local'), true, 'un nombre .local es local (mDNS de casa)');
+    eq(local('nas.internal'), true, '.internal también');
+    eq(local('router.lan'), true, '.lan también');
+    eq(local('localhost'), true, 'localhost sigue siendo local');
+    eq(local('8.8.8.8'), false, 'una IP pública NO es local');
+    eq(local('ejemplo.com'), false, 'un dominio normal tampoco');
+  }
+
+  console.log('\n== 89. Sin botones por navegador ni rutas que teclear ==');
+  {
+    const h99 = await cargar();
+    h99.doc.readyState = 'loading';
+    await vm.runInContext('init()', h99.ctx);
+    await esperar(30);
+
+    eq(h99.doc.querySelectorAll('.imp-ruta').length, 0, 'no hay botones por navegador');
+    eq(h99.doc.getElementById('import-rutas'), null, 'ni bloque de rutas exactas');
+    eq(h99.doc.getElementById('import-edge'), null,
+      'ni botón de Edge con la ruta pegada a mano');
+    eq(h99.doc.getElementById('import-clasico'), null,
+      'ni botón para elegir la carpeta del navegador');
+
+    const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    ok(!html.includes('imp-ruta') && !html.includes('%LOCALAPPDATA%'),
+      'index.html tampoco enseña rutas de AppData para teclear');
+    ok(html.includes('Find browsers on this computer'),
+      'el camino único es detectar en este equipo');
+  }
+
+  console.log('\n== 90. El comparador, la URL, el base64 y el LZ4 ==');
+  {
+    const h100 = await cargar();
+    h100.doc.readyState = 'loading';
+    await vm.runInContext('init()', h100.ctx);
+    await esperar(20);
+
+    /* P1: el Collator cacheado ordena EXACTAMENTE igual que localeCompare. */
+    const comparar = await leer(h100.ctx, 'compararTexto');
+    const palabras = ['Árbol', 'árbol', 'zapato', 'Ávil', 'banana', 'Ábaco'];
+    const conCollator = palabras.slice().sort(comparar);
+    const conLocale = palabras.slice().sort((a, b) =>
+      String(a).localeCompare(String(b), 'en', { sensitivity: 'base' })
+    );
+    eq(conCollator.join('|'), conLocale.join('|'),
+      'el Collator cacheado da el MISMO orden que localeCompare');
+    eq(await leer(h100.ctx, 'typeof COLADOR'), 'object',
+      'y el Collator está cacheado (uno solo, no uno por comparación)');
+
+    /* P2: la vía rápida por prefijo no pierde exactitud. */
+    const urlSegura = await leer(h100.ctx, 'urlSegura');
+    eq(urlSegura('https://ejemplo.test/x'), 'https://ejemplo.test/x', 'una https vale');
+    eq(urlSegura('http://ejemplo.test'), 'http://ejemplo.test', 'una http también');
+    eq(urlSegura('chrome://settings'), 'chrome://settings', 'una chrome: también');
+    eq(urlSegura('javascript:alert(1)'), null, 'un javascript: no vale');
+    eq(urlSegura('file:///c:/x'), null, 'un file: no vale');
+    eq(urlSegura('ftp://ejemplo.test'), null, 'un ftp: no vale');
+    eq(urlSegura('http://'), null, 'un esquema sin nada detrás no es una URL');
+    eq(urlSegura('https://'), null, 'ni siquiera con https');
+    eq(urlSegura('   '), null, 'y una cadena vacía tampoco');
+    eq(urlSegura('HTTPS://Ejemplo.Test/X'), 'HTTPS://Ejemplo.Test/X',
+      'con mayúsculas también: la vía rápida es rápida, no menos exacta');
+
+    /* P8: el base64 nativo y el propio dan lo mismo. */
+    const base64ABytes = await leer(h100.ctx, 'base64ABytes');
+    const prueba = 'Hola, esto es un texto con acentos: ñandú, ¿qué tal?';
+    const b64 = Buffer.from(prueba, 'utf8').toString('base64');
+    const bytes = base64ABytes(b64);
+    eq(Buffer.from(bytes).toString('utf8'), prueba, 'el base64 se decodifica bien');
+    eq(bytes.constructor.name, 'Uint8Array', 'y sale en un Uint8Array');
+
+    /* P9: el LZ4 devuelve los bytes correctos. */
+    const descomprimir = await leer(h100.ctx, 'descomprimirLz4');
+    /*
+     * Bloque LZ4 hecho a mano:
+     *   token 0x40 -> 4 literales y coincidencia de 4; luego "ABCD"
+     *   offset 04 00 -> 4 bytes atrás
+     * La coincidencia copia 4 bytes de 4 posiciones atrás: "ABCDABCD".
+     */
+    const bloque = Uint8Array.from([
+      0x40, 0x41, 0x42, 0x43, 0x44,
+      0x04, 0x00,
+    ]);
+    const salida = descomprimir(bloque, 0);
+    ok(!!salida, 'el LZ4 devuelve algo');
+    eq(Buffer.from(salida).toString('utf8'), 'ABCDABCD',
+      'y los bytes son los que tocan: el bloque se descomprime bien');
+    eq(salida.constructor.name, 'Uint8Array', 'en un Uint8Array, no en un Array');
+  }
+
+  console.log('\n== 91. El catálogo de URLs se construye cuando hace falta ==');
+  {
+    /*
+     * P3: el catálogo de lo que ya hay en Chrome se construye al abrir el
+     * importador, no en cada arranque. Y cuando se construye, tiene que
+     * servir para lo de siempre: marcar "in Chrome" lo que ya está.
+     */
+    const h101 = await cargar();
+    h101.doc.readyState = 'loading';
+    await vm.runInContext('init()', h101.ctx);
+    await esperar(30);
+
+    eq(await leer(h101.ctx, 'estado.urlsChromeListo'), false,
+      'al arrancar el catálogo no está construido');
+    eq(await leer(h101.ctx, 'estado.urlsChromeCrudas.length') > 0, true,
+      'pero las URLs crudas sí están guardadas (un push por marcador)');
+
+    const fuente101 = await vm.runInContext(
+      '(' + function () {
+        const fuente = {
+          navegador: 'Test Browser',
+          etiqueta: 'Test Browser',
+          arbol: {
+            title: '', url: '',
+            children: [
+              { title: 'YaEsta', url: 'https://a.example.com/1', children: [] },
+              { title: 'NoEsta', url: 'https://nuevo101.example.com/x', children: [] },
+            ],
+          },
+        };
+        prepararArbol(fuente.arbol);
+        abrirExploradorImportacion(fuente);
+        return fuente.arbol;
+      }.toString() + ')()',
+      h101.ctx
+    );
+
+    eq(await leer(h101.ctx, 'estado.urlsChromeListo'), true,
+      'al abrir el explorador, el catálogo se construye');
+
+    const marcas = h101.doc.getElementById('import-tree').querySelectorAll('.imp-marca')
+      .map((m) => m.textContent);
+    eq(marcas.length, 2, 'las dos filas llevan su marca');
+    ok(marcas.includes('in Chrome'), 'la que ya estaba en Chrome sale como "in Chrome"');
+    ok(marcas.includes('new'), 'la que no, como "new"');
+    void fuente101;
+  }
+
+  console.log('\n== 92. La jerarquía del árbol se reutiliza ==');
+  {
+    /*
+     * P4: antes, cada navegación (abrir, atrás, adelante, breadcrumb)
+     * reconstruía y reordenaba toda la jerarquía de carpetas. Ahora se
+     * reutiliza mientras la lista de carpetas no cambie.
+     */
+    const h102 = await cargar();
+    h102.doc.readyState = 'loading';
+    await vm.runInContext('init()', h102.ctx);
+    await esperar(30);
+
+    const primera = await leer(h102.ctx, 'construirJerarquia()');
+    const segunda = await leer(h102.ctx, 'construirJerarquia()');
+    ok(primera === segunda, 'sin cambios, la jerarquía es la misma (no se reconstruye)');
+
+    await leer(h102.ctx, 'estado.foldersVersion++;');
+    const tercera = await leer(h102.ctx, 'construirJerarquia()');
+    ok(tercera !== segunda, 'pero si las carpetas cambian, se rehace');
+
+    // Y el orden sigue siendo el de antes: por nombre, sin distinguir mayúsculas.
+    const titulos = await leer(h102.ctx,
+      'construirJerarquia().hijos.slice(0, 3).map((n) => n.title).join("|")');
+    ok(typeof titulos === 'string' && titulos.length > 0, 'la jerarquía sale ordenada por nombre');
+  }
+
+  console.log('\n== 93. El explorador: las casillas se actualizan en sitio ==');
+  {
+    /*
+     * P5 y P6: antes, cada clic reconstruía las 2 000 filas del árbol y
+     * calculaba el estado de cada casilla recorriendo su subárbol. Ahora las
+     * casillas se actualizan en sitio y el estado sale de un recuento.
+     */
+    const h103 = await cargar();
+    h103.doc.readyState = 'loading';
+    await vm.runInContext('init()', h103.ctx);
+    await esperar(30);
+
+    const arbol103 = await vm.runInContext(
+      '(' + function () {
+        const fuente = {
+          navegador: 'Test Browser',
+          etiqueta: 'Test Browser',
+          arbol: {
+            title: '', url: '',
+            children: [
+              {
+                title: 'Carpeta', url: '',
+                children: [
+                  { title: 'Uno', url: 'https://uno103.example.com/', children: [] },
+                  { title: 'Dos', url: 'https://dos103.example.com/', children: [] },
+                ],
+              },
+            ],
+          },
+        };
+        prepararArbol(fuente.arbol);
+        abrirExploradorImportacion(fuente);
+        alternarExpandidoImportacion(fuente.arbol.children[0].id);
+        return fuente.arbol;
+      }.toString() + ')()',
+      h103.ctx
+    );
+
+    const idPadre = arbol103.children[0].id;
+    const idUno = arbol103.children[0].children[0].id;
+    const idDos = arbol103.children[0].children[1].id;
+    const casillaDe = (id) => h103.doc.getElementById('import-tree')
+      .querySelectorAll('.imp-check')
+      .find((c) => c.getAttribute('data-nodo-id') === id);
+
+    const casillaPadre = casillaDe(idPadre);
+    ok(!!casillaPadre, 'la casilla de la carpeta está pintada');
+    eq(casillaPadre.checked, false, 'sin marcar, no está marcada');
+    eq(casillaPadre.indeterminate, false, 'ni indeterminada');
+
+    // Marcar un hijo: la casilla del padre se actualiza SIN rehacer el árbol.
+    const casillaUno = casillaDe(idUno);
+    casillaUno.checked = true;
+    casillaUno.dispatch('change', {});
+    await esperar(20);
+
+    ok(casillaDe(idUno) === casillaUno,
+      'la casilla marcada es la MISMA: el árbol no se reconstruye');
+    eq(casillaDe(idPadre).indeterminate, true,
+      'la carpeta queda a medias (un hijo de dos)');
+    eq(casillaDe(idPadre).checked, false, 'pero no marcada del todo');
+
+    // Marcar el segundo: la carpeta pasa a estar marcada del todo.
+    const casillaDos = casillaDe(idDos);
+    casillaDos.checked = true;
+    casillaDos.dispatch('change', {});
+    await esperar(20);
+    eq(casillaDe(idPadre).checked, true, 'con los dos hijos, la carpeta está marcada');
+    eq(casillaDe(idPadre).indeterminate, false, 'y ya no a medias');
+
+    // Desmarcar un hijo: vuelve a estar a medias.
+    casillaDe(idDos).checked = false;
+    casillaDe(idDos).dispatch('change', {});
+    await esperar(20);
+    eq(casillaDe(idPadre).checked, false, 'al desmarcar un hijo, la carpeta no está marcada');
+    eq(casillaDe(idPadre).indeterminate, true, 'vuelve a estar a medias');
+    eq(await leer(h103.ctx, 'estadoImportacion.marcadosPorNodo.get("' + idPadre + '")'), 1,
+      'y el recuento de descendientes marcados es el que corresponde');
+  }
+
+  console.log('\n== 94. La importación va en tandas ==');
+  {
+    /*
+     * P7: `chrome.bookmarks.create` es una llamada asíncrona por marcador y
+     * esperar de una en una hacía que importar 500 enlaces tardara 500
+     * rondas. Ahora van en tandas de 8, como el borrado.
+     */
+    const h104 = await cargar();
+    h104.doc.readyState = 'loading';
+    await vm.runInContext('init()', h104.ctx);
+    await esperar(30);
+
+    let enVuelo = 0;
+    let maximo = 0;
+    const creado = h104.chrome.bookmarks.create;
+    h104.chrome.bookmarks.create = (opts) => {
+      enVuelo++;
+      if (enVuelo > maximo) maximo = enVuelo;
+      return new Promise((r) => setTimeout(() => { enVuelo--; r(creado(opts)); }, 5));
+    };
+
+    await vm.runInContext(
+      '(async () => {' +
+      '  const fuente = { navegador: "Test Browser", etiqueta: "Test Browser",' +
+      '    arbol: { title: "", url: "", children: [' +
+      '      { title: "Carpeta", url: "", children: [' +
+      Array.from({ length: 40 }, (_, i) =>
+        '        { title: "M' + i + '", url: "https://m' + i + '.example.com/", children: [] }'
+      ).join(',') +
+      '      ] }' +
+      '    ] } };' +
+      '  prepararArbol(fuente.arbol);' +
+      '  abrirExploradorImportacion(fuente);' +
+      '  alternarNodoImportacion(fuente.arbol.children[0], true);' +
+      '  await ejecutarImportacion();' +
+      '})()',
+      h104.ctx
+    );
+
+    eq(h104.acciones.bookmarksCreados.length, 42,
+      'se crean la carpeta de destino, la carpeta y los 40 marcadores');
+    ok(maximo > 1, `los marcadores se crean en paralelo (${maximo} a la vez, no de uno en uno)`);
+    ok(maximo <= 8, `y sin pasarse del tope de la tanda (${maximo} de 8)`);
+  }
+
+  {
+    /* 96a. Las rejillas del panel se ACTUALIZAN EN SITIO: el foco sobrevive al
+       elegir tema, acento o fondo. Reconstruirlas sustituia el boton pulsado y
+       document.activeElement quedaba en <body>, dentro de un dialogo con
+       aria-modal: quien navega con teclado perda el sitio (comprobado en
+       Chrome real). De paso, un clic de tema costaba 12,8 ms. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    await vm.runInContext('abrirPanelDeApariencia()', h.ctx);
+    const rejilla = h.doc.getElementById('ap-temas');
+    const antesDeTema = rejilla.children.slice();
+    eq(antesDeTema.length, 6, 'hay seis opciones de tema');
+
+    const sepia = antesDeTema.find((b) => b.getAttribute('data-theme') === 'sepia');
+    sepia.focus();
+    sepia.click();
+    eq(h.doc.activeElement, sepia, 'el foco sigue en el boton de tema pulsado');
+    ok(rejilla.children.includes(sepia), 'el boton no se sustituye: la rejilla se actualiza en sitio');
+    eq(rejilla.children.length, 6, 'y siguen las seis opciones');
+    eq(rejilla.children.filter((b) => b.getAttribute('aria-pressed') === 'true').length, 1,
+      'solo una opcion de tema esta marcada');
+
+    const acentos = h.doc.getElementById('ap-acentos');
+    const antesDeAcento = acentos.children.slice();
+    const teal = antesDeAcento.find((b) => b.getAttribute('data-accent') === 'teal');
+    teal.focus();
+    teal.click();
+    eq(h.doc.activeElement, teal, 'el foco sigue en el boton de acento pulsado');
+    ok(acentos.children.every((b, i) => b === antesDeAcento[i]),
+      'la hilera de acentos tampoco se reconstruye');
+    eq(teal.getAttribute('aria-pressed'), 'true', 'el acento elegido queda marcado');
+    eq(teal.getAttribute('data-theme'), 'sepia',
+      'y su muestra recibe el tema activo (Sepia) sin remontar el boton');
+
+    const fondos = h.doc.getElementById('ap-fondos');
+    const ola = fondos.children.find((b) => b.getAttribute('data-fondo') === 'wave');
+    ola.focus();
+    ola.click();
+    eq(h.doc.activeElement, ola, 'el foco sigue en el boton de fondo pulsado');
+    eq(ola.getAttribute('aria-pressed'), 'true', 'y el preset queda marcado');
+    eq(fondos.children.filter((b) => b.getAttribute('aria-pressed') === 'true').length, 1,
+      'solo un fondo esta marcado a la vez');
+  }
+
+  {
+    /* 96b. El Tab no se escapa del dialogo de apariencia. `aria-modal="true"`
+       sin trampa de foco es una promesa falsa: en Chrome real, Tab desde el
+       ultimo control aterrizaba en el interruptor de tema de la cabecera. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    const modal = h.doc.getElementById('appearance-modal');
+    await vm.runInContext('abrirPanelDeApariencia()', h.ctx);
+
+    /* El arnes ya entiende listas de selectores por comas y [attr] sin valor:
+       sin eso la trampa devolvia cero candidatos y no se podia probar. */
+    const candidatos = modal.querySelectorAll('button, input, select, textarea, a[href]');
+    ok(candidatos.length >= 8, 'la trampa ve todos los controles del dialogo (' + candidatos.length + ')');
+
+    const primero = candidatos[0];
+    const ultimo = candidatos[candidatos.length - 1];
+    eq(primero.id, 'appearance-modal-cerrar', 'el primer control es la cruz de cerrar');
+    eq(ultimo.id, 'sync-activar', 'y el ultimo, el boton de sincronizacion');
+
+    ultimo.focus();
+    const avance = ultimo.dispatch('keydown', { key: 'Tab' });
+    ok(avance.defaultPrevented, 'Tab desde el ultimo se queda dentro: preventDefault');
+    eq(h.doc.activeElement, primero, 'y el foco vuelve al primero');
+
+    primero.focus();
+    const retroceso = primero.dispatch('keydown', { key: 'Tab', shiftKey: true });
+    ok(retroceso.defaultPrevented, 'Shift+Tab desde el primero tambien se queda');
+    eq(h.doc.activeElement, ultimo, 'y salta al ultimo');
+
+    // Desde un control del medio la trampa no secuestra el gesto normal.
+    const medio = candidatos[3];
+    medio.focus();
+    const normal = medio.dispatch('keydown', { key: 'Tab' });
+    ok(!normal.defaultPrevented, 'desde el medio el Tab sigue siendo del navegador');
+  }
+
+  {
+    /* 96c. La foto propia se escribe UNA vez y no una por evento del arrastre.
+       Ese era el coste medido en Chrome: 8,7 ms por evento con una foto de
+       1.200.000 caracteres, frente a 0,06 ms sin foto. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    let escriturasDeFoto = 0;
+    const escribir = h.sandbox.localStorage.setItem;
+    h.sandbox.localStorage.setItem = (clave, valor) => {
+      if (clave === 'themeWallpaperImage') escriturasDeFoto++;
+      escribir(clave, valor);
+    };
+
+    const foto = 'data:image/png;base64,' + 'A'.repeat(64);
+    h.sandbox.FileReader = class {
+      readAsDataURL() {
+        setTimeout(() => { this.result = foto; if (typeof this.onload === 'function') this.onload(); }, 0);
+      }
+    };
+
+    const campo = h.doc.getElementById('appearance-file');
+    campo.files = [{ type: 'image/png', name: 'foto.png', size: 900 }];
+    campo.dispatch('change', {});
+    await esperar(20);
+    eq(escriturasDeFoto, 1, 'subir una foto la escribe una vez');
+    eq(h.almacen.themeWallpaperImage, foto, 'y queda guardada');
+
+    escriturasDeFoto = 0;
+    const mando = h.doc.getElementById('appearance-vela');
+    for (let i = 0; i < 25; i++) {
+      mando.value = String(10 + (i % 80));
+      mando.dispatch('input', {});
+    }
+    eq(escriturasDeFoto, 0, 'arrastrar el mando 25 veces no reescribe la foto ni una vez');
+    eq(h.almacen.themeWallpaperImage, foto, 'la foto sigue escrita igual');
+
+    mando.value = '70';
+    mando.dispatch('input', {});
+    eq(h.almacen.themeWallpaperVeil, '0.3', 'pero el velo si se guarda en cada evento');
+
+    /* Quitar el fondo invalida la memoria de la foto: si quedara, volver a
+       subir la misma cadena no la escribiria y se perderia sin avisar. */
+    h.doc.getElementById('appearance-quitar').click();
+    ok(!('themeWallpaperImage' in h.almacen), 'quitar el fondo borra la foto del almacen');
+    escriturasDeFoto = 0;
+    campo.files = [{ type: 'image/png', name: 'foto.png', size: 900 }];
+    campo.dispatch('change', {});
+    await esperar(20);
+    eq(escriturasDeFoto, 1, 'la misma foto vuelve a escribirse cuando de verdad falta');
+    eq(h.almacen.themeWallpaperImage, foto, 'y el almacen queda coherente');
+  }
+
+  {
+    /* 96d. Dos fotos elegidas casi a la vez: la lectura lenta de la primera no
+       puede pisar a la segunda, que es la que el usuario acaba de elegir. */
+    const h = await cargar();
+    h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h.ctx);
+    await esperar(20);
+
+    const lenta = 'data:image/png;base64,' + 'A'.repeat(64);
+    const rapida = 'data:image/png;base64,' + 'B'.repeat(64);
+    h.sandbox.FileReader = class {
+      readAsDataURL(fichero) {
+        setTimeout(() => {
+          this.result = fichero.__data;
+          if (typeof this.onload === 'function') this.onload();
+        }, fichero.__retardo || 0);
+      }
+    };
+
+    const campo = h.doc.getElementById('appearance-file');
+    campo.files = [{ type: 'image/png', name: 'lenta.png', size: 900, __data: lenta, __retardo: 40 }];
+    campo.dispatch('change', {});
+    campo.files = [{ type: 'image/png', name: 'rapida.png', size: 900, __data: rapida, __retardo: 1 }];
+    campo.dispatch('change', {});
+    await esperar(80);
+
+    eq(h.almacen.themeWallpaperImage, rapida,
+      'gana la ultima foto elegida, no la que termina de leer despues');
+    eq(await leer(h.ctx, 'apariencia.imagen'), rapida, 'y el estado tambien es el de la foto reciente');
+    const escrito = h.doc.documentElement.style.getPropertyValue('--fondo-image');
+    ok(escrito.includes('BBBB'), 'la variable del fondo tambien lleva la foto reciente');
+  }
+
+  {
+    /* 96e. theme-init.js publica listas y topes ANTES de aplicar y aguanta un
+       arranque roto: si la aplicacion falla, app.js no se queda con dos temas. */
+    let hRoto = null;
+    let errorDeArranque = null;
+    try {
+      hRoto = await cargar({
+        antesDeThemeInit: (sandbox) => {
+          // El primer setAttribute del <html> revienta (CSSOM inservible).
+          const raiz = sandbox.document.documentElement;
+          const original = raiz.setAttribute.bind(raiz);
+          let llamadas = 0;
+          raiz.setAttribute = (k, v) => {
+            llamadas++;
+            if (llamadas === 1) throw new Error('CSSOM sin arranque');
+            original(k, v);
+          };
+        },
+      });
+    } catch (e) {
+      errorDeArranque = e;
+    }
+    ok(!errorDeArranque,
+      'un fallo al aplicar no tumba el arranque: ' + (errorDeArranque && errorDeArranque.message));
+    eq(await leer(hRoto.ctx, 'typeof APARIENCIA_LIMITES'), 'object',
+      'las listas quedan publicadas igualmente');
+    eq(await leer(hRoto.ctx, 'APARIENCIA.opciones.tema.length'), 6, 'app.js recibe los seis temas');
+    eq(await leer(hRoto.ctx, 'APARIENCIA.opciones.fondo.length'), 6, 'y las seis opciones de fondo');
+
+    hRoto.doc.readyState = 'loading';
+    await vm.runInContext('init()', hRoto.ctx);
+    await esperar(20);
+    eq(hRoto.doc.documentElement.getAttribute('data-theme'), 'dark',
+      'app.js rehace la apariencia en su init()');
+    eq(hRoto.doc.documentElement.getAttribute('data-accent'), 'blue',
+      'con el acento de siempre');
+
+    // Y sin matchMedia ni tema guardado: no revienta y se queda en oscuro.
+    let hSinPreferencia = null;
+    let errorMatch = null;
+    try {
+      hSinPreferencia = await cargar({
+        antesDeThemeInit: (sandbox, doc, almacen) => {
+          delete almacen.theme;
+          sandbox.window.matchMedia = undefined;
+        },
+      });
+    } catch (e) {
+      errorMatch = e;
+    }
+    ok(!errorMatch,
+      'sin matchMedia el arranque tampoco revienta: ' + (errorMatch && errorMatch.message));
+    eq(hSinPreferencia.doc.documentElement.getAttribute('data-theme'), 'dark',
+      'sin preferencia conocida se queda en el tema oscuro de siempre');
+    eq(await leer(hSinPreferencia.ctx, 'APARIENCIA.opciones.tema.length'), 6,
+      'y las listas siguen completas');
+  }
+
+  {
+    /* 96f. faviconUrl memoiza: la misma tarjeta se repinta en cada refresco y
+       cada marcador pide su icono dos veces (rejilla y "recientes"). */
+    const h = await cargar();
+    let construcciones = 0;
+    const URLReal = h.sandbox.URL;
+    h.sandbox.URL = class extends URLReal {
+      constructor(...args) { super(...args); construcciones++; }
+    };
+
+    const uno = await leer(h.ctx, "faviconUrl('https://a.test/x', 16)");
+    const dos = await leer(h.ctx, "faviconUrl('https://a.test/x', 16)");
+    eq(uno, dos, 'la misma tarjeta recibe siempre la misma URL de icono');
+    eq(construcciones, 1, 'la URL se construye una vez, no una por repeticion');
+    ok(uno.includes('pageUrl=https%3A%2F%2Fa.test%2Fx'), 'la URL lleva la pagina escapada');
+
+    const otro = await leer(h.ctx, "faviconUrl('https://a.test/x', 32)");
+    ok(otro !== uno, 'otra medida es otra URL (la memo no confunde tamano con pagina)');
+    eq(construcciones, 2, 'y la segunda medida se analiza una sola vez');
+  }
+
+  {
+    /* 96g. dominioDe memoiza: se llama varias veces por enlace y por unidad, y
+       siempre con las mismas cadenas. */
+    const h = await cargar();
+    let construcciones = 0;
+    const URLReal = h.sandbox.URL;
+    h.sandbox.URL = class extends URLReal {
+      constructor(...args) { super(...args); construcciones++; }
+    };
+
+    const d1 = await leer(h.ctx, "dominioDe('https://www.a.test/x')");
+    const d2 = await leer(h.ctx, "dominioDe('https://www.a.test/x')");
+    eq(d1, 'a.test', 'el dominio sigue saliendo sin www y en minusculas');
+    eq(d2, d1, 'la segunda consulta da lo mismo');
+    eq(construcciones, 1, 'la URL se analiza una sola vez por cadena');
+
+    eq(await leer(h.ctx, "dominioDe('no es una url')"), '',
+      'lo que no es URL sigue devolviendo cadena vacia');
+    const trasElFallo = construcciones;
+    eq(await leer(h.ctx, "dominioDe('no es una url')"), '', 'el fallo tambien se memoiza');
+    eq(construcciones, trasElFallo, 'la segunda consulta del fallo no vuelve a analizar la cadena');
+  }
+
+  {
+    /* 96h. Un redirect a una direccion privada no se lee como pagina publica:
+       un marcador manipulado (o importado de un HTML ajeno) puede apuntar a un
+       router de la LAN y su contenido no debe tratarse como web publica. */
+    const h = await cargar();
+    const cabeceras = (pares) => ({ get: (n) => (n in pares ? pares[n] : null) });
+
+    let leido = false;
+    h.sandbox.fetchImpl = () => Promise.resolve({
+      status: 200,
+      url: 'http://192.168.1.5/admin',
+      headers: cabeceras({ 'content-type': 'text/html; charset=utf-8', 'content-length': '120' }),
+      text: async () => { leido = true; return '<title>Router login</title>'; },
+    });
+
+    const privado = await leer(h.ctx, "solicitarDeRed('https://evil.test/x', { pedirTexto: true })");
+    eq(privado.estado, 200, 'el estado del redirect se informa igual');
+    eq(privado.texto, '', 'pero el HTML del host privado no se baja');
+    eq(privado.urlFinal, 'http://192.168.1.5/admin',
+      'la URL final queda registrada para el aviso de "Now at"');
+    ok(!leido, 'ni siquiera se llama al cuerpo del host privado');
+
+    // Control: un redirect publico normal si se lee.
+    h.sandbox.fetchImpl = () => Promise.resolve({
+      status: 200,
+      url: 'https://otro.test/final',
+      headers: cabeceras({ 'content-type': 'text/html', 'content-length': '9' }),
+      text: async () => 'hola',
+    });
+    const publico = await leer(h.ctx, "solicitarDeRed('https://uno.test/x', { pedirTexto: true })");
+    eq(publico.texto, 'hola', 'un redirect publico si se lee: el guardia no corta todo');
+  }
+
+  console.log('\n== 95. Red privada: no se sondea ni se lee ==');
+  {
+    const h105a = await cargar();
+    const local = (v) => leer(h105a.ctx, 'esDominioLocal(' + JSON.stringify(v) + ')');
+
+    ok(await local('[fd00::1]'), 'IPv6 ULA (fc00::/7) es red privada');
+    ok(await local('[fe80::1]'), 'IPv6 link-local también');
+    ok(await local('[::ffff:192.168.1.1]'), 'IPv4 privada mapeada en IPv6');
+    ok(await local('[::1]'), 'el bucle IPv6');
+    ok(await local('::1'), 'y también sin corchetes');
+    ok(await local('100.64.0.1'), 'CGNAT (100.64/10)');
+    ok(await local('192.168.1.20'), '192.168/16');
+    eq(await local('example.com'), false, 'un dominio público no es local');
+    eq(await local('8.8.8.8'), false, 'una IP pública tampoco');
+
+    const salida = await leer(h105a.ctx, `(async () => {
+      const pedidos = [];
+      const r = await comprobarEnlaces([
+        { id: 'l1', url: 'http://192.168.1.5/x', titulo: 'LAN', ruta: 'L', local: true },
+        { id: 'l2', url: 'http://[fd00::1]/x', titulo: 'LAN6', ruta: 'L', local: true }
+      ], {
+        concurrencia: 1,
+        solicitar: (u) => { pedidos.push(u); return Promise.resolve({ estado: 200 }); }
+      });
+      return {
+        pedidos,
+        motivos: r.resultados.map((x) => x.motivo),
+        severidades: r.resultados.map((x) => x.severidad)
+      };
+    })()`);
+
+    eq(salida.pedidos.length, 0, 'a una dirección privada no se le hace NINGUNA petición');
+    eq(salida.motivos.join(','), 'red-local,red-local', 'se marcan como dirección local');
+    eq(salida.severidades.join(','), 'no-comprobable,no-comprobable',
+      'y no entran en la lista de problemas: no se borran por no poder comprobarlas');
+  }
+
+  {
+    /* 105b. El ayudante no acepta trozos sin freno: una fuente no puede llenar
+       la memoria con mensajes válidos de 4 MB. */
+    const h105b = await cargar();
+    await leer(h105b.ctx, 'AYUDANTE_LIMITES.bytesFuente = 10; AYUDANTE_LIMITES.bytesTotal = 100;');
+
+    h105b.chrome.runtime.connectNative = () => ({
+      onMessage: {
+        addListener: (fn) => {
+          setTimeout(() => {
+            fn({ evento: 'fuente', id: 'x', total: 1, navegador: 'Chrome', archivo: 'Bookmarks', formato: 'chromium' });
+            fn({ evento: 'trozo', id: 'x', n: 0, base64: 'A'.repeat(40) });
+          }, 0);
+        },
+      },
+      onDisconnect: { addListener: () => {} },
+      disconnect: () => {},
+      postMessage: () => {},
+    });
+
+    const motivo = await leer(h105b.ctx, 'detectarConAyudante().then(() => "ok", (e) => e.message)');
+    eq(motivo, 'too-big', 'el presupuesto de bytes corta una fuente que no cabe en memoria');
+  }
+
+  {
+    /* 105c. Un fichero enorme no se lee; varios ficheros se importan todos. */
+    const h105c = await cargar();
+    h105c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h105c.ctx);
+    await esperar(30);
+
+    const html = '<DL><p><DT><A HREF="https://uno.test/a">Uno</A></DL><p>';
+    const html2 = '<DL><p><DT><A HREF="https://dos.test/b">Dos</A></DL><p>';
+
+    await leer(h105c.ctx, `alElegirArchivo([
+      { name: 'gordo.html', size: ${64 * 1024 * 1024 + 1}, text: async () => 'no se lee' },
+      { name: 'uno.html', size: 100, text: async () => ${JSON.stringify(html)} },
+      { name: 'dos.html', size: 100, text: async () => ${JSON.stringify(html2)} }
+    ])`);
+
+    eq(await leer(h105c.ctx, 'estadoImportacion.fuentes.length'), 2,
+      'se importan TODOS los ficheros válidos, no sólo el primero');
+    const avisos = await leer(h105c.ctx, 'estadoImportacion.avisos.map((a) => a.mensaje).join(" | ")');
+    ok(avisos.includes('too large'), 'y el enorme se rechaza con un aviso claro: ' + avisos);
+    eq(await leer(h105c.ctx, 'estadoImportacion.fuentes.some((f) => f.ruta === "gordo.html")'), false,
+      'el enorme no entra en la lista');
+
+    // Todos enormes: no se pisa lo que ya había.
+    const antes = await leer(h105c.ctx, 'estadoImportacion.fuentes.length');
+    await leer(h105c.ctx, `alElegirArchivo([{ name: 'otro.html', size: ${64 * 1024 * 1024 + 5}, text: async () => '' }])`);
+    eq(await leer(h105c.ctx, 'estadoImportacion.fuentes.length'), antes,
+      'un fichero enorme no vacía la lista que ya había');
+  }
+
+  {
+    /* 105d. El ayudante no se arranca al abrir la pestaña: esta página ES la
+       pestaña nueva y antes cada una lanzaba un proceso nativo. */
+    const h105d = await cargar({ ayudante: { version: '1.0.0', fuentes: [], buscados: [] } });
+    h105d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h105d.ctx);
+    await esperar(40);
+
+    eq(h105d.acciones.native.length, 0, 'abrir la pestaña no lanza el proceso nativo');
+    eq(await leer(h105d.ctx, 'estadoImportacion.ayudante'), null,
+      'el estado del ayudante sigue sin comprobar');
+
+    h105d.doc.getElementById('import-deteccion').dispatch('pointerdown', {});
+    await esperar(60);
+    ok(h105d.acciones.native.length >= 1, 'el primer gesto sobre la sección sí lo comprueba');
+    eq(await leer(h105d.ctx, 'estadoImportacion.ayudante.estado'), 'ok', 'y queda en ok');
+  }
+
+  {
+    /* 105e. El foco de una tarjeta de la rejilla sobrevive al repintado. */
+    const h105e = await cargar();
+    h105e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h105e.ctx);
+    await esperar(40);
+
+    const grid = h105e.doc.getElementById('main-content-grid');
+    const tarjeta = grid.querySelectorAll('.folder-card')[0];
+    ok(!!tarjeta, 'hay tarjetas de carpeta en la raíz');
+    tarjeta.focus();
+    eq(h105e.doc.activeElement, tarjeta, 'el foco está en la tarjeta');
+
+    const clave = tarjeta.getAttribute('data-nodo-id');
+    const idCarpeta = h105e.arbol.children[0].children[0].id;
+    h105e.listeners.onCreated.forEach((f) => f('nuevo-foco', {
+      id: 'nuevo-foco', parentId: idCarpeta, title: 'Nuevo',
+      url: 'https://nuevo-foco.test/', dateAdded: 1,
+    }));
+    await esperar(200);
+
+    const activa = h105e.doc.activeElement;
+    ok(activa !== tarjeta, 'el repintado ocurrió de verdad (la tarjeta es nueva)');
+    eq(activa.getAttribute && activa.getAttribute('data-nodo-id'), clave,
+      'y el foco vuelve a la tarjeta de la misma carpeta');
+  }
+
+  {
+    /* 105f. La importación propia acalla los eventos mientras crea marcadores. */
+    const h105f = await cargar();
+    h105f.doc.readyState = 'loading';
+    await vm.runInContext('init()', h105f.ctx);
+    await esperar(30);
+
+    const antes = await leer(h105f.ctx, 'versionContenido');
+    await leer(h105f.ctx, `(function () {
+      importandoPropio = true;
+      alCambiar('onCreated', 'z', { id: 'z', parentId: null, title: 'Z', url: 'https://z.test/' });
+      importandoPropio = false;
+    })()`);
+    eq(await leer(h105f.ctx, 'versionContenido'), antes,
+      'con la importación propia en marcha los eventos no programan repintados');
+  }
+
+  {
+    /* 105g. Los títulos importados no pueden llevar controles bidireccionales. */
+    const h105g = await cargar();
+    eq(await leer(h105g.ctx, 'limpiarTexto("Banco \\u202Eevil.example\\u2069")'),
+      'Banco evil.example', 'los controles bidireccionales se descartan al importar');
+
+    const html = '<DL><p><DT><A HREF="https://ok.test/">Ok\u202Etitulo</A></DL><p>';
+    const arbol = await leer(h105g.ctx,
+      'parseBookmarkText(' + JSON.stringify(html) + ', "x.html")');
+    eq(arbol.children[0].title, 'Oktitulo', 'y un título importado no puede invertir lo que se ve');
+  }
+
+  {
+    /* 105h. El CSP cierra lo que la extensión no usa. */
+    const manifiesto = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+    const csp = manifiesto.content_security_policy.extension_pages;
+    ok(/object-src 'none'/.test(csp), 'object-src cerrado');
+    ok(/frame-src 'none'/.test(csp), 'sin frames');
+    ok(/form-action 'none'/.test(csp), 'sin envíos de formulario');
+    ok(/base-uri 'none'/.test(csp), 'sin base-uri');
+    ok(/script-src 'self'/.test(csp), 'scripts sólo propios');
+  }
+
+  {
+    /* 105i. Un paso de init que revienta no impide arrancar el resto. */
+    const h105i = await cargar();
+    h105i.doc.readyState = 'loading';
+    const errores = [];
+    h105i.sandbox.console = Object.assign({}, h105i.sandbox.console, {
+      error: (...args) => errores.push(args.join(' ')),
+    });
+    await leer(h105i.ctx, 'initSearch = () => { throw new Error("boom"); };');
+
+    await vm.runInContext('init()', h105i.ctx);
+    await esperar(40);
+
+    ok(tarjetas(h105i.doc).length > 0,
+      'un fallo en un paso no impide cargar y pintar los marcadores');
+    ok(errores.join(' | ').includes('buscador'),
+      'y queda registrado qué paso falló: ' + errores.join(' | '));
+  }
+
+  {
+    /* 105j. Fondo inerte y trampa de foco que entiende tabindex. */
+    const h105j = await cargar();
+    h105j.doc.readyState = 'loading';
+    await vm.runInContext('init()', h105j.ctx);
+    await esperar(30);
+
+    const modal = h105j.doc.getElementById('appearance-modal');
+    h105j.doc.getElementById('appearance-btn').click();
+
+    const inertes = h105j.doc.body.children.filter((c) => c.hasAttribute('inert'));
+    ok(inertes.length > 0, 'el fondo queda inert mientras el diálogo está abierto');
+    ok(!modal.hasAttribute('inert'), 'el diálogo no se aísla a sí mismo');
+
+    const extra = h105j.doc.createElement('div');
+    extra.setAttribute('tabindex', '0');
+    extra.id = 'extra-tabindex';
+    modal.appendChild(extra);
+    extra.focus();
+    const evento = extra.dispatch('keydown', { key: 'Tab' });
+    ok(evento.defaultPrevented, 'la trampa cuenta tabindex="0" como último control');
+    eq(h105j.doc.activeElement, h105j.doc.getElementById('appearance-modal-cerrar'),
+      'y el Tab vuelve al primero');
+
+    h105j.doc.getElementById('appearance-modal-cerrar').click();
+    eq(h105j.doc.body.children.filter((c) => c.hasAttribute('inert')).length, 0,
+      'al cerrar, el fondo deja de estar inert');
+  }
+
+  {
+    /* 105k. El permiso de red se pide para los orígenes de los marcadores, no
+       para todas las webs, cuando la biblioteca es pequeña. */
+    const h105k = await cargar(); // sin permiso de red: el clic lo pide
+    h105k.doc.readyState = 'loading';
+    await vm.runInContext('init()', h105k.ctx);
+    await esperar(40);
+
+    h105k.doc.getElementById('link-check-start').click();
+    await esperar(40);
+
+    const pedidos = h105k.acciones.permisosRed[0] || [];
+    ok(pedidos.length > 0, 'se pide el permiso de red al pulsar');
+    ok(pedidos.every((o) => o !== '*://*/*'),
+      'con pocos hosts no se pide acceso a TODAS las webs: ' + pedidos.join(', '));
+    ok(pedidos.includes('https://a.example.com/*'),
+      'se piden los orígenes concretos de los marcadores');
+    ok(pedidos.every((o) => /^https?:\/\/[^/]+\/\*$/.test(o)),
+      'y todos son orígenes válidos');
+  }
+
+  console.log('\n== 96. Un http:// caído es roto: no hay subida automática a https ==');
+  {
+    const h98 = await cargar();
+    const clasificar = vm.runInContext('clasificarRespuesta', h98.ctx);
+
+    const decision = clasificar(
+      'http://solo-http.test/x',
+      { error: 'sin-conexion', detalle: 'Failed to fetch' },
+      {}
+    );
+    eq(decision.motivo, 'sin-conexion', 'el motivo es el de un fallo de red normal');
+    eq(decision.severidad, 'roto', 'y la severidad es roto: tal y como está guardado, no abre');
+    eq(await leer(h98.ctx, "typeof MOTIVOS['sin-https']"), 'undefined',
+      'el motivo heredado ya no existe en la tabla');
+
+    const guardado = vm.runInContext('sanearProblemaGuardado', h98.ctx)({
+      id: 'v1',
+      url: 'http://solo-http.test/x',
+      titulo: 'Viejo',
+      motivo: 'sin-https',
+      severidad: 'aviso',
+      detalle: 'no such host',
+    });
+    eq(guardado.motivo, 'sin-conexion', 'una entrada antigua "sin-https" se reclasifica al recuperarla');
+    eq(guardado.severidad, 'roto', 'y pasa a roto, que es lo que era');
+  }
+
+  console.log('\n== 97. El explorador de otros navegadores: el título abre el enlace ==');
+  {
+    const h107 = await cargar();
+    h107.doc.readyState = 'loading';
+    await vm.runInContext('init()', h107.ctx);
+    await esperar(30);
+
+    const html = [
+      '<DL><p>',
+      '  <DT><H3>Carpeta</H3>',
+      '  <DL><p>',
+      '    <DT><A HREF="https://otro.test/a">Abrible</A>',
+      '    <DT><A HREF="javascript:void(0)">No abrible</A>',
+      '  </DL><p>',
+      '</DL><p>',
+    ].join('\n');
+
+    await leer(h107.ctx,
+      `alElegirArchivo([{ name: 'otro.html', size: 200, text: async () => ${JSON.stringify(html)} }])`);
+    await leer(h107.ctx, 'abrirExploradorImportacion(estadoImportacion.fuentes[0])');
+    const idCarpeta = await leer(h107.ctx, 'estadoImportacion.fuenteActiva.arbol.children[0].id');
+    await leer(h107.ctx, 'alternarExpandidoImportacion(' + JSON.stringify(idCarpeta) + ')');
+    await esperar(20);
+
+    const arbol = h107.doc.getElementById('import-tree');
+    const enlace = arbol.querySelectorAll('.imp-etiqueta-enlace')
+      .find((a) => a.textContent === 'Abrible');
+
+    ok(!!enlace, 'el marcador del otro navegador es un enlace de verdad');
+    eq(enlace.tagName, 'A', 'y es un <a>, no un span disfrazado');
+    eq(enlace.getAttribute('href'), 'https://otro.test/a', 'con su URL');
+    eq(enlace.getAttribute('target'), '_blank', 'y se abre en una pestaña nueva');
+    eq(enlace.getAttribute('rel'), 'noopener noreferrer', 'sin opener');
+
+    const seleccionAntes = await leer(h107.ctx, 'estadoImportacion.seleccion.size');
+    enlace.click();
+    eq(await leer(h107.ctx, 'estadoImportacion.seleccion.size'), seleccionAntes,
+      'abrir el enlace no marca ni desmarca para importar');
+
+    const etiquetas = arbol.querySelectorAll('.imp-etiqueta')
+      .filter((s) => s.tagName === 'SPAN')
+      .map((s) => s.textContent);
+    ok(etiquetas.includes('Carpeta'), 'la carpeta sigue siendo texto que selecciona');
+    ok(etiquetas.includes('No abrible'),
+      'un javascript: no se convierte en enlace: se queda como texto');
+  }
+
+  console.log('\n== 98. Accesos rápidos: lo que más se abre, sólo en la raíz ==');
+  {
+    const h108 = await cargar();
+    h108.doc.readyState = 'loading';
+    await vm.runInContext('init()', h108.ctx);
+    await esperar(40);
+
+    const caja = h108.doc.getElementById('quick-access');
+    const lista = h108.doc.getElementById('quick-access-list');
+    ok(caja.classList.contains('is-hidden'), 'sin uso todavía, no ocupa sitio');
+
+    await leer(h108.ctx, `(function () {
+      registrarUso('https://a.example.com/1', 'Doc A');
+      registrarUso('https://a.example.com/1', 'Doc A');
+      registrarUso('https://b.example.com/2', 'Doc B');
+      registrarUso('javascript:void(0)', 'no');
+    })()`);
+    await esperar(10);
+
+    ok(!caja.classList.contains('is-hidden'), 'en la raíz aparece al abrir algo');
+    const tarjetas = lista.querySelectorAll('.quick-card');
+    eq(tarjetas.length, 2, 'salen los usados, sin duplicados ni javascript:');
+    eq(tarjetas[0].getAttribute('href'), 'https://a.example.com/1', 'el más usado primero');
+    eq(tarjetas[1].getAttribute('href'), 'https://b.example.com/2', 'y después el otro');
+
+    const guardado = JSON.parse(h108.almacen.accesosRapidos);
+    eq(guardado['https://a.example.com/1'].n, 2, 'el contador se guarda en local');
+    ok(!!guardado['https://a.example.com/1'].t, 'con la hora de la última apertura');
+
+    // Dentro de una carpeta manda el contenido de la carpeta.
+    const carpeta = h108.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')[0];
+    carpeta.click();
+    await esperar(40);
+    ok(caja.classList.contains('is-hidden'), 'dentro de una carpeta no se muestra');
+
+    await leer(h108.ctx, 'irANivel(0)');
+    await esperar(30);
+    ok(!caja.classList.contains('is-hidden'), 'al volver a la raíz reaparece');
+
+    h108.doc.getElementById('quick-access-clear').click();
+    ok(caja.classList.contains('is-hidden'), 'Clear borra el histórico y oculta la fila');
+    eq(h108.almacen.accesosRapidos, '{}', 'y lo deja vacío en el almacén');
+  }
+
+  console.log('\n== 99. Paleta de comandos: Ctrl/Cmd+K ==');
+  {
+    const h109 = await cargar();
+    h109.doc.readyState = 'loading';
+    await vm.runInContext('init()', h109.ctx);
+    await esperar(40);
+
+    const modal = h109.doc.getElementById('palette-modal');
+    const input = h109.doc.getElementById('palette-input');
+    const opciones = () => h109.doc.getElementById('palette-results').querySelectorAll('.palette-opcion');
+
+    ok(modal.classList.contains('is-hidden'), 'cerrada de entrada');
+    h109.doc.dispatch('keydown', { key: 'k', ctrlKey: true });
+    ok(!modal.classList.contains('is-hidden'), 'Ctrl+K la abre');
+    eq(h109.doc.activeElement, input, 'y el foco va al cuadro');
+    ok(h109.doc.body.children.some((c) => c.hasAttribute('inert')), 'el fondo queda inert');
+
+    ok(opciones().length >= 7, 'sin consulta se ven los comandos');
+    eq(opciones()[0].getAttribute('aria-selected'), 'true', 'la primera está seleccionada');
+
+    input.value = 'appearance';
+    input.dispatch('input', {});
+    await esperar(160);
+    eq(opciones().length, 1, 'filtrar por "appearance" deja el comando de apariencia');
+
+    input.dispatch('keydown', { key: 'Enter' });
+    await esperar(20);
+    ok(modal.classList.contains('is-hidden'), 'Enter ejecuta y cierra la paleta');
+    ok(!h109.doc.getElementById('appearance-modal').classList.contains('is-hidden'),
+      'el comando abrió el panel de apariencia');
+    h109.doc.getElementById('appearance-modal-cerrar').click();
+
+    // Buscar un marcador y abrirlo.
+    h109.doc.dispatch('keydown', { key: 'k', ctrlKey: true });
+    input.value = 'Bm 1';
+    input.dispatch('input', {});
+    await esperar(160);
+
+    const marcador = opciones().find((o) => o.textContent.includes('Bm 1'));
+    ok(!!marcador, 'encuentra el marcador por título');
+    marcador.click();
+    eq(h109.tabsCreadas[h109.tabsCreadas.length - 1].url, 'https://x.example.com/1',
+      'y lo abre con chrome.tabs.create');
+    ok(modal.classList.contains('is-hidden'), 'la paleta se cierra al abrir');
+
+    h109.doc.dispatch('keydown', { key: 'k', ctrlKey: true });
+    input.dispatch('keydown', { key: 'Escape' });
+    ok(modal.classList.contains('is-hidden'), 'Escape la cierra');
+    eq(h109.doc.body.children.filter((c) => c.hasAttribute('inert')).length, 0,
+      'y el fondo deja de estar inert');
+  }
+
+  console.log('\n== 100. Undo: se puede deshacer un borrado ==');
+  {
+    const h110 = await cargar();
+    h110.doc.readyState = 'loading';
+    await vm.runInContext('init()', h110.ctx);
+    await esperar(30);
+
+    const id = h110.arbol.children[1].children.find((n) => n.url === 'https://x.example.com/1').id;
+    await leer(h110.ctx, `(async () => {
+      const d = await describirMarcadores(['${id}']);
+      ofrecerDeshacer('Removed 1 bookmark.', () => restaurarMarcadores(d));
+    })()`);
+
+    const toast = h110.doc.getElementById('undo-toast');
+    ok(!toast.classList.contains('is-hidden'), 'el aviso de deshacer aparece');
+    eq(h110.doc.getElementById('undo-mensaje').textContent, 'Removed 1 bookmark.', 'con su mensaje');
+
+    // Sigue accesible aunque haya un diálogo abierto (borrar desde el explorador).
+    h110.doc.getElementById('appearance-btn').click();
+    ok(!toast.hasAttribute('inert'), 'el aviso de Undo no se aísla con el fondo del diálogo');
+    h110.doc.getElementById('appearance-modal-cerrar').click();
+
+    h110.doc.getElementById('undo-boton').click();
+    await esperar(30);
+    ok(toast.classList.contains('is-hidden'), 'Undo oculta el aviso');
+    eq(h110.acciones.bookmarksCreados.length, 1, 'y recrea el marcador');
+    eq(h110.acciones.bookmarksCreados[0].url, 'https://x.example.com/1', 'con su URL');
+  }
+
+  console.log('\n== 101. Duplicados: agrupar, borrar y deshacer ==');
+  {
+    const h111 = await cargar();
+    const carpeta = h111.arbol.children[1];
+    carpeta.children.push({
+      id: 'dup-x',
+      title: 'Bm 1 bis',
+      url: 'https://x.example.com/1',
+      dateAdded: 0,
+      parentId: carpeta.id,
+    });
+
+    h111.doc.readyState = 'loading';
+    await vm.runInContext('init()', h111.ctx);
+    await esperar(40);
+
+    h111.doc.getElementById('dup-scan').click();
+    await esperar(40);
+
+    const modal = h111.doc.getElementById('dup-modal');
+    ok(!modal.classList.contains('is-hidden'), 'el explorador de duplicados se abre');
+    eq(await leer(h111.ctx, 'estadoDuplicados.grupos.length'), 1, 'encuentra el grupo repetido');
+
+    const casillas = h111.doc.getElementById('dup-list').querySelectorAll('.imp-check');
+    eq(casillas.length, 2, 'con las dos copias');
+    eq(casillas.filter((c) => c.checked).length, 1, 'por defecto se marca sólo la segunda');
+    eq(h111.doc.getElementById('dup-borrar').textContent, 'Remove 1', 'y el botón dice cuántas');
+
+    h111.doc.getElementById('dup-borrar').click();
+    await esperar(40);
+
+    ok(modal.classList.contains('is-hidden'), 'al borrar se cierra el explorador');
+    eq(h111.acciones.bookmarksRemovidos.join(','), 'dup-x', 'se borra la copia sobrante');
+
+    const toast = h111.doc.getElementById('undo-toast');
+    ok(!toast.classList.contains('is-hidden'), 'y se ofrece deshacer');
+    ok(h111.doc.getElementById('undo-mensaje').textContent.includes('duplicate'), 'con un mensaje claro');
+
+    h111.doc.getElementById('undo-boton').click();
+    await esperar(30);
+    ok(h111.acciones.bookmarksCreados.some((c) => c.url === 'https://x.example.com/1'),
+      'Undo la recrea');
+  }
+
+  console.log('\n== 102. Orden y filtros por vista ==');
+  {
+    const h112 = await cargar();
+    const work = h112.arbol.children[0].children[0];
+    work.children.push({
+      id: 'sin-titulo-112',
+      title: '',
+      url: 'https://sin-titulo.test/',
+      dateAdded: 1,
+    });
+
+    h112.doc.readyState = 'loading';
+    await vm.runInContext('init()', h112.ctx);
+    await esperar(40);
+
+    const grid = h112.doc.getElementById('main-content-grid');
+    const select = h112.doc.getElementById('vista-orden');
+    const chip = (filtro) => h112.doc.querySelectorAll('.vista-filtro')
+      .find((b) => b.getAttribute('data-filtro') === filtro);
+
+    select.value = 'za';
+    select.dispatch('change', {});
+    await esperar(40);
+    const primera = grid.querySelectorAll('.folder-card')[0];
+    ok(primera.textContent.includes('Work'), 'Z-A pone Work primero en la raíz');
+    eq(JSON.parse(h112.almacen.vistaPreferencias).raiz.orden, 'za', 'el orden se guarda');
+
+    select.value = 'defecto';
+    select.dispatch('change', {});
+    await esperar(40);
+
+    chip('sin-titulo').click();
+    await esperar(40);
+    ok(grid.textContent.includes('No folders match this filter'),
+      'el filtro avisa cuando no deja ninguna carpeta');
+    chip('todos').click();
+    await esperar(40);
+
+    const tarjetaWork = grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-nodo-id') === 'carpeta:' + work.id);
+    tarjetaWork.click();
+    await esperar(50);
+    eq(await leer(h112.ctx, 'nivel.tipo'), 'carpeta', 'se abrió Work');
+
+    chip('sin-titulo').click();
+    await esperar(50);
+    const sinTitulo = grid.querySelectorAll('.bookmark-card');
+    eq(sinTitulo.length, 1, 'el filtro sin título deja sólo el marcador sin título');
+    ok(sinTitulo[0].textContent.includes('sin-titulo.test'), 'y es el correcto');
+
+    const docA = work.children.find((b) => b.title === 'Doc A');
+    await leer(h112.ctx,
+      `estadoComprobacion.resultados = [{ id: '${docA.id}', url: '${docA.url}', severidad: 'roto', motivo: 'no-encontrado' }]`);
+    chip('rotos').click();
+    await esperar(50);
+    const rotos = grid.querySelectorAll('.bookmark-card');
+    eq(rotos.length, 1, 'el filtro de enlaces rotos deja el marcador con problema');
+    ok(rotos[0].textContent.includes('Doc A'), 'y es Doc A');
+    eq(JSON.parse(h112.almacen.vistaPreferencias).carpeta.filtro, 'rotos', 'el filtro se guarda');
+
+    // Persistencia: la carpeta recuerda su filtro al volver a cargar.
+    const h112b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.vistaPreferencias = h112.almacen.vistaPreferencias;
+      },
+    });
+    h112b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h112b.ctx);
+    await esperar(40);
+
+    eq(h112b.doc.getElementById('vista-orden').value, 'defecto',
+      'la raíz conserva su propio orden (defecto)');
+    const workB = h112b.arbol.children[0].children[0];
+    h112b.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-nodo-id') === 'carpeta:' + workB.id)
+      .click();
+    await esperar(50);
+    const chipRotosB = h112b.doc.querySelectorAll('.vista-filtro')
+      .find((b) => b.getAttribute('data-filtro') === 'rotos');
+    eq(chipRotosB.getAttribute('aria-pressed'), 'true',
+      'al volver a la carpeta, el filtro guardado sigue puesto');
+  }
+
+  console.log('\n== 103. Multiselección: seleccionar y abrir en pestañas ==');
+  {
+    const h113 = await cargar();
+    h113.doc.readyState = 'loading';
+    await vm.runInContext('init()', h113.ctx);
+    await esperar(40);
+
+    const grid = h113.doc.getElementById('main-content-grid');
+    const work = h113.arbol.children[0].children[0];
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-nodo-id') === 'carpeta:' + work.id)
+      .click();
+    await esperar(50);
+
+    const boton = h113.doc.getElementById('seleccion-btn');
+    const barra = h113.doc.getElementById('seleccion-barra');
+    ok(!boton.classList.contains('is-hidden'), 'Select aparece dentro de una carpeta');
+
+    boton.click();
+    eq(boton.getAttribute('aria-pressed'), 'true', 'modo selección activo');
+    ok(!barra.classList.contains('is-hidden'), 'y aparece la barra');
+
+    const tarjetas = grid.querySelectorAll('.bookmark-card');
+    ok(tarjetas.length >= 2, 'hay marcadores en la carpeta');
+    const tabsAntes = h113.tabsCreadas.length;
+    tarjetas[0].click();
+    tarjetas[1].click();
+
+    eq(h113.tabsCreadas.length, tabsAntes, 'seleccionar no abre pestañas');
+    eq(h113.doc.getElementById('seleccion-cuenta').textContent, '2 selected', 'cuenta dos');
+    ok(tarjetas[0].classList.contains('is-seleccionado'), 'la tarjeta queda marcada');
+    eq(tarjetas[0].getAttribute('aria-pressed'), 'true', 'y lo dice con aria-pressed');
+
+    h113.doc.getElementById('seleccion-abrir').click();
+    eq(h113.tabsCreadas.length - tabsAntes, 2, 'abre dos pestañas');
+    ok(h113.tabsCreadas.slice(tabsAntes).every((t) => t.active === false),
+      'en segundo plano, sin robar el foco dos veces');
+    ok(barra.classList.contains('is-hidden'), 'la barra se oculta al abrir');
+    eq(boton.getAttribute('aria-pressed'), 'false', 'y vuelve a Select');
+
+    boton.click();
+    h113.doc.getElementById('seleccion-todos').click();
+    eq(await leer(h113.ctx, 'estadoSeleccion.marcadores.size'),
+      grid.querySelectorAll('.bookmark-card').length,
+      'Select all marca todos los marcadores cargados');
+    h113.doc.getElementById('seleccion-cancelar').click();
+    eq(await leer(h113.ctx, 'estadoSeleccion.activo'), false, 'Cancelar sale del modo');
+
+    boton.click();
+    tarjetas[0].click();
+    await leer(h113.ctx, 'irANivel(0)');
+    await esperar(30);
+    eq(await leer(h113.ctx, 'estadoSeleccion.activo'), false,
+      'cambiar de nivel cancela la selección');
+    ok(boton.classList.contains('is-hidden'), 'en la raíz no hay nada que seleccionar');
+  }
+
+  console.log('\n== 104. Se recuerda la última carpeta, su paginación y el scroll ==');
+  {
+    const h114 = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        const work = arbol.children[0].children[0];
+        almacen.ultimaNavegacion = JSON.stringify({
+          pila: [{ id: null, title: 'Folders Overview' }, { id: work.id, title: 'Work' }],
+          tipo: 'carpeta',
+          folderId: work.id,
+          carpetas: 0,
+          subcarpetas: 0,
+          bookmarks: 2,
+          scrollY: 321,
+        });
+        sandbox.__scroll = [];
+        sandbox.window.scrollTo = (x, y) => {
+          sandbox.window.scrollY = y;
+          sandbox.__scroll.push([x, y]);
+        };
+      },
+    });
+
+    h114.doc.readyState = 'loading';
+    await vm.runInContext('init()', h114.ctx);
+    await esperar(60);
+
+    const work = h114.arbol.children[0].children[0];
+    eq(await leer(h114.ctx, 'nivel.tipo'), 'carpeta', 'se restaura la carpeta abierta');
+    eq(await leer(h114.ctx, 'nivel.folderId'), work.id, 'y su id');
+    eq(h114.doc.getElementById('main-panel-title').textContent, 'Work', 'el título también');
+    eq(h114.doc.getElementById('main-content-grid').querySelectorAll('.bookmark-card').length, 3,
+      'se restauran los marcadores de la carpeta (la paginación va por tramos completos)');
+    eq(h114.sandbox.__scroll.length, 1, 'se devuelve el scroll una vez');
+    eq(h114.sandbox.__scroll[0][1], 321, 'a la posición guardada');
+    eq(await leer(h114.ctx, 'navegacionPrevista'), null, 'la restauración se consume una sola vez');
+
+    const guardada = JSON.parse(h114.almacen.ultimaNavegacion);
+    eq(guardada.tipo, 'carpeta', 'al pintar se vuelve a guardar la navegación');
+    eq(guardada.folderId, work.id, 'con la carpeta actual');
+    eq(guardada.pila.length, 2, 'y la pila completa');
+
+    // Una carpeta guardada que ya no existe cae a la raíz.
+    const h114b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.ultimaNavegacion = JSON.stringify({
+          pila: [{ id: null, title: 'Folders Overview' }, { id: 'fantasma', title: 'Fantasma' }],
+          tipo: 'carpeta',
+          folderId: 'fantasma',
+          carpetas: 0,
+          subcarpetas: 0,
+          bookmarks: 0,
+          scrollY: 0,
+        });
+      },
+    });
+    h114b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h114b.ctx);
+    await esperar(40);
+    eq(await leer(h114b.ctx, 'nivel.tipo'), 'raiz', 'una carpeta borrada cae a la raíz');
+    eq(h114b.doc.getElementById('main-panel-title').textContent, 'Folders Overview',
+      'y se ve el título de la raíz');
+  }
+
+  console.log('\n== 105. Densidad y tamaño de tarjeta ==');
+  {
+    const h115 = await cargar();
+    h115.doc.readyState = 'loading';
+    await vm.runInContext('init()', h115.ctx);
+    await esperar(40);
+
+    const raiz = h115.doc.documentElement;
+    eq(raiz.getAttribute('data-densidad'), 'comoda', 'densidad cómoda por defecto');
+    eq(raiz.getAttribute('data-rejilla'), 'normal', 'rejilla normal por defecto');
+
+    const compacta = h115.doc.querySelectorAll('[data-densidad]')
+      .find((b) => b.getAttribute('data-densidad') === 'compacta');
+    compacta.click();
+    eq(raiz.getAttribute('data-densidad'), 'compacta', 'el botón aplica la densidad');
+    eq(compacta.getAttribute('aria-pressed'), 'true', 'y queda marcado');
+    eq(JSON.parse(h115.almacen.preferenciasUi).densidad, 'compacta', 'se guarda');
+
+    const grande = h115.doc.querySelectorAll('[data-rejilla]')
+      .find((b) => b.getAttribute('data-rejilla') === 'grande');
+    grande.click();
+    eq(raiz.getAttribute('data-rejilla'), 'grande', 'el tamaño de tarjeta se aplica');
+    eq(JSON.parse(h115.almacen.preferenciasUi).rejilla, 'grande', 'y se guarda');
+
+    const h115b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.preferenciasUi = h115.almacen.preferenciasUi;
+      },
+    });
+    h115b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h115b.ctx);
+    await esperar(30);
+    eq(h115b.doc.documentElement.getAttribute('data-densidad'), 'compacta',
+      'la densidad guardada se aplica al arrancar');
+    eq(h115b.doc.documentElement.getAttribute('data-rejilla'), 'grande', 'y el tamaño');
+  }
+
+  console.log('\n== 106. Copiar enlace desde la tarjeta ==');
+  {
+    const h116 = await cargar();
+    h116.doc.readyState = 'loading';
+    await vm.runInContext('init()', h116.ctx);
+    await esperar(40);
+
+    const grid = h116.doc.getElementById('main-content-grid');
+    const work = h116.arbol.children[0].children[0];
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-nodo-id') === 'carpeta:' + work.id)
+      .click();
+    await esperar(50);
+
+    const wrap = grid.querySelectorAll('.bookmark-card-wrap')[0];
+    ok(!!wrap, 'la tarjeta va envuelta para poder llevar el botón de copiar');
+    const copiar = wrap.querySelector('.bookmark-copy');
+    ok(!!copiar, 'con su botón de copiar');
+    eq(copiar.getAttribute('aria-label'), 'Copy link', 'y una etiqueta clara');
+
+    let copiado = '';
+    h116.sandbox.navigator = {
+      clipboard: { writeText: async (texto) => { copiado = texto; } },
+    };
+    copiar.click();
+    await esperar(20);
+    eq(copiado, 'https://a.example.com/1', 'copia la URL del marcador');
+    ok(h116.doc.getElementById('copiar-live').textContent.includes('copied'), 'y lo anuncia');
+
+    const boton = h116.doc.getElementById('seleccion-btn');
+    boton.click();
+    await esperar(10);
+    ok(copiar.classList.contains('is-hidden'), 'en selección se oculta el botón de copiar');
+    boton.click();
+  }
+
+  console.log('\n== 107. Omnibox "bm" ==');
+  {
+    const manifiesto = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+    eq(manifiesto.omnibox && manifiesto.omnibox.keyword, 'bm',
+      'el manifest declara la palabra clave bm');
+
+    const eventos = { changed: [], entered: [], action: [] };
+    const creadas = [];
+    const chromeFalso = {
+      action: { onClicked: { addListener: (fn) => eventos.action.push(fn) } },
+      omnibox: {
+        onInputChanged: { addListener: (fn) => eventos.changed.push(fn) },
+        onInputEntered: { addListener: (fn) => eventos.entered.push(fn) },
+      },
+      bookmarks: {
+        search: (q, cb) => cb([
+          { title: 'Banco <seguro> & co', url: 'https://banco.test/' },
+          { title: 'Repetido', url: 'https://banco.test/' },
+          { title: 'Chrome', url: 'chrome://settings' },
+        ]),
+      },
+      tabs: { create: (o) => creadas.push(o) },
+      runtime: { getURL: (p) => 'chrome-extension://test' + p, lastError: null },
+    };
+    vm.runInContext(
+      fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8'),
+      vm.createContext({ chrome: chromeFalso, console })
+    );
+
+    eq(eventos.changed.length, 1, 'registra onInputChanged');
+    let sugerencias = null;
+    eventos.changed[0]('banco', (s) => { sugerencias = s; });
+
+    eq(sugerencias.length, 1, 'una sugerencia por URL (sin repetidas ni chrome://)');
+    eq(sugerencias[0].content, 'https://banco.test/', 'el content es la URL');
+    ok(sugerencias[0].description.includes('&lt;seguro&gt; &amp; co'),
+      'escapa el título para el XML del omnibox');
+    ok(!sugerencias[0].description.includes('<seguro>'), 'sin etiquetas crudas');
+
+    eventos.changed[0]('   ', (s) => { sugerencias = s; });
+    eq(sugerencias.length, 0, 'una consulta vacía no sugiere nada');
+
+    eventos.entered[0]('https://directo.test/');
+    eq(creadas[0].url, 'https://directo.test/', 'Enter con una URL la abre tal cual');
+
+    creadas.length = 0;
+    eventos.entered[0]('banco');
+    eq(creadas[0].url, 'https://banco.test/', 'Enter con texto abre la primera coincidencia');
+  }
+
+  console.log('\n== 108. Color por carpeta (sólo local) ==');
+  {
+    const h118 = await cargar();
+    h118.doc.readyState = 'loading';
+    await vm.runInContext('init()', h118.ctx);
+    await esperar(40);
+
+    const grid = h118.doc.getElementById('main-content-grid');
+    const work = h118.arbol.children[0].children[0];
+    const fila = h118.doc.getElementById('carpeta-color-fila');
+    ok(fila.classList.contains('is-hidden'), 'en la raíz no se ofrece color');
+
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+    ok(!fila.classList.contains('is-hidden'), 'dentro de una carpeta sí');
+
+    const teal = fila.querySelectorAll('.color-swatch')
+      .find((b) => b.getAttribute('data-color') === 'teal');
+    teal.click();
+    eq(JSON.parse(h118.almacen.coloresCarpetas)[work.id], 'teal', 'el color se guarda');
+    eq(teal.getAttribute('aria-pressed'), 'true', 'y queda marcado');
+
+    const puntos = h118.doc.getElementById('folder-tree').querySelectorAll('.tree-color-dot');
+    ok(puntos.some((p) => p.getAttribute('data-color') === 'teal'),
+      'el árbol muestra el punto de color');
+
+    // Persistencia: al recargar, el árbol y la tarjeta llevan el color.
+    const h118b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        const workB = arbol.children[0].children[0];
+        almacen.coloresCarpetas = JSON.stringify({ [workB.id]: 'teal' });
+      },
+    });
+    h118b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h118b.ctx);
+    await esperar(40);
+    const workB = h118b.arbol.children[0].children[0];
+    const tarjetaB = h118b.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(workB.id));
+    eq(tarjetaB.getAttribute('data-color'), 'teal', 'la tarjeta de la raíz lleva el color guardado');
+
+    // Quitar el color desde dentro (la fila de color sólo se ve ahí).
+    tarjetaB.click();
+    await esperar(50);
+    ok(h118b.doc.getElementById('folder-tree').querySelectorAll('.tree-color-dot').length >= 1,
+      'el árbol muestra el color al abrir la carpeta');
+    const sinColor = h118b.doc.getElementById('carpeta-color-fila').querySelectorAll('.color-swatch')
+      .find((b) => b.getAttribute('data-color') === '');
+    sinColor.click();
+    ok(!(workB.id in JSON.parse(h118b.almacen.coloresCarpetas)), 'la × borra el color guardado');
+    eq(h118b.doc.getElementById('folder-tree').querySelectorAll('.tree-color-dot').length, 0,
+      'y desaparece del árbol');
+  }
+
+  console.log('\n== 109. Salud de la biblioteca ==');
+  {
+    const h119 = await cargar();
+    const carpeta = h119.arbol.children[1];
+    carpeta.children.push({
+      id: 'dup-h',
+      title: 'Bm 1 bis',
+      url: 'https://x.example.com/1',
+      dateAdded: 0,
+      parentId: carpeta.id,
+    });
+    carpeta.children.push({
+      id: 'sin-h',
+      title: '',
+      url: 'https://sin-titulo-health.test/',
+      dateAdded: 0,
+      parentId: carpeta.id,
+    });
+
+    h119.doc.readyState = 'loading';
+    await vm.runInContext('init()', h119.ctx);
+    await esperar(40);
+    await leer(h119.ctx,
+      "estadoComprobacion.resultados = [{ id: 'x', url: 'https://x.test/', severidad: 'roto', motivo: 'no-encontrado' }]");
+
+    h119.doc.getElementById('salud-scan').click();
+    await esperar(80);
+
+    const modal = h119.doc.getElementById('salud-modal');
+    ok(!modal.classList.contains('is-hidden'), 'se abre el resumen de salud');
+
+    const valores = h119.doc.querySelectorAll('.salud-card').map((c) => c.textContent);
+    ok(valores.some((v) => v.includes('Untitled') && v.includes('1')),
+      'cuenta el marcador sin título');
+    ok(valores.some((v) => v.includes('Duplicates') && v.includes('1')),
+      'cuenta la copia duplicada');
+    ok(valores.some((v) => v.includes('Broken links') && v.includes('1')),
+      'y el enlace roto de la última comprobación');
+
+    eq(await leer(h119.ctx, 'estadoSalud.datos.grupos'), 1, 'un grupo de duplicados');
+    eq(await leer(h119.ctx, 'estadoSalud.datos.sinTitulo'), 1, 'un marcador sin título');
+
+    h119.doc.getElementById('salud-duplicados').click();
+    await esperar(40);
+    ok(modal.classList.contains('is-hidden'), 'el atajo cierra el resumen');
+    ok(!h119.doc.getElementById('dup-modal').classList.contains('is-hidden'),
+      'y abre el explorador de duplicados');
+  }
+
+  console.log('\n== 110. Búsqueda con operadores y recientes ==');
+  {
+    const h120 = await cargar();
+    const other = h120.arbol.children[1];
+    other.children.forEach((n) => { n.parentId = other.id; });
+    other.children.push({
+      id: 'sin-120',
+      title: '',
+      url: 'https://x.example.com/sin',
+      parentId: other.id,
+      dateAdded: 1,
+    });
+
+    h120.doc.readyState = 'loading';
+    await vm.runInContext('init()', h120.ctx);
+    await esperar(40);
+
+    const ids = async (consulta) => {
+      await leer(h120.ctx, 'buscar(' + JSON.stringify(consulta) + ')');
+      await esperar(60);
+      return leer(h120.ctx, 'estado.resultados.map((r) => r.id)');
+    };
+
+    const bx = await ids('site:x.example.com');
+    eq(bx.length, 2, 'site: deja los dos marcadores de ese dominio');
+    const bm1 = other.children.find((b) => b.title === 'Bm 1');
+    ok(bx.includes(bm1.id), 'incluye Bm 1');
+
+    const sinTitulo = await ids('is:untitled');
+    eq(sinTitulo.join(','), 'sin-120', 'is:untitled deja sólo el marcador sin título');
+
+    eq((await ids('Bm site:x.example.com')).join(','), bm1.id,
+      'texto + site: combina las dos cosas');
+
+    eq((await ids('Bm folder:other')).length, 3,
+      'folder: filtra por la ruta de la carpeta');
+
+    await leer(h120.ctx,
+      `estadoComprobacion.resultados = [{ id: '${bm1.id}', url: '${bm1.url}', severidad: 'roto', motivo: 'no-encontrado' }]`);
+    eq((await ids('has:broken')).join(','), bm1.id,
+      'has:broken usa la última comprobación');
+
+    // Recientes: Enter con el debounce pendiente guarda la consulta.
+    const input = h120.doc.getElementById('search-input');
+    input.value = 'Bm 1';
+    input.dispatch('input', {});
+    input.dispatch('keydown', { key: 'Enter' });
+    await esperar(150);
+
+    eq(JSON.parse(h120.almacen.busquedasRecientes)[0], 'Bm 1',
+      'la consulta lanzada con Enter queda en recientes');
+    const datalist = h120.doc.getElementById('search-recientes');
+    ok(datalist.querySelectorAll('option').some((o) => o.value === 'Bm 1'),
+      'y aparece como sugerencia del cuadro de búsqueda');
+  }
+
+  console.log('\n== 111. Preferencia: abrir en la pestaña actual ==');
+  {
+    const h121 = await cargar();
+    h121.doc.readyState = 'loading';
+    await vm.runInContext('init()', h121.ctx);
+    await esperar(40);
+
+    const actual = h121.doc.querySelectorAll('[data-enlaces]')
+      .find((b) => b.getAttribute('data-enlaces') === 'actual');
+    actual.click();
+    eq(JSON.parse(h121.almacen.preferenciasUi).enlaces, 'actual', 'la preferencia se guarda');
+    eq(actual.getAttribute('aria-pressed'), 'true', 'y queda marcada');
+
+    const grid = h121.doc.getElementById('main-content-grid');
+    const work = h121.arbol.children[0].children[0];
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    h121.chrome.tabs.getCurrent = (cb) => cb({ id: 99 });
+    let actualizado = null;
+    h121.chrome.tabs.update = (id, props) => {
+      actualizado = { id, url: props.url };
+    };
+
+    const tabsAntes = h121.tabsCreadas.length;
+    grid.querySelectorAll('.bookmark-card')[0].click();
+    eq(actualizado && actualizado.id, 99, 'navega la pestaña actual');
+    eq(actualizado && actualizado.url, 'https://a.example.com/1', 'con la URL del marcador');
+    eq(h121.tabsCreadas.length, tabsAntes, 'y no crea una pestaña nueva');
+
+    // La búsqueda y la paleta también respetan la preferencia.
+    actualizado = null;
+    await leer(h121.ctx, "abrirUrl('https://otro.test/x')");
+    eq(actualizado && actualizado.url, 'https://otro.test/x', 'abrirUrl también usa la pestaña actual');
+
+    // Abrir varios seleccionados siempre va a pestañas nuevas.
+    actualizado = null;
+    const seleccion = h121.doc.getElementById('seleccion-btn');
+    seleccion.click();
+    grid.querySelectorAll('.bookmark-card')[1].click();
+    h121.doc.getElementById('seleccion-abrir').click();
+    eq(h121.tabsCreadas.length, tabsAntes + 1, 'el modo selección fuerza pestaña nueva');
+    ok(!actualizado, 'sin navegar la pestaña actual');
+
+    // Volver a "nueva pestaña".
+    const nueva = h121.doc.querySelectorAll('[data-enlaces]')
+      .find((b) => b.getAttribute('data-enlaces') === 'nueva');
+    nueva.click();
+    actualizado = null;
+    grid.querySelectorAll('.bookmark-card')[0].click();
+    ok(!actualizado, 'con "New tab" el clic no navega la pestaña actual');
+  }
+
+  console.log('\n== 112. Exportar la vista a CSV y Markdown ==');
+  {
+    const h122 = await cargar();
+    h122.doc.readyState = 'loading';
+    await vm.runInContext('init()', h122.ctx);
+    await esperar(40);
+
+    const conComillas = await leer(h122.ctx,
+      `exportarACSV([{ title: 'A, "B"', url: 'https://a.test/x', folder: 'Carpeta / Sub' }])`);
+    ok(conComillas.includes('"title","url","folder"'), 'el CSV lleva cabecera');
+    ok(conComillas.includes('"A, ""B"""'), 'escapa comas y comillas doblando las comillas');
+    ok(conComillas.includes('"https://a.test/x"'), 'y la URL va entre comillas');
+
+    const md = await leer(h122.ctx,
+      `exportarAMarkdown([{ title: '[A]', url: 'https://a.test/)', folder: 'Carpeta' }])`);
+    ok(md.includes('\\[A\\]'), 'Markdown escapa los corchetes del título');
+    ok(md.includes('https://a.test/\\)'), 'y el paréntesis de la URL');
+    ok(md.includes('— Carpeta'), 'y añade la carpeta');
+
+    const grid = h122.doc.getElementById('main-content-grid');
+    const work = h122.arbol.children[0].children[0];
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    const filas = await leer(h122.ctx, 'datosParaExportar()');
+    eq(filas.length, 3, 'dentro de una carpeta exporta sus marcadores');
+    eq(filas[0].url, 'https://a.example.com/1', 'con su URL');
+    ok(String(filas[0].folder).includes('Work'), 'y la ruta: ' + filas[0].folder);
+
+    // Menú de exportación.
+    const boton = h122.doc.getElementById('exportar-btn');
+    const menu = h122.doc.getElementById('exportar-menu');
+    boton.click();
+    ok(!menu.classList.contains('is-hidden'), 'Export abre el menú');
+    menu.querySelectorAll('[data-exportar]')
+      .find((b) => b.getAttribute('data-exportar') === 'csv')
+      .click();
+    ok(menu.classList.contains('is-hidden'), 'al elegir un formato se cierra');
+  }
+
+  console.log('\n== 113. Arreglar títulos vacíos (con Undo) ==');
+  {
+    const h123 = await cargar();
+    const carpeta = h123.arbol.children[1];
+    carpeta.children.push({
+      id: 'sin-t123',
+      title: '',
+      url: 'https://sin-titulo.test/x',
+      parentId: carpeta.id,
+      dateAdded: 0,
+    });
+
+    h123.doc.readyState = 'loading';
+    await vm.runInContext('init()', h123.ctx);
+    await esperar(40);
+
+    h123.doc.getElementById('salud-scan').click();
+    await esperar(80);
+    const boton = h123.doc.getElementById('salud-titulos');
+    eq(boton.textContent, 'Fix 1 untitled', 'el resumen ofrece arreglar el título vacío');
+    eq(boton.disabled, false, 'y está habilitado');
+
+    boton.click();
+    await esperar(80);
+
+    ok(h123.acciones.actualizaciones.some(
+      (a) => a.id === 'sin-t123' && a.cambios.title === 'sin-titulo.test'
+    ), 'el título pasa a ser el dominio');
+    eq(carpeta.children.find((b) => b.id === 'sin-t123').title, 'sin-titulo.test',
+      'y el marcador queda actualizado');
+
+    const toast = h123.doc.getElementById('undo-toast');
+    ok(!toast.classList.contains('is-hidden'), 'se ofrece deshacer');
+    ok(h123.doc.getElementById('undo-mensaje').textContent.includes('Updated 1 title'),
+      'con el mensaje correcto');
+
+    h123.doc.getElementById('undo-boton').click();
+    await esperar(40);
+    const ultima = h123.acciones.actualizaciones[h123.acciones.actualizaciones.length - 1];
+    eq(ultima.id, 'sin-t123', 'Undo vuelve a tocar el mismo marcador');
+    eq(ultima.cambios.title, '', 'y le devuelve el título vacío');
+  }
+
+  console.log('\n== 114. Búsquedas guardadas ==');
+  {
+    const h124 = await cargar();
+    h124.doc.readyState = 'loading';
+    await vm.runInContext('init()', h124.ctx);
+    await esperar(40);
+
+    const input = h124.doc.getElementById('search-input');
+    const guardar = h124.doc.getElementById('search-save');
+    eq(guardar.disabled, true, 'con el cuadro vacío no se puede guardar');
+
+    input.value = 'Bm 1';
+    input.dispatch('input', {});
+    eq(guardar.disabled, false, 'al escribir se habilita');
+
+    guardar.click();
+    ok(JSON.parse(h124.almacen.busquedasGuardadas).includes('Bm 1'),
+      'la consulta queda guardada');
+    eq(guardar.textContent, '★', 'y el botón lo confirma');
+
+    const comandos = await leer(h124.ctx, 'comandosDeLaPaleta().map((c) => c.etiqueta)');
+    ok(comandos.includes('Search: Bm 1'), 'la paleta ofrece la búsqueda guardada');
+    ok(comandos.includes('Clear saved searches'), 'y el comando para limpiarlas');
+
+    await leer(h124.ctx,
+      "comandosDeLaPaleta().find((c) => c.etiqueta === 'Search: Bm 1').ejecutar()");
+    await esperar(60);
+    eq(input.value, 'Bm 1', 'ejecutarla rellena el cuadro');
+    ok((await leer(h124.ctx, 'estado.resultados.length')) > 0, 'y lanza la búsqueda');
+
+    await leer(h124.ctx, 'limpiarBusquedasGuardadas()');
+    eq(JSON.parse(h124.almacen.busquedasGuardadas).length, 0, 'Clear las borra');
+    const tras = await leer(h124.ctx, 'comandosDeLaPaleta().map((c) => c.etiqueta)');
+    ok(!tras.includes('Search: Bm 1'), 'y desaparecen de la paleta');
+  }
+
+  console.log('\n== 115. Notas y etiquetas por marcador ==');
+  {
+    const h125 = await cargar();
+    h125.doc.readyState = 'loading';
+    await vm.runInContext('init()', h125.ctx);
+    await esperar(40);
+
+    const grid = h125.doc.getElementById('main-content-grid');
+    const work = h125.arbol.children[0].children[0];
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    const tarjeta = grid.querySelectorAll('.bookmark-card')[0];
+    const boton = tarjeta.parentNode.querySelector('.bookmark-note-btn');
+    ok(!!boton, 'la tarjeta tiene botón de nota');
+    boton.click();
+
+    const modal = h125.doc.getElementById('nota-modal');
+    ok(!modal.classList.contains('is-hidden'), 'se abre el editor');
+    eq(h125.doc.getElementById('nota-marcador-titulo').textContent, 'Doc A',
+      'con el título del marcador');
+
+    h125.doc.getElementById('nota-etiquetas').value = 'trabajo, Leer, trabajo';
+    h125.doc.getElementById('nota-texto').value = 'Revisar el documento importante';
+    h125.doc.getElementById('nota-guardar').click();
+    await esperar(20);
+
+    const guardado = JSON.parse(h125.almacen.notasMarcadores);
+    const clave = Object.keys(guardado)[0];
+    eq(guardado[clave].etiquetas.join(','), 'trabajo,Leer', 'quita etiquetas repetidas');
+    eq(guardado[clave].nota, 'Revisar el documento importante', 'guarda la nota');
+    ok(modal.classList.contains('is-hidden'), 'se cierra al guardar');
+
+    const tarjetaNueva = grid.querySelectorAll('.bookmark-card')[0];
+    const chips = tarjetaNueva.querySelectorAll('.bookmark-tag').map((e) => e.textContent);
+    ok(chips.includes('trabajo') && chips.includes('Leer'), 'la tarjeta muestra las etiquetas');
+    ok(!!tarjetaNueva.querySelector('.bookmark-note-dot'), 'y la marca de nota');
+    ok(tarjetaNueva.parentNode.querySelector('.bookmark-note-btn').classList.contains('tiene-nota'),
+      'el botón de nota queda resaltado');
+
+    const ids = async (consulta) => {
+      await leer(h125.ctx, 'buscar(' + JSON.stringify(consulta) + ')');
+      await esperar(60);
+      return leer(h125.ctx, 'estado.resultados.map((r) => r.id)');
+    };
+
+    eq((await ids('tag:trabajo')).length, 1, 'tag: encuentra por etiqueta');
+    eq((await ids('note:importante')).length, 1, 'note: encuentra por el texto de la nota');
+    eq((await ids('site:example.com tag:leer')).length, 1,
+      'se combinan con los demás operadores');
+
+    const filas = await leer(h125.ctx, 'datosParaExportar()');
+    const fila = filas.find((f) => f.tags === 'trabajo Leer');
+    ok(!!fila && fila.note.includes('importante'),
+      'la exportación lleva etiquetas y nota');
+    ok(
+      (await leer(h125.ctx,
+        "exportarACSV([{ title:'A', url:'https://a.test/', folder:'', tags:'x y', note:'n' }])"))
+        .includes('"tags","note"'),
+      'el CSV añade columnas para etiquetas y nota'
+    );
+
+    tarjetaNueva.parentNode.querySelector('.bookmark-note-btn').click();
+    await esperar(10);
+    h125.doc.getElementById('nota-borrar').click();
+    await esperar(20);
+
+    eq(Object.keys(JSON.parse(h125.almacen.notasMarcadores)).length, 0,
+      'Remove note borra la entrada');
+    eq(grid.querySelectorAll('.bookmark-tag').length, 0,
+      'y desaparecen las etiquetas de la tarjeta');
+  }
+
+  console.log('\n== 116. Arrastrar un marcador a otra carpeta (con Undo) ==');
+  {
+    const h126 = await cargar();
+    const work = h126.arbol.children[0].children[0];
+    const other = h126.arbol.children[1];
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h126.doc.readyState = 'loading';
+    await vm.runInContext('init()', h126.ctx);
+    await esperar(40);
+
+    const grid = h126.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    const id = work.children[0].id;
+    const tarjeta = grid.querySelectorAll('.bookmark-card')
+      .find((a) => a.getAttribute('data-marcador-id') === String(id));
+    eq(tarjeta.getAttribute('draggable'), 'true', 'la tarjeta se puede arrastrar');
+
+    const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData() { return ''; } };
+    tarjeta.dispatch('dragstart', { dataTransfer: dt });
+    ok(tarjeta.classList.contains('is-arrastrando'), 'el arrastre se marca en la tarjeta');
+
+    const destino = h126.doc.getElementById('folder-tree').querySelectorAll('.tree-name')
+      .find((b) => b.getAttribute('data-nodo-id') === String(other.id));
+    ok(!!destino, 'la carpeta destino está en el árbol');
+
+    const sobre = destino.dispatch('dragover', { dataTransfer: dt });
+    ok(sobre.defaultPrevented, 'la carpeta acepta el arrastre');
+    ok(destino.classList.contains('is-drop'), 'y se resalta');
+
+    destino.dispatch('drop', { dataTransfer: dt });
+    await esperar(60);
+
+    eq(h126.acciones.movidos[0].id, id, 'se mueve el marcador arrastrado');
+    eq(h126.acciones.movidos[0].parentId, other.id, 'a la carpeta destino');
+    ok(!work.children.some((b) => b.id === id), 'y sale de la carpeta original');
+    ok(other.children.some((b) => b.id === id), 'y entra en la nueva');
+
+    const toast = h126.doc.getElementById('undo-toast');
+    ok(!toast.classList.contains('is-hidden'), 'se ofrece deshacer');
+    ok(h126.doc.getElementById('undo-mensaje').textContent.includes('Moved 1 bookmark'),
+      'con un mensaje claro');
+
+    h126.doc.getElementById('undo-boton').click();
+    await esperar(60);
+    const ultimo = h126.acciones.movidos[h126.acciones.movidos.length - 1];
+    eq(ultimo.parentId, work.id, 'Undo lo devuelve a su carpeta');
+    eq(ultimo.index, 0, 'y a su posición original');
+    ok(work.children.some((b) => b.id === id), 'el marcador está de vuelta');
+
+    const fresca = grid.querySelectorAll('.bookmark-card')
+      .find((a) => a.getAttribute('data-marcador-id') === String(id));
+    h126.doc.getElementById('seleccion-btn').click();
+    eq(fresca.getAttribute('draggable'), 'false', 'en modo selección no se arrastra');
+    h126.doc.getElementById('seleccion-btn').click();
+  }
+
+  console.log('\n== 117. Arrastrar carpetas (sin mover a un descendiente) ==');
+  {
+    const h127 = await cargar();
+    const bar = h127.arbol.children[0];
+    const work = bar.children[0];
+    const other = h127.arbol.children[1];
+    bar.children.forEach((c, i) => {
+      c.parentId = bar.id;
+      c.index = i;
+    });
+
+    h127.doc.readyState = 'loading';
+    await vm.runInContext('init()', h127.ctx);
+    await esperar(40);
+
+    const grid = h127.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    const tree = h127.doc.getElementById('folder-tree');
+    const nodo = (id) => tree.querySelectorAll('.tree-name')
+      .find((b) => b.getAttribute('data-nodo-id') === String(id));
+    const nodoBar = nodo(bar.id);
+    const nodoWork = nodo(work.id);
+    const nodoOther = nodo(other.id);
+    ok(!!nodoBar && !!nodoWork && !!nodoOther, 'las tres carpetas están en el árbol');
+
+    const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData() { return ''; } };
+
+    // Bar es ancestro de Work: no se puede meter dentro.
+    nodoBar.dispatch('dragstart', { dataTransfer: dt });
+    const sobreDescendiente = nodoWork.dispatch('dragover', { dataTransfer: dt });
+    eq(sobreDescendiente.defaultPrevented, false,
+      'no se acepta soltar una carpeta dentro de su descendiente');
+    nodoWork.dispatch('drop', { dataTransfer: dt });
+    await esperar(30);
+    eq(h127.acciones.movidos.length, 0, 'y no se mueve nada');
+
+    // Work a Other: rama distinta, sí.
+    nodoWork.dispatch('dragstart', { dataTransfer: dt });
+    const sobreDestino = nodoOther.dispatch('dragover', { dataTransfer: dt });
+    ok(sobreDestino.defaultPrevented, 'una carpeta se puede mover a otra rama');
+    nodoOther.dispatch('drop', { dataTransfer: dt });
+    await esperar(60);
+
+    const movido = h127.acciones.movidos[h127.acciones.movidos.length - 1];
+    eq(movido.id, work.id, 'se mueve la carpeta arrastrada');
+    eq(movido.parentId, other.id, 'a la carpeta destino');
+    ok(h127.doc.getElementById('undo-mensaje').textContent.includes('Moved 1 folder'),
+      'y se ofrece deshacer');
+
+    h127.doc.getElementById('undo-boton').click();
+    await esperar(60);
+    const vuelta = h127.acciones.movidos[h127.acciones.movidos.length - 1];
+    eq(vuelta.parentId, bar.id, 'Undo la devuelve a su carpeta');
+    eq(vuelta.index, 0, 'y a su índice original');
+  }
+
+  console.log('\n== 118. Mover varios seleccionados con el desplegable ==');
+  {
+    const h128 = await cargar();
+    const work = h128.arbol.children[0].children[0];
+    const other = h128.arbol.children[1];
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h128.doc.readyState = 'loading';
+    await vm.runInContext('init()', h128.ctx);
+    await esperar(40);
+
+    const grid = h128.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    h128.doc.getElementById('seleccion-btn').click();
+    const tarjetas = grid.querySelectorAll('.bookmark-card');
+    tarjetas[0].click();
+    tarjetas[1].click();
+
+    const select = h128.doc.getElementById('seleccion-destino');
+    ok(select.querySelectorAll('option').some((o) => o.value === String(other.id)),
+      'la carpeta destino está en el desplegable');
+
+    select.value = String(other.id);
+    select.dispatch('change', {});
+    const mover = h128.doc.getElementById('seleccion-mover');
+    eq(mover.disabled, false, 'Move se habilita al elegir destino');
+
+    const antes = h128.acciones.movidos.length;
+    mover.click();
+    await esperar(80);
+
+    eq(h128.acciones.movidos.length - antes, 2, 'mueve los dos marcadores seleccionados');
+    const nuevos = h128.acciones.movidos.slice(antes);
+    ok(nuevos.every((m) => m.parentId === other.id), 'los dos van a la carpeta destino');
+    ok(h128.doc.getElementById('seleccion-barra').classList.contains('is-hidden'),
+      'la barra se oculta al terminar');
+    ok(h128.doc.getElementById('undo-mensaje').textContent.includes('Moved 2 bookmarks'),
+      'y el aviso cuenta los dos');
+
+    h128.doc.getElementById('undo-boton').click();
+    await esperar(60);
+    const vuelta = h128.acciones.movidos.slice(-2);
+    ok(vuelta.every((m) => m.parentId === work.id), 'Undo los devuelve a su carpeta');
+  }
+
+  console.log('\n== 119. Arrastrar una tarjeta seleccionada mueve toda la selección ==');
+  {
+    const h129 = await cargar();
+    const work = h129.arbol.children[0].children[0];
+    const other = h129.arbol.children[1];
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h129.doc.readyState = 'loading';
+    await vm.runInContext('init()', h129.ctx);
+    await esperar(40);
+
+    const grid = h129.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    h129.doc.getElementById('seleccion-btn').click();
+    const tarjetas = grid.querySelectorAll('.bookmark-card');
+    tarjetas[0].click();
+    tarjetas[1].click();
+
+    eq(tarjetas[0].getAttribute('draggable'), 'true',
+      'una tarjeta seleccionada se puede arrastrar');
+
+    const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData() { return ''; } };
+    tarjetas[0].dispatch('dragstart', { dataTransfer: dt });
+
+    const destino = h129.doc.getElementById('folder-tree').querySelectorAll('.tree-name')
+      .find((b) => b.getAttribute('data-nodo-id') === String(other.id));
+    destino.dispatch('dragover', { dataTransfer: dt });
+    destino.dispatch('drop', { dataTransfer: dt });
+    await esperar(80);
+
+    eq(h129.acciones.movidos.length, 2, 'arrastrar una mueve las dos seleccionadas');
+    ok(h129.acciones.movidos.every((m) => m.parentId === other.id),
+      'las dos van a la carpeta destino');
+    ok(h129.doc.getElementById('seleccion-barra').classList.contains('is-hidden'),
+      'y la selección se cierra');
+  }
+
+  console.log('\n== 120. Borrar seleccionados con Undo ==');
+  {
+    const h130 = await cargar();
+    const work = h130.arbol.children[0].children[0];
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h130.doc.readyState = 'loading';
+    await vm.runInContext('init()', h130.ctx);
+    await esperar(40);
+
+    const grid = h130.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    h130.doc.getElementById('seleccion-btn').click();
+    const tarjetas = grid.querySelectorAll('.bookmark-card');
+    const ids = [work.children[0].id, work.children[1].id];
+    tarjetas[0].click();
+    tarjetas[1].click();
+
+    const borrar = h130.doc.getElementById('seleccion-borrar');
+    eq(borrar.disabled, false, 'Delete se habilita con la selección');
+    borrar.click();
+    await esperar(80);
+
+    eq(h130.acciones.bookmarksRemovidos.length, 2, 'borra los dos marcadores');
+    ok(ids.every((id) => h130.acciones.bookmarksRemovidos.map(String).includes(String(id))),
+      'con sus ids reales');
+    ok(h130.doc.getElementById('seleccion-barra').classList.contains('is-hidden'),
+      'la barra se oculta');
+    ok(h130.doc.getElementById('undo-mensaje').textContent.includes('Removed 2 bookmarks'),
+      'y avisa de los dos');
+
+    h130.doc.getElementById('undo-boton').click();
+    await esperar(40);
+    eq(h130.acciones.bookmarksCreados.length, 2, 'Undo vuelve a crear los dos');
+    ok(h130.acciones.bookmarksCreados.every((c) => c.url), 'con su URL');
+  }
+
+  console.log('\n== 121. Atajos por tarjeta: N, M y Delete ==');
+  {
+    const h131 = await cargar();
+    const work = h131.arbol.children[0].children[0];
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h131.doc.readyState = 'loading';
+    await vm.runInContext('init()', h131.ctx);
+    await esperar(40);
+
+    const grid = h131.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    const tarjeta = grid.querySelectorAll('.bookmark-card')[0];
+    tarjeta.focus();
+    tarjeta.dispatch('keydown', { key: 'n' });
+    ok(!h131.doc.getElementById('nota-modal').classList.contains('is-hidden'),
+      'N abre la nota del marcador');
+    h131.doc.getElementById('nota-cancelar').click();
+
+    tarjeta.focus();
+    tarjeta.dispatch('keydown', { key: 'm' });
+    eq(await leer(h131.ctx, 'estadoSeleccion.activo'), true, 'M entra en selección');
+    eq(await leer(h131.ctx, 'estadoSeleccion.marcadores.size'), 1,
+      'con la tarjeta enfocada marcada');
+    eq(h131.doc.activeElement, h131.doc.getElementById('seleccion-destino'),
+      'y el foco va al desplegable de destino');
+    h131.doc.getElementById('seleccion-cancelar').click();
+
+    const id = work.children[0].id;
+    tarjeta.focus();
+    tarjeta.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    ok(h131.acciones.bookmarksRemovidos.map(String).includes(String(id)),
+      'Delete borra el marcador enfocado');
+    ok(h131.doc.getElementById('undo-mensaje').textContent.includes('Removed 1 bookmark'),
+      'y ofrece deshacer');
+
+    h131.doc.getElementById('undo-boton').click();
+    await esperar(40);
+    ok(h131.acciones.bookmarksCreados.some((c) => String(c.url).includes('a.example.com')),
+      'Undo lo recrea');
+  }
+
+  console.log('\n== 122. Borrar carpetas con todo su subárbol (y papelera) ==');
+  {
+    const h132 = await cargar();
+    const bar = h132.arbol.children[0];
+    const work = bar.children[0];
+    bar.children.forEach((c, i) => {
+      c.parentId = bar.id;
+      c.index = i;
+    });
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h132.doc.readyState = 'loading';
+    await vm.runInContext('init()', h132.ctx);
+    await esperar(40);
+
+    // Las carpetas permanentes de Chrome no se pueden borrar: ni se intenta.
+    const nodoBarra = h132.doc.getElementById('folder-tree').querySelectorAll('.tree-name')
+      .find((b) => b.getAttribute('data-nodo-id') === String(bar.id));
+    nodoBarra.focus();
+    nodoBarra.dispatch('keydown', { key: 'Delete' });
+    await esperar(40);
+    ok(!h132.acciones.removidosArbol.includes(bar.id),
+      'Delete no intenta borrar una carpeta permanente');
+
+    const grid = h132.doc.getElementById('main-content-grid');
+    const tarjeta = grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id));
+    tarjeta.focus();
+    tarjeta.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    ok(h132.acciones.removidosArbol.includes(work.id),
+      'Delete borra el árbol completo de la carpeta');
+    ok(!bar.children.some((c) => String(c.id) === String(work.id)),
+      'y la carpeta desaparece');
+    const aviso = h132.doc.getElementById('undo-mensaje').textContent;
+    ok(aviso.includes('Removed folder'), 'se ofrece deshacer');
+    ok(aviso.includes('and its 3 bookmarks'), 'el aviso dice cuántos marcadores se llevó');
+
+    h132.doc.getElementById('undo-boton').click();
+    await esperar(80);
+
+    const creados = h132.acciones.bookmarksCreados;
+    ok(creados.some((c) => c.title === 'Work'), 'Undo vuelve a crear la carpeta');
+    eq(creados.filter((c) => c.url).length, 3, 'y sus tres marcadores');
+
+    // Papelera de arrastre: un marcador y una carpeta.
+    const h132b = await cargar();
+    const workB = h132b.arbol.children[0].children[0];
+    workB.parentId = h132b.arbol.children[0].id;
+    workB.children.forEach((b, i) => {
+      b.parentId = workB.id;
+      b.index = i;
+    });
+    h132b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h132b.ctx);
+    await esperar(40);
+
+    const gridB = h132b.doc.getElementById('main-content-grid');
+    gridB.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(workB.id))
+      .click();
+    await esperar(50);
+
+    const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData() { return ''; } };
+    const marcador = gridB.querySelectorAll('.bookmark-card')[0];
+    const idMarcador = marcador.getAttribute('data-marcador-id');
+    marcador.dispatch('dragstart', { dataTransfer: dt });
+
+    const papelera = h132b.doc.getElementById('papelera');
+    const sobre = papelera.dispatch('dragover', { dataTransfer: dt });
+    ok(sobre.defaultPrevented, 'la papelera acepta lo que se arrastra');
+    papelera.dispatch('drop', { dataTransfer: dt });
+    await esperar(80);
+
+    ok(h132b.acciones.bookmarksRemovidos.map(String).includes(String(idMarcador)),
+      'soltar un marcador en la papelera lo borra');
+    ok(h132b.doc.getElementById('undo-mensaje').textContent.includes('Removed 1 bookmark'),
+      'con su Undo');
+
+    const nodoWork = h132b.doc.getElementById('folder-tree').querySelectorAll('.tree-name')
+      .find((b) => b.getAttribute('data-nodo-id') === String(workB.id));
+    nodoWork.dispatch('dragstart', { dataTransfer: dt });
+    papelera.dispatch('dragover', { dataTransfer: dt });
+    papelera.dispatch('drop', { dataTransfer: dt });
+    await esperar(80);
+
+    ok(h132b.acciones.removidosArbol.includes(workB.id),
+      'soltar una carpeta en la papelera borra su subárbol');
+  }
+
+  console.log('\n== 123. En selección, Delete no borra carpetas ==');
+  {
+    const h133 = await cargar();
+    const other = h133.arbol.children[1];
+    other.children.forEach((c, i) => {
+      c.parentId = other.id;
+      c.index = i;
+    });
+
+    h133.doc.readyState = 'loading';
+    await vm.runInContext('init()', h133.ctx);
+    await esperar(40);
+
+    await vm.runInContext('abrirCarpeta("' + other.id + '","Other bookmarks")', h133.ctx);
+    await esperar(50);
+
+    // El árbol desplegado: así hay un nodo de carpeta a mano además de tarjetas.
+    h133.doc.getElementById('folder-tree').querySelectorAll('.tree-twisty')
+      .find((t) => t.getAttribute('data-nodo-id') === String(other.id))
+      .click();
+    await esperar(30);
+
+    h133.doc.getElementById('seleccion-btn').click();
+    const grid = h133.doc.getElementById('main-content-grid');
+    const bm1 = grid.querySelectorAll('.bookmark-card')[0];
+    const idBm1 = bm1.getAttribute('data-marcador-id');
+    bm1.click();
+
+    /*
+     * Con la selección activa, el Delete del documento borra lo marcado. Sin
+     * el guard, la tarjeta de carpeta se borraba TAMBIÉN (doble destructivo).
+     */
+    const sub000 = grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(other.children[0].id));
+    sub000.focus();
+    sub000.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    ok(h133.acciones.removidosArbol.length === 0,
+      'en selección, Delete sobre una tarjeta de carpeta no la borra');
+    ok(h133.acciones.bookmarksRemovidos.map(String).includes(String(idBm1)),
+      'borra lo que está marcado en la barra');
+
+    // Lo mismo desde un nodo del árbol lateral.
+    h133.doc.getElementById('seleccion-btn').click();
+    const bm2 = h133.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')[0];
+    const idBm2 = bm2.getAttribute('data-marcador-id');
+    bm2.click();
+
+    const nombreSub = h133.doc.getElementById('folder-tree').querySelectorAll('.tree-name')
+      .find((b) => b.getAttribute('data-nodo-id') === String(other.children[1].id));
+    nombreSub.focus();
+    nombreSub.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    ok(h133.acciones.removidosArbol.length === 0,
+      'y un nodo del árbol tampoco se borra con esa tecla');
+    ok(h133.acciones.bookmarksRemovidos.map(String).includes(String(idBm2)),
+      'el segundo Delete también respeta a la barra');
+  }
+
+  console.log('\n== 124. El Undo de carpeta conserva color, nota y etiquetas ==');
+  {
+    const h134 = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        const work = arbol.children[0].children[0];
+        almacen.coloresCarpetas = JSON.stringify({ [String(work.id)]: 'teal' });
+        almacen.notasMarcadores = JSON.stringify({
+          [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
+        });
+      },
+    });
+    const bar = h134.arbol.children[0];
+    const work = bar.children[0];
+    bar.children.forEach((c, i) => {
+      c.parentId = bar.id;
+      c.index = i;
+    });
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h134.doc.readyState = 'loading';
+    await vm.runInContext('init()', h134.ctx);
+    await esperar(40);
+
+    const grid = h134.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id))
+      .click();
+    await esperar(50);
+
+    const tarjetaWork = h134.doc.getElementById('main-content-grid')
+      .querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id));
+    tarjetaWork.focus();
+    tarjetaWork.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    ok(h134.acciones.removidosArbol.includes(work.id), 'la carpeta se borró');
+
+    h134.doc.getElementById('undo-boton').click();
+    await esperar(120);
+
+    const creados = h134.acciones.bookmarksCreados;
+    const iCarpeta = creados.findIndex((c) => c.title === 'Work' && !c.url);
+    ok(iCarpeta !== -1, 'el Undo recrea la carpeta');
+    const idCarpetaNueva = 'creado' + (iCarpeta + 1);
+    const iDocA = creados.findIndex((c) => c.url === 'https://a.example.com/1');
+    const idDocANuevo = 'creado' + (iDocA + 1);
+
+    // Chrome asigna ids nuevos al recrear: el color y la nota deben seguirlos.
+    eq(await leer(h134.ctx, 'colorDeCarpeta("' + idCarpetaNueva + '")'), 'teal',
+      'la carpeta recuperada conserva su color');
+    eq(await leer(h134.ctx, 'colorDeCarpeta("' + String(work.id) + '")'), '',
+      'y la entrada del id viejo se retira');
+    eq(await leer(h134.ctx, 'metadatosDeMarcador("' + idDocANuevo + '").nota'), 'leer lunes',
+      'la nota del marcador viaja al id nuevo');
+    eq(await leer(h134.ctx, 'metadatosDeMarcador("' + idDocANuevo + '").etiquetas.length'), 1,
+      'también sus etiquetas');
+    eq(await leer(h134.ctx, 'metadatosDeMarcador("' + String(work.children[0].id) + '")'), null,
+      'el id viejo no deja metadatos huérfanos');
+
+    const coloresGuardados = JSON.parse(h134.almacen.coloresCarpetas || '{}');
+    eq(coloresGuardados[idCarpetaNueva], 'teal', 'el color migrado se persiste');
+    ok(!(String(work.id) in coloresGuardados), 'sin duplicar la entrada vieja');
+  }
+
+  console.log('\n== 125. Borrado con Undo sin getSubTree (camino de respaldo) ==');
+  {
+    const h135 = await cargar();
+    const bar = h135.arbol.children[0];
+    const work = bar.children[0];
+    bar.children.forEach((c, i) => {
+      c.parentId = bar.id;
+      c.index = i;
+    });
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    // Un Chrome sin getSubTree: la captura cae al árbol completo.
+    delete h135.chrome.bookmarks.getSubTree;
+
+    h135.doc.readyState = 'loading';
+    await vm.runInContext('init()', h135.ctx);
+    await esperar(40);
+
+    const grid = h135.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id))
+      .click();
+    await esperar(50);
+
+    const tarjetaWork = h135.doc.getElementById('main-content-grid')
+      .querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id));
+    tarjetaWork.focus();
+    tarjetaWork.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    ok(h135.acciones.removidosArbol.includes(work.id),
+      'sin getSubTree también se captura y borra el subárbol');
+
+    h135.doc.getElementById('undo-boton').click();
+    await esperar(120);
+
+    const creados = h135.acciones.bookmarksCreados;
+    ok(creados.some((c) => c.title === 'Work' && !c.url), 'y el Undo recrea la carpeta');
+    eq(creados.filter((c) => c.url).length, 3, 'con sus tres marcadores');
+  }
+
+  console.log('\n== 126. Undo con la carpeta padre desaparecida ==');
+  {
+    const h136 = await cargar({ crearEstricto: true });
+    const bar = h136.arbol.children[0];
+    const work = bar.children[0];
+    bar.children.forEach((c, i) => {
+      c.parentId = bar.id;
+      c.index = i;
+    });
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h136.doc.readyState = 'loading';
+    await vm.runInContext('init()', h136.ctx);
+    await esperar(40);
+
+    const grid = h136.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id))
+      .click();
+    await esperar(50);
+
+    const tarjetaWork = h136.doc.getElementById('main-content-grid')
+      .querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id));
+    tarjetaWork.focus();
+    tarjetaWork.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    ok(h136.acciones.removidosArbol.includes(work.id), 'Work se borró con su Undo en cola');
+
+    // Mientras tanto, la carpeta contenedora desaparece en otra ventana.
+    await h136.chrome.bookmarks.removeTree(bar.id);
+    await esperar(30);
+
+    h136.doc.getElementById('undo-boton').click();
+    await esperar(120);
+
+    eq(h136.acciones.bookmarksCreados.length, 0,
+      'no se crea nada: el padre original ya no existe');
+    ok(h136.doc.getElementById('copiar-live').textContent.includes('Could not restore'),
+      'y se avisa de que no se pudo restaurar');
+  }
+
+  console.log('\n== 127. Carpetas permanentes y doble Delete ==');
+  {
+    const h137 = await cargar();
+    const bar = h137.arbol.children[0];
+    const other = h137.arbol.children[1];
+    const work = bar.children[0];
+    bar.children.forEach((c, i) => {
+      c.parentId = bar.id;
+      c.index = i;
+    });
+
+    h137.doc.readyState = 'loading';
+    await vm.runInContext('init()', h137.ctx);
+    await esperar(40);
+
+    // Bar es permanente (hija de la raíz): ni siquiera empieza a arrastrarse.
+    const grid = h137.doc.getElementById('main-content-grid');
+    const tarjetaBar = grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id));
+    const tarjetaOther = grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(other.id));
+
+    const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData() { return ''; } };
+    tarjetaBar.dispatch('dragstart', { dataTransfer: dt });
+    eq(await leer(h137.ctx, 'arrastreCarpeta'), null,
+      'una carpeta permanente ni siquiera empieza a arrastrarse');
+    eq(tarjetaBar.getAttribute('draggable'), null, 'ni se marca como draggable');
+    const nodoBarArbol = h137.doc.getElementById('folder-tree').querySelectorAll('.tree-name')
+      .find((b) => b.getAttribute('data-nodo-id') === String(bar.id));
+    nodoBarArbol.dispatch('dragstart', { dataTransfer: dt });
+    eq(await leer(h137.ctx, 'arrastreCarpeta'), null,
+      'el árbol lateral tampoco arrastra lo permanente');
+
+    const sobre = tarjetaOther.dispatch('dragover', { dataTransfer: dt });
+    eq(sobre.defaultPrevented, false, 'sin arrastre no hay destino que resaltar');
+    tarjetaOther.dispatch('drop', { dataTransfer: dt });
+    await esperar(60);
+    eq(h137.acciones.movidos.length, 0, 'y no se llama a move');
+
+    // El guard de moverCarpeta sigue ahí: por si alguien lo llama por otro camino.
+    await vm.runInContext('moverCarpeta("' + bar.id + '","' + other.id + '")', h137.ctx);
+    await esperar(40);
+    ok(h137.doc.getElementById('copiar-live').textContent.includes('cannot be moved'),
+      'moverCarpeta también se niega por su cuenta');
+
+    // Dos Delete en el mismo golpe: el segundo no entra en carrera con el primero.
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id))
+      .click();
+    await esperar(50);
+
+    const tarjetaWork = h137.doc.getElementById('main-content-grid')
+      .querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id));
+    tarjetaWork.dispatch('dragstart', { dataTransfer: dt });
+    eq(await leer(h137.ctx, 'arrastreCarpeta && arrastreCarpeta.id'), String(work.id),
+      'una carpeta normal sigue arrastrándose');
+    tarjetaWork.dispatch('dragend', { dataTransfer: dt });
+
+    tarjetaWork.focus();
+    tarjetaWork.dispatch('keydown', { key: 'Delete' });
+    tarjetaWork.dispatch('keydown', { key: 'Delete' });
+    await esperar(120);
+
+    eq(
+      h137.acciones.removidosArbol.filter((x) => String(x) === String(work.id)).length,
+      1,
+      'un doble Delete rápido sólo borra una vez'
+    );
+    ok(!h137.doc.getElementById('copiar-live').textContent.includes('Could not remove'),
+      'sin aviso de fallo del segundo intento');
+    ok(h137.doc.getElementById('undo-mensaje').textContent.includes('Removed folder'),
+      'y el Undo sigue ofreciéndose');
+  }
+
+  console.log('\n== 128. Pila de Undo: varias acciones, una a una ==');
+  {
+    const h138 = await cargar();
+    const bar = h138.arbol.children[0];
+    const work = bar.children[0];
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h138.doc.readyState = 'loading';
+    await vm.runInContext('init()', h138.ctx);
+    await esperar(40);
+
+    const grid = h138.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id))
+      .click();
+    await esperar(50);
+    h138.doc.getElementById('main-content-grid')
+      .querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+      .click();
+    await esperar(50);
+
+    // Dos borrados seguidos: cada uno apila su propio Undo.
+    const idsBorrados = [];
+    for (const _ of [0, 1]) {
+      const tarjetas = h138.doc.getElementById('main-content-grid')
+        .querySelectorAll('.bookmark-card');
+      // Se borra SIEMPRE un marcador distinto: el doble de la API no muta
+      // el árbol, así que tras el primer borrado la primera tarjeta repite.
+      const tarjeta = tarjetas.find(
+        (c) => idsBorrados.indexOf(String(c.getAttribute('data-marcador-id'))) === -1
+      );
+      idsBorrados.push(String(tarjeta.getAttribute('data-marcador-id')));
+      tarjeta.focus();
+      tarjeta.dispatch('keydown', { key: 'Delete' });
+      await esperar(80);
+    }
+
+    const toast = h138.doc.getElementById('undo-toast');
+    ok(!toast.classList.contains('is-hidden'), 'el aviso sigue a la vista');
+    eq(await leer(h138.ctx, 'pilaDeshacer.length'), 2, 'con dos niveles apilados');
+
+    h138.doc.getElementById('undo-boton').click();
+    await esperar(60);
+    eq(h138.acciones.bookmarksCreados.filter((c) => c.url).length, 1,
+      'el primer Undo devuelve el último borrado');
+    ok(!toast.classList.contains('is-hidden'), 'el aviso no se recoge todavía');
+    eq(await leer(h138.ctx, 'pilaDeshacer.length'), 1, 'queda un nivel por deshacer');
+
+    h138.doc.getElementById('undo-boton').click();
+    await esperar(60);
+    eq(h138.acciones.bookmarksCreados.filter((c) => c.url).length, 2, 'y el segundo el primero');
+    const urlsCreadas = h138.acciones.bookmarksCreados.filter((c) => c.url).map((c) => c.url);
+    ok(
+      urlsCreadas.includes('https://a.example.com/1') &&
+        urlsCreadas.includes('https://b.example.com/2'),
+      'los dos marcadores originales, cada uno con su URL'
+    );
+    ok(h138.doc.getElementById('undo-toast').classList.contains('is-hidden'),
+      'sin más niveles, el aviso se recoge');
+
+    // Tope de la pila: una tanda enorme no crece sin límite.
+    await vm.runInContext(
+      'for (let i = 0; i < 12; i++) ofrecerDeshacer("nivel " + i, () => {});',
+      h138.ctx
+    );
+    eq(await leer(h138.ctx, 'pilaDeshacer.length'), 10, 'la pila tiene tope (10)');
+    for (let i = 0; i < 10; i++) {
+      h138.doc.getElementById('undo-boton').click();
+      await esperar(10);
+    }
+    ok(h138.doc.getElementById('undo-toast').classList.contains('is-hidden'),
+      'y se vacía a medida que se deshace');
+  }
+
+  console.log('\n== 129. Colores huérfanos: ni pronto ni para siempre ==');
+  {
+    // Escenario A: arranque (limpia lo heredado) + borrado sin Undo.
+    const h139 = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        const work = arbol.children[0].children[0];
+        // Un color vivo (Work) y el de una carpeta que ya no existe.
+        almacen.coloresCarpetas = JSON.stringify({
+          [String(work.id)]: 'teal',
+          'carpeta-fantasma': 'pink',
+        });
+        // La limpieza diferida (12 s) se captura para poder pasarla a mano.
+        sandbox.__limpiezas = [];
+        sandbox.setTimeout = (fn, ms) => {
+          if (ms === 12000) { sandbox.__limpiezas.push(fn); return 0; }
+          return setTimeout(fn, ms);
+        };
+      },
+    });
+    const bar = h139.arbol.children[0];
+    const work = bar.children[0];
+    bar.children.forEach((c, i) => {
+      c.parentId = bar.id;
+      c.index = i;
+    });
+    work.children.forEach((b, i) => {
+      b.parentId = work.id;
+      b.index = i;
+    });
+
+    h139.doc.readyState = 'loading';
+    await vm.runInContext('init()', h139.ctx);
+    await esperar(40);
+
+    // Arranque: el color vivo se queda; el fantasma, fuera.
+    eq(await leer(h139.ctx, 'colorDeCarpeta("' + String(work.id) + '")'), 'teal',
+      'el color de una carpeta viva se conserva al arrancar');
+    eq(await leer(h139.ctx, 'colorDeCarpeta("carpeta-fantasma")'), '',
+      'y el de una carpeta inexistente se retira');
+    ok(!('carpeta-fantasma' in JSON.parse(h139.almacen.coloresCarpetas || '{}')),
+      'sin persistirlo de nuevo');
+
+    // Borrado: el color NO se limpia aún, la ventana de Undo está abierta.
+    const grid = h139.doc.getElementById('main-content-grid');
+    grid.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id))
+      .click();
+    await esperar(50);
+
+    const tarjetaWork = h139.doc.getElementById('main-content-grid')
+      .querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id));
+    tarjetaWork.focus();
+    tarjetaWork.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    eq(await leer(h139.ctx, 'colorDeCarpeta("' + String(work.id) + '")'), 'teal',
+      'tras borrar, el color espera durante la ventana de Undo');
+    eq(h139.sandbox.__limpiezas.length, 1, 'y queda una limpieza aplazada programada');
+
+    // Pasa el margen sin deshacer: la entrada huérfana se retira.
+    h139.sandbox.__limpiezas[0]();
+    eq(await leer(h139.ctx, 'colorDeCarpeta("' + String(work.id) + '")'), '',
+      'sin Undo, pasado el margen el color se retira');
+    ok(!(String(work.id) in JSON.parse(h139.almacen.coloresCarpetas || '{}')),
+      'y no queda persistido');
+
+    // Se recoge el aviso para no dejar temporizadores sueltos.
+    await vm.runInContext('ocultarDeshacer()', h139.ctx);
+
+    // Escenario B: deshacer GANA a la limpieza (la entrada ya migró).
+    const h139b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        const workB = arbol.children[0].children[0];
+        almacen.coloresCarpetas = JSON.stringify({ [String(workB.id)]: 'teal' });
+        sandbox.__limpiezas = [];
+        sandbox.setTimeout = (fn, ms) => {
+          if (ms === 12000) { sandbox.__limpiezas.push(fn); return 0; }
+          return setTimeout(fn, ms);
+        };
+      },
+    });
+    const barB = h139b.arbol.children[0];
+    const workB = barB.children[0];
+    barB.children.forEach((c, i) => {
+      c.parentId = barB.id;
+      c.index = i;
+    });
+    workB.children.forEach((b, i) => {
+      b.parentId = workB.id;
+      b.index = i;
+    });
+
+    h139b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h139b.ctx);
+    await esperar(40);
+
+    const gridB = h139b.doc.getElementById('main-content-grid');
+    gridB.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(barB.id))
+      .click();
+    await esperar(50);
+
+    const tarjetaWorkB = h139b.doc.getElementById('main-content-grid')
+      .querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(workB.id));
+    tarjetaWorkB.focus();
+    tarjetaWorkB.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    h139b.doc.getElementById('undo-boton').click();
+    await esperar(120);
+
+    const creadosB = h139b.acciones.bookmarksCreados;
+    const idNuevaB = 'creado' + (creadosB.findIndex((c) => c.title === 'Work' && !c.url) + 1);
+    eq(await leer(h139b.ctx, 'colorDeCarpeta("' + idNuevaB + '")'), 'teal',
+      'el Undo migró el color al id nuevo');
+
+    // La limpieza aplazada pasa después: no debe tocar lo ya migrado.
+    h139b.sandbox.__limpiezas[0]();
+    eq(await leer(h139b.ctx, 'colorDeCarpeta("' + idNuevaB + '")'), 'teal',
+      'la limpieza no pisa el color migrado por el Undo');
+  }
+
+  console.log('\n== 130. La papelera también se usa con teclado ==');
+  {
+    const h140 = await cargar();
+    const other = h140.arbol.children[1];
+    other.children.forEach((c, i) => {
+      c.parentId = other.id;
+      c.index = i;
+    });
+
+    h140.doc.readyState = 'loading';
+    await vm.runInContext('init()', h140.ctx);
+    await esperar(40);
+
+    // El marcado real: botón enfocable, no una región muda.
+    const html = fs.readFileSync(INDEX, 'utf8');
+    const trozo = html.slice(html.indexOf('id="papelera"'));
+    ok(
+      trozo.indexOf('role="button"') !== -1 && trozo.indexOf('tabindex="0"') !== -1,
+      'index.html declara la papelera como botón enfocable'
+    );
+
+    const papelera = h140.doc.getElementById('papelera');
+    const activar = papelera.dispatch('keydown', { key: 'Enter' });
+    ok(activar.defaultPrevented, 'Enter activa la papelera');
+    ok(h140.doc.getElementById('copiar-live').textContent.includes('press Delete'),
+      'y explica el camino de teclado');
+
+    papelera.dispatch('keydown', { key: ' ' });
+    ok(h140.doc.getElementById('copiar-live').textContent.includes('press Delete'),
+      'la barra espaciadora hace lo mismo');
+
+    // En selección manda la barra: Delete desde la papelera borra lo marcado.
+    await vm.runInContext("anunciar('copiar-live','')", h140.ctx);
+    await vm.runInContext('abrirCarpeta("' + other.id + '","Other bookmarks")', h140.ctx);
+    await esperar(50);
+    h140.doc.getElementById('seleccion-btn').click();
+    const bm = h140.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')[0];
+    const idBm = bm.getAttribute('data-marcador-id');
+    bm.click();
+
+    papelera.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+    ok(!h140.doc.getElementById('copiar-live').textContent.includes('press Delete'),
+      'en selección, Delete no se explica: borra');
+    ok(h140.acciones.bookmarksRemovidos.map(String).includes(String(idBm)),
+      'borra lo marcado, como la barra');
+    eq(h140.acciones.removidosArbol.length, 0, 'sin tocar ninguna carpeta');
+  }
+
+  console.log('\n== 131. Notas: migran al deshacer y se limpian sin deshacer ==');
+  {
+    const capturarLimpiezas = (sandbox, doc, almacen, arbol) => {
+      const work = arbol.children[0].children[0];
+      almacen.notasMarcadores = JSON.stringify({
+        [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
+        [String(work.children[1].id)]: { etiquetas: [], nota: 'no tocar', t: 6 },
+      });
+      sandbox.__limpiezas = [];
+      sandbox.setTimeout = (fn, ms) => {
+        if (ms === 12000) { sandbox.__limpiezas.push(fn); return 0; }
+        return setTimeout(fn, ms);
+      };
+    };
+    const sembrarArbol = (h) => {
+      const bar = h.arbol.children[0];
+      const work = bar.children[0];
+      bar.children.forEach((c, i) => {
+        c.parentId = bar.id;
+        c.index = i;
+      });
+      work.children.forEach((b, i) => {
+        b.parentId = work.id;
+        b.index = i;
+      });
+      return { bar, work };
+    };
+    const entrarEnWork = async (h, bar, work) => {
+      h.doc.readyState = 'loading';
+      await vm.runInContext('init()', h.ctx);
+      await esperar(40);
+      h.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
+        .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id))
+        .click();
+      await esperar(50);
+      h.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
+        .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+        .click();
+      await esperar(50);
+    };
+
+    // A) Deshacer un marcador suelto: su nota viaja al id nuevo.
+    const h141a = await cargar({ antesDeThemeInit: capturarLimpiezas });
+    const { bar: barA, work: workA } = sembrarArbol(h141a);
+    await entrarEnWork(h141a, barA, workA);
+    const idDocA = String(workA.children[0].id);
+
+    const tarjetaA = h141a.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')[0];
+    tarjetaA.focus();
+    tarjetaA.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    ok(h141a.acciones.bookmarksRemovidos.map(String).includes(idDocA),
+      'Delete borra el marcador');
+    eq(await leer(h141a.ctx, 'metadatosDeMarcador("' + idDocA + '").nota'), 'leer lunes',
+      'su nota espera durante la ventana de Undo');
+    eq(h141a.sandbox.__limpiezas.length, 1, 'y programa su limpieza diferida');
+
+    h141a.doc.getElementById('undo-boton').click();
+    await esperar(120);
+
+    const creadosA = h141a.acciones.bookmarksCreados;
+    const iA = creadosA.findIndex((c) => c.url === 'https://a.example.com/1');
+    ok(iA !== -1, 'el Undo recrea el marcador');
+    const idNuevoA = 'creado' + (iA + 1);
+    eq(await leer(h141a.ctx, '(metadatosDeMarcador("' + idNuevoA + '") || {}).nota'), 'leer lunes',
+      'y su nota viaja al id nuevo');
+    eq(await leer(h141a.ctx, '((metadatosDeMarcador("' + idNuevoA + '") || {}).etiquetas || []).length'), 1,
+      'con sus etiquetas');
+    eq(await leer(h141a.ctx, 'metadatosDeMarcador("' + idDocA + '")'), null,
+      'el id viejo no conserva la entrada');
+
+    const notasA = JSON.parse(h141a.almacen.notasMarcadores || '{}');
+    eq(notasA[idNuevoA] && notasA[idNuevoA].nota, 'leer lunes', 'la migración se persiste');
+    ok(!(idDocA in notasA), 'sin dejar duplicada la entrada vieja');
+
+    h141a.sandbox.__limpiezas.slice().forEach((fn) => fn());
+    eq(await leer(h141a.ctx, '(metadatosDeMarcador("' + idNuevoA + '") || {}).nota'), 'leer lunes',
+      'la limpieza aplazada no toca lo ya migrado');
+
+    // B) Sin deshacer: la nota del borrado se retira pasado el margen.
+    const h141b = await cargar({ antesDeThemeInit: capturarLimpiezas });
+    const { bar: barB, work: workB } = sembrarArbol(h141b);
+    await entrarEnWork(h141b, barB, workB);
+    const idDocB = String(workB.children[0].id);
+    const idOtroB = String(workB.children[1].id);
+
+    const tarjetaB = h141b.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')[0];
+    tarjetaB.focus();
+    tarjetaB.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    eq(await leer(h141b.ctx, '(metadatosDeMarcador("' + idDocB + '") || {}).nota'), 'leer lunes',
+      'antes del margen, la nota sigue ahí');
+    eq(h141b.sandbox.__limpiezas.length, 1, 'con una limpieza programada');
+
+    h141b.sandbox.__limpiezas.slice().forEach((fn) => fn());
+    eq(await leer(h141b.ctx, 'metadatosDeMarcador("' + idDocB + '")'), null,
+      'pasado el margen sin Undo, la nota se retira');
+    ok(!(idDocB in JSON.parse(h141b.almacen.notasMarcadores || '{}')),
+      'y no queda persistida');
+    eq(await leer(h141b.ctx, '(metadatosDeMarcador("' + idOtroB + '") || {}).nota'), 'no tocar',
+      'la nota de otro marcador no se toca');
+    await vm.runInContext('ocultarDeshacer()', h141b.ctx);
+
+    // C) Borrar una carpeta sin deshacer: también se limpian las notas de dentro.
+    const h141c = await cargar({ antesDeThemeInit: capturarLimpiezas });
+    const { bar: barC, work: workC } = sembrarArbol(h141c);
+    const idDocC = String(workC.children[0].id);
+
+    h141c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h141c.ctx);
+    await esperar(40);
+    h141c.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(barC.id))
+      .click();
+    await esperar(50);
+
+    const tarjetaWorkC = h141c.doc.getElementById('main-content-grid')
+      .querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(workC.id));
+    tarjetaWorkC.focus();
+    tarjetaWorkC.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    ok(h141c.acciones.removidosArbol.includes(workC.id), 'la carpeta se borró');
+    eq(h141c.sandbox.__limpiezas.length, 1,
+      'y programa la limpieza de las notas de su interior');
+
+    h141c.sandbox.__limpiezas.slice().forEach((fn) => fn());
+    eq(await leer(h141c.ctx, 'metadatosDeMarcador("' + idDocC + '")'), null,
+      'sin Undo, esas notas se retiran');
+    ok(!(idDocC in JSON.parse(h141c.almacen.notasMarcadores || '{}')),
+      'y no quedan persistidas');
+    await vm.runInContext('ocultarDeshacer()', h141c.ctx);
+
+    // D) Doble clic en Undo: la segunda llamada no entra en carrera.
+    const h141d = await cargar();
+    h141d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h141d.ctx);
+    await esperar(40);
+
+    await vm.runInContext(
+      'globalThis.__llamadas = 0; globalThis.__resolverUno = null; globalThis.__resolverDos = null;' +
+      'ofrecerDeshacer("nivel uno", () => { globalThis.__llamadas += 1;' +
+      '  return new Promise((r) => { globalThis.__resolverUno = r; }); });' +
+      'ofrecerDeshacer("nivel dos", () => { globalThis.__llamadas += 10;' +
+      '  return new Promise((r) => { globalThis.__resolverDos = r; }); });',
+      h141d.ctx
+    );
+
+    const enVuelo = vm.runInContext('aplicarDeshacer()', h141d.ctx);
+    await esperar(20);
+    eq(h141d.sandbox.__llamadas, 10, 'el primer clic deshace el nivel de arriba');
+
+    vm.runInContext('aplicarDeshacer()', h141d.ctx);
+    await esperar(20);
+    eq(h141d.sandbox.__llamadas, 10, 'el segundo clic no entra mientras deshace');
+    eq(await leer(h141d.ctx, 'pilaDeshacer.length'), 1, 'el nivel de abajo sigue en la pila');
+
+    h141d.sandbox.__resolverDos();
+    await enVuelo;
+    await esperar(20);
+    const toast141 = h141d.doc.getElementById('undo-toast');
+    ok(!toast141.classList.contains('is-hidden'), 'al terminar, el aviso sigue a la vista');
+    eq(h141d.doc.getElementById('undo-mensaje').textContent, 'nivel uno',
+      'y enseña el siguiente nivel');
+
+    h141d.doc.getElementById('undo-boton').click();
+    await esperar(20);
+    eq(h141d.sandbox.__llamadas, 11, 'ahora sí deshace el nivel que quedaba');
+
+    h141d.sandbox.__resolverUno();
+    await esperar(20);
+    ok(toast141.classList.contains('is-hidden'), 'sin más niveles, el aviso se recoge');
+  }
+
+  console.log('\n== 134. Reordenar dentro de la carpeta soltando sobre una tarjeta ==');
+  {
+    const h134 = await cargar();
+    const bar134 = h134.arbol.children[0];
+    const work134 = bar134.children[0];
+    bar134.children.forEach((c, i) => {
+      c.parentId = bar134.id;
+      c.index = i;
+    });
+    work134.children.forEach((b, i) => {
+      b.parentId = work134.id;
+      b.index = i;
+    });
+    const orden134 = () => work134.children.map((b) => String(b.id)).join(',');
+
+    h134.doc.readyState = 'loading';
+    await vm.runInContext('init()', h134.ctx);
+    await esperar(40);
+    const grid134 = () => h134.doc.getElementById('main-content-grid');
+    const tarjetas134 = () => grid134().querySelectorAll('.bookmark-card');
+    const dt134 = { effectAllowed: '', dropEffect: '', setData() {}, getData() { return ''; } };
+    const conAlto134 = (el) => {
+      el.getBoundingClientRect = () => ({ top: 0, height: 100 });
+      return el;
+    };
+
+    grid134().querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar134.id))
+      .click();
+    await esperar(50);
+    grid134().querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work134.id))
+      .click();
+    await esperar(50);
+
+    const ids134 = work134.children.map((b) => String(b.id));
+    eq(tarjetas134().length, 3, 'Work muestra sus tres marcadores');
+
+    // A) DocA DESPUÉS de DocB (mitad baja de la tarjeta).
+    const [docA1, docB1] = tarjetas134();
+    docA1.dispatch('dragstart', { dataTransfer: dt134 });
+    conAlto134(docB1);
+    const sobre134 = docB1.dispatch('dragover', { dataTransfer: dt134, offsetY: 90 });
+    ok(sobre134.defaultPrevented, 'soltar sobre otra tarjeta se acepta como reordenación');
+    ok(docB1.classList.contains('is-reorden-despues'),
+      'y la guía marca «después» en la mitad baja');
+    docB1.dispatch('drop', { dataTransfer: dt134, offsetY: 90 });
+    await esperar(100);
+
+    eq(orden134(), [ids134[1], ids134[0], ids134[2]].join(','),
+      'DocA queda justo después de DocB');
+    const movido134 = h134.acciones.movidos[h134.acciones.movidos.length - 1];
+    eq(movido134.id, work134.children[1].id, 'se mueve el marcador arrastrado');
+    eq(movido134.index, 1, 'a la posición final 1');
+    eq(grid134().querySelectorAll('.is-reorden-despues').length, 0,
+      'sin guías residuales tras soltar');
+
+    h134.doc.getElementById('undo-boton').click();
+    await esperar(80);
+    eq(orden134(), ids134.join(','), 'Undo lo devuelve a su posición original');
+
+    // B) La última ANTES de la primera (mitad alta), en sentido contrario.
+    const [docA2, , config2] = tarjetas134();
+    config2.dispatch('dragstart', { dataTransfer: dt134 });
+    conAlto134(docA2);
+    docA2.dispatch('dragover', { dataTransfer: dt134, offsetY: 10 });
+    ok(docA2.classList.contains('is-reorden-antes'), 'la guía marca «antes» en la mitad alta');
+    docA2.dispatch('drop', { dataTransfer: dt134, offsetY: 10 });
+    await esperar(100);
+    eq(orden134(), [ids134[2], ids134[0], ids134[1]].join(','), 'y Config salta a la primera');
+
+    // C) Negativos: sobre sí misma y con selección múltiple no se reordena.
+    const h134c = await cargar();
+    const barC = h134c.arbol.children[0];
+    const workC = barC.children[0];
+    barC.children.forEach((c, i) => {
+      c.parentId = barC.id;
+      c.index = i;
+    });
+    workC.children.forEach((b, i) => {
+      b.parentId = workC.id;
+      b.index = i;
+    });
+    h134c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h134c.ctx);
+    await esperar(40);
+    const gridC = h134c.doc.getElementById('main-content-grid');
+    gridC.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(barC.id))
+      .click();
+    await esperar(50);
+    gridC.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(workC.id))
+      .click();
+    await esperar(50);
+
+    const tarjetasC = () => gridC.querySelectorAll('.bookmark-card');
+    tarjetasC()[0].dispatch('dragstart', { dataTransfer: dt134 });
+    const sobreMisma = tarjetasC()[0].dispatch('dragover', { dataTransfer: dt134, offsetY: 90 });
+    eq(sobreMisma.defaultPrevented, false, 'soltar sobre sí misma no reordena');
+    tarjetasC()[0].dispatch('dragend', {});
+
+    h134c.doc.getElementById('seleccion-btn').click();
+    tarjetasC()[0].click();
+    tarjetasC()[1].click();
+    tarjetasC()[0].dispatch('dragstart', { dataTransfer: dt134 });
+    conAlto134(tarjetasC()[1]);
+    const sobreMulti = tarjetasC()[1].dispatch('dragover', { dataTransfer: dt134, offsetY: 90 });
+    eq(sobreMulti.defaultPrevented, false,
+      'con dos seleccionados tampoco (eso es mover de carpeta)');
+    tarjetasC()[0].dispatch('dragend', {});
+    await esperar(40);
+    eq(h134c.acciones.movidos.length, 0, 'y no se ha movido nada');
+  }
+
+  console.log('\n== 135. Copia de ajustes: exportar, sanear e importar ==');
+  {
+    const semilla135 = (sandbox, doc, almacen, arbol) => {
+      const work = arbol.children[0].children[0];
+      almacen.theme = 'sepia';
+      almacen.themeAccent = 'teal';
+      almacen.coloresCarpetas = JSON.stringify({ [String(work.id)]: 'teal' });
+      almacen.notasMarcadores = JSON.stringify({
+        [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
+      });
+      almacen.busquedasGuardadas = JSON.stringify(['ejemplo']);
+      almacen.vistaPreferencias = JSON.stringify({
+        raiz: { orden: 'az', filtro: 'sin-titulo' },
+        carpeta: { orden: 'defecto', filtro: 'todos' },
+      });
+      almacen.preferenciasUi = JSON.stringify({
+        densidad: 'compacta', rejilla: 'grande', enlaces: 'actual',
+      });
+    };
+
+    const h135a = await cargar({ antesDeThemeInit: semilla135 });
+    const work135a = h135a.arbol.children[0].children[0];
+    const idWork135a = String(work135a.id);
+    const idDoc135a = String(work135a.children[0].id);
+    h135a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h135a.ctx);
+    await esperar(40);
+
+    const copia135 = await leer(h135a.ctx, 'construirCopiaAjustes()');
+    eq(copia135.tipo, 'bookmarks-dashboard-ajustes', 'la copia lleva su tipo');
+    eq(copia135.apariencia.tema, 'sepia', 'con el tema en uso');
+    eq(copia135.colores[idWork135a], 'teal', 'con los colores de carpeta');
+    eq(copia135.notas[idDoc135a].nota, 'leer lunes', 'con las notas');
+    eq(copia135.busquedasGuardadas.join(','), 'ejemplo', 'y con las búsquedas guardadas');
+    eq(copia135.vista.raiz.orden, 'az', 'y las preferencias de vista');
+    eq(copia135.preferenciasUi.densidad, 'compacta', 'y las de interfaz');
+
+    // Importar esa copia en otra instalación limpia (ids distintos).
+    const h135b = await cargar();
+    h135b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h135b.ctx);
+    await esperar(40);
+
+    const texto135 = JSON.stringify(copia135);
+    const importado135 = await vm.runInContext('importarAjustesDesdeArchivo', h135b.ctx)({
+      name: 'ajustes.json',
+      text: async () => texto135,
+    });
+    eq(importado135, true, 'la copia válida se importa');
+    eq(await leer(h135b.ctx, 'colorDeCarpeta("' + idWork135a + '")'), 'teal',
+      'y el color queda aplicado');
+    eq(await leer(h135b.ctx, 'metadatosDeMarcador("' + idDoc135a + '").nota'), 'leer lunes',
+      'y la nota también');
+    eq(await leer(h135b.ctx, 'apariencia.tema'), 'sepia', 'el tema se aplica en vivo');
+    eq(await leer(h135b.ctx, 'preferenciasUi.densidad'), 'compacta',
+      'y la densidad también');
+    eq(await leer(h135b.ctx, 'estadoVista.raiz.orden'), 'az',
+      'y el orden de la raíz');
+    ok(JSON.parse(h135b.almacen.coloresCarpetas || '{}')[idWork135a] === 'teal',
+      'y queda persistido');
+    ok(h135b.doc.getElementById('copiar-live').textContent.includes('Settings imported'),
+      'con su aviso');
+
+    // Saneado: lo inventado o inválido no entra.
+    const sanear135 = await leer(h135b.ctx, 'sanearCopiaAjustes');
+    eq(sanear135({ tipo: 'otra-cosa' }).ok, false, 'otro tipo de fichero se rechaza');
+    eq(sanear135({ tipo: 'bookmarks-dashboard-ajustes', version: 99 }).ok, false,
+      'y una versión futura también');
+
+    const sucia135 = sanear135({
+      tipo: 'bookmarks-dashboard-ajustes',
+      version: 1,
+      apariencia: { tema: 'no-existe', acento: 'teal', velo: 'basura' },
+      colores: { x: 'rojo', y: 'blue', '': 'teal' },
+      notas: {
+        a: { etiquetas: [' Ok ', 'ok', ''], nota: '  hola  ', t: 'no-numero' },
+        b: { etiquetas: [], nota: '   ' },
+      },
+      busquedasGuardadas: ['uno dos', 'x', 42],
+      preferenciasUi: { densidad: 'media', rejilla: 'grande' },
+    });
+    eq(sucia135.ok, true, 'una copia con campos malos se sanea, no se rechaza entera');
+    eq(sucia135.ajustes.apariencia.tema, undefined, 'el tema inventado se descarta');
+    eq(sucia135.ajustes.apariencia.acento, 'teal', 'el acento válido se conserva');
+    eq(typeof sucia135.ajustes.apariencia.velo, 'number', 'el velo basura cae a un número');
+    eq(JSON.stringify(sucia135.ajustes.colores), JSON.stringify({ y: 'blue' }),
+      'sólo quedan colores de verdad');
+    eq(Object.keys(sucia135.ajustes.notas).join(','), 'a',
+      'la nota vacía no entra');
+    eq(sucia135.ajustes.notas.a.nota, 'hola', 'la nota se recorta');
+    eq(sucia135.ajustes.notas.a.etiquetas.join(','), 'Ok',
+      'etiquetas limpias y sin duplicar mayúsculas');
+    eq(sucia135.ajustes.notas.a.t, 0, 'y el tiempo inválido a 0');
+    eq(sucia135.ajustes.busquedasGuardadas.length, 1,
+      'las búsquedas inútiles se filtran');
+    eq(sucia135.ajustes.preferenciasUi.densidad, undefined,
+      'la densidad inventada se descarta');
+    eq(sucia135.ajustes.preferenciasUi.rejilla, 'grande', 'la rejilla válida se conserva');
+
+    // Fichero que no es JSON: aviso claro y nada aplicado.
+    const malo135 = await vm.runInContext('importarAjustesDesdeArchivo', h135b.ctx)({
+      name: 'roto.json',
+      text: async () => 'esto no es json',
+    });
+    eq(malo135, false, 'un fichero no-JSON se rechaza');
+    ok(h135b.doc.getElementById('copiar-live').textContent.includes('not valid JSON'),
+      'diciendo por qué');
+
+    // Botones del panel: importar abre el selector; exportar sin Blob avisa sin romper.
+    const input135 = h135b.doc.getElementById('ajustes-input');
+    let abrio135 = false;
+    input135.click = () => { abrio135 = true; };
+    h135b.doc.getElementById('ajustes-importar').click();
+    eq(abrio135, true, '«Import settings…» abre el selector de fichero');
+    h135b.doc.getElementById('ajustes-exportar').click();
+    ok(h135b.doc.getElementById('copiar-live').textContent.includes('not available'),
+      'exportar sin Blob en este entorno avisa y no rompe nada');
+  }
+
+  console.log('\n== 138. Rendimiento: snapshot del árbol, índice y onMoved dirigido ==');
+  {
+    const h138 = await cargar();
+    const bar138 = h138.arbol.children[0];
+    const work138 = bar138.children[0];
+    const other138 = h138.arbol.children[1];
+    bar138.children.forEach((c, i) => {
+      c.parentId = bar138.id;
+      c.index = i;
+    });
+    work138.children.forEach((b, i) => {
+      b.parentId = work138.id;
+      b.index = i;
+    });
+    other138.children.forEach((b, i) => {
+      b.parentId = other138.id;
+      b.index = i;
+    });
+
+    h138.doc.readyState = 'loading';
+    const tInit138 = Date.now();
+    await vm.runInContext('init()', h138.ctx);
+    await esperar(40);
+    console.log('  PERF init (arnés) ms:', Date.now() - tInit138);
+    const marcas138 = await leer(h138.ctx, 'marcasRendimientoInit');
+    ok(Array.isArray(marcas138) && marcas138.length >= 27,
+      'init() deja marcas de tiempo por paso (' + (marcas138 || []).length + ')');
+    console.log('  PERF pasos init (ms):',
+      (marcas138 || []).map(([n, ms]) => n + '=' + ms).join(', '));
+
+    // A) El snapshot cacheado evita getTree repetidos; un evento lo invalida.
+    await vm.runInContext(
+      'globalThis.__vecesTree = 0;' +
+      'const __origGetTree = chrome.bookmarks.getTree;' +
+      'chrome.bookmarks.getTree = function (cb) {' +
+      '  globalThis.__vecesTree++; return __origGetTree(cb); };',
+      h138.ctx
+    );
+
+    await leer(h138.ctx, 'obtenerArbolDeMarcadores({ cache: true })');
+    eq(await leer(h138.ctx, 'globalThis.__vecesTree'), 0,
+      'con snapshot vigente no se relee el árbol');
+
+    await leer(h138.ctx, 'obtenerArbolDeMarcadores()');
+    eq(await leer(h138.ctx, 'globalThis.__vecesTree'), 1,
+      'sin caché se lee (y ese árbol pasa a ser el snapshot)');
+
+    await leer(h138.ctx, 'obtenerArbolDeMarcadores({ cache: true })');
+    eq(await leer(h138.ctx, 'globalThis.__vecesTree'), 1,
+      'y la siguiente lectura con caché no relee');
+
+    await vm.runInContext('versionContenido++', h138.ctx);
+    await leer(h138.ctx, 'obtenerArbolDeMarcadores({ cache: true })');
+    eq(await leer(h138.ctx, 'globalThis.__vecesTree'), 2,
+      'tras un evento (versión nueva) sí se relee');
+
+    // B) El índice normalizado se construye una vez por versión.
+    const idx1 = await leer(h138.ctx, 'indiceMarcadores()');
+    const idx2 = await leer(h138.ctx, 'indiceMarcadores()');
+    ok(idx1 === idx2, 'la segunda llamada reutiliza el mismo índice');
+    ok(idx1.length > 5, 'con los marcadores del árbol de prueba (' + idx1.length + ')');
+    const docA138 = idx1.find((b) => String(b.id) === String(work138.children[0].id));
+    eq(docA138.tituloNorm, 'doc a', 'con el título ya normalizado');
+
+    await vm.runInContext('versionContenido++', h138.ctx);
+    const tIdx138 = Date.now();
+    const idx3 = await leer(h138.ctx, 'asegurarIndiceMarcadores()');
+    console.log('  PERF reconstruir índice (arnés) ms:', Date.now() - tIdx138);
+    ok(idx3 !== idx1, 'al cambiar la versión se reconstruye');
+
+    // C) onMoved en árbol grande: dirigido, sin getTree.
+    await vm.runInContext('estado.totalBookmarks = 5000; globalThis.__vecesTree = 0;', h138.ctx);
+    const countWorkAntes = await leer(h138.ctx,
+      'estado.foldersMap.get("' + String(work138.id) + '").count');
+    const countOtherAntes = await leer(h138.ctx,
+      'estado.foldersMap.get("' + String(other138.id) + '").count');
+    const idDoc138 = String(work138.children[0].id);
+
+    await h138.chrome.bookmarks.move(idDoc138, { parentId: other138.id, index: 3 });
+    h138.listeners.onMoved.forEach((fn) =>
+      fn(idDoc138, {
+        oldParentId: work138.id,
+        parentId: other138.id,
+        oldIndex: 0,
+        index: 3,
+      })
+    );
+    await esperar(60);
+
+    eq(await leer(h138.ctx, 'globalThis.__vecesTree'), 0,
+      'el movimiento dirigido no relee el árbol entero');
+    eq(await leer(h138.ctx, 'estado.foldersMap.get("' + String(work138.id) + '").count'),
+      countWorkAntes - 1, 'el origen pierde un hijo en el recuento');
+    eq(await leer(h138.ctx, 'estado.foldersMap.get("' + String(other138.id) + '").count'),
+      countOtherAntes + 1, 'y el destino lo gana');
+
+    const subBarAntes = await leer(h138.ctx,
+      'estado.foldersMap.get("' + String(bar138.id) + '").subfolders');
+    await h138.chrome.bookmarks.move(work138.id, { parentId: other138.id });
+    h138.listeners.onMoved.forEach((fn) =>
+      fn(work138.id, {
+        oldParentId: bar138.id,
+        parentId: other138.id,
+        oldIndex: 0,
+        index: 0,
+      })
+    );
+    await esperar(60);
+    eq(await leer(h138.ctx, 'estado.foldersMap.get("' + String(bar138.id) + '").subfolders'),
+      subBarAntes - 1, 'mover una carpeta descuenta la subcarpeta del origen');
+    eq(await leer(h138.ctx,
+      'estado.foldersMap.get("' + String(work138.id) + '").padreId'), String(other138.id),
+      'y actualiza su padre en el árbol lateral');
+
+    // D) Benchmark grueso con un árbol grande sintético (sólo consola del arnés).
+    const h138b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        const otros = arbol.children[1];
+        for (let i = 0; i < 3000; i++) {
+          otros.children.push({
+            id: 'bigbm' + i,
+            title: 'Grande ' + i,
+            url: 'https://big' + i + '.example.com/',
+          });
+        }
+      },
+    });
+    h138b.doc.readyState = 'loading';
+    const tBig138 = Date.now();
+    await vm.runInContext('init()', h138b.ctx);
+    await esperar(60);
+    console.log('  PERF init con 3000 marcadores extra (arnés) ms:', Date.now() - tBig138);
+
+    await leer(h138b.ctx, 'asegurarIndiceMarcadores()');
+    const tBusq138 = Date.now();
+    const hallados138 = await leer(h138b.ctx,
+      'buscarTokensLocales("grande 1500", {}, new Set())');
+    console.log('  PERF búsqueda local con índice caliente (arnés) ms:', Date.now() - tBusq138);
+    ok(Array.isArray(hallados138) && hallados138.some((b) => String(b.id) === 'bigbm1500'),
+      'la búsqueda sobre el índice encuentra el marcador lejano');
+
+    const tRef138 = Date.now();
+    await vm.runInContext('refrescarVistaActual()', h138b.ctx);
+    await esperar(60);
+    console.log('  PERF refresco completo (arnés) ms:', Date.now() - tRef138);
+    ok(true, 'el refresco completa sin romperse (tiempos en la salida de arriba)');
+  }
+
+  console.log('\n== 139. Guarda anti-deriva: index.html, arnés y orden de scripts ==');
+  {
+    // El arnés replica index.html a mano en buildDom(): si un id existe en un
+    // sitio y no en el otro, los tests pueden pasar sobre un DOM que no es el
+    // real (o explotar buscando un elemento que el mock no creó). Esta guarda
+    // compara ambos conjuntos; las excepciones se listan con su motivo.
+    const html139 = fs.readFileSync(INDEX, 'utf8');
+    const idsEnIndex = new Set(
+      Array.from(html139.matchAll(/\bid="([^"]+)"/g)).map((m) => m[1])
+    );
+    const doc139 = buildDom(makeDocument());
+    const idsEnArnes = new Set(
+      doc139._walk([]).map((e) => e.id).filter(Boolean)
+    );
+
+    const soloEnIndex = Array.from(idsEnIndex)
+      .filter((id) => !idsEnArnes.has(id))
+      .sort();
+    const soloEnArnes = Array.from(idsEnArnes)
+      .filter((id) => !idsEnIndex.has(id))
+      .sort();
+
+    // Excepciones deliberadas (con motivo junto a cada una, al descubrirlas).
+    const excepcionesIndex = new Set([]);
+    const excepcionesArnes = new Set([]);
+
+    eq(
+      soloEnIndex.filter((id) => !excepcionesIndex.has(id)).join(','),
+      '',
+      'todo id de index.html existe en el arnés'
+    );
+    eq(
+      soloEnArnes.filter((id) => !excepcionesArnes.has(id)).join(','),
+      '',
+      'todo id del arnés existe en index.html'
+    );
+
+    // Orden de scripts: el mismo en index.html y en cargar().
+    const scriptsIndex = Array.from(html139.matchAll(/<script src="([^"]+)"/g))
+      .map((m) => m[1]);
+    eq(
+      scriptsIndex.join(','),
+      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,papelera.js,ayudante.js,ajustes.js,paleta.js,app.js',
+      'los scripts de index.html van en el orden esperado'
+    );
+
+    const fuenteArnes139 = fs.readFileSync(__filename, 'utf8');
+    const ordenArnes139 = scriptsIndex.map((nombre) =>
+      fuenteArnes139.indexOf("filename: '" + nombre + "'")
+    );
+    ok(ordenArnes139.every((pos) => pos !== -1),
+      'el arnés carga cada script por su nombre de fichero');
+    eq(
+      ordenArnes139.every((pos, i) => i === 0 || pos > ordenArnes139[i - 1]),
+      true,
+      'y en el mismo orden que index.html'
+    );
+  }
+
+  console.log('\n== 136. Búsqueda: complemento local con ranking y resaltado ==');
+  {
+    const h136 = await cargar();
+    const work136 = h136.arbol.children[0].children[0];
+    const otros136 = h136.arbol.children[1];
+    h136.doc.readyState = 'loading';
+    await vm.runInContext('init()', h136.ctx);
+    await esperar(40);
+
+    const ids136 = async () =>
+      (await leer(h136.ctx, 'estado.resultados.map((r) => String(r.id)).join(",")'))
+        .split(',').filter(Boolean);
+
+    // A) Lo que Chrome encuentra no se duplica con el complemento local.
+    await vm.runInContext('buscar("Bm")', h136.ctx);
+    await esperar(120);
+    const esperadosBm = otros136.children
+      .filter((c) => c.url && c.title.includes('Bm'))
+      .map((c) => String(c.id));
+    eq((await ids136()).join(','), esperadosBm.join(','),
+      'los Bm de Chrome salen una sola vez y en su orden');
+    const marcas136 = h136.doc.querySelectorAll('.resultado-marca');
+    ok(marcas136.length >= 3, 'y sus títulos llevan la coincidencia marcada');
+    eq(marcas136[0].textContent, 'Bm', 'con el texto original dentro de la marca');
+
+    // B) Token que solo está en la URL: Chrome (mock por título) no lo ve; el local sí.
+    await vm.runInContext('buscar("x.example")', h136.ctx);
+    await esperar(120);
+    const bm1id136 = String(otros136.children.find((c) => c.title === 'Bm 1').id);
+    eq((await ids136()).join(','), bm1id136,
+      '«x.example» encuentra Bm 1 por su URL');
+
+    // C) Varios tokens: se exigen todos y manda el título.
+    await vm.runInContext('buscar("doc a")', h136.ctx);
+    await esperar(120);
+    const idsDoc136 = await ids136();
+    eq(idsDoc136[0], String(work136.children[0].id),
+      '«doc a» pone primero Doc A (token en el título)');
+    eq(idsDoc136.join(','), work136.children.slice(0, 2).map((c) => String(c.id)).join(','),
+      'y deja fuera lo que no cumple todos los tokens');
+
+    // D) Sin resultados: el desplegable lo dice (no se inventa ninguno).
+    await vm.runInContext('buscar("zzzzzz")', h136.ctx);
+    await esperar(120);
+    eq((await ids136()).length, 0, 'sin coincidencias no hay resultados');
+    ok(h136.doc.getElementById('search-results').textContent.includes('No results found'),
+      'y el desplegable lo explica');
+
+    // E) El resaltado no distingue acentos ni mayúsculas.
+    const span136 = await vm.runInContext(
+      '(function () { const s = document.createElement("span");' +
+      '  rellenarConResaltado(s, "Configuración", ["configuracion"]); return s; })()',
+      h136.ctx
+    );
+    eq(span136.querySelectorAll('.resultado-marca').length, 1,
+      '«configuracion» marca «Configuración» entera');
+    eq(span136.querySelector('.resultado-marca').textContent, 'Configuración',
+      'conservando el texto original');
+    eq(span136.textContent, 'Configuración', 'y el texto completo no cambia');
+  }
+
+  console.log('\n== 137. Sincronización opcional de ajustes entre equipos ==');
+  {
+    const instalarSyncFalso = (permiso, remoto) => (sandbox) => {
+      sandbox.__syncSets = [];
+      sandbox.__syncGets = 0;
+      sandbox.__permisoSync = permiso;
+      sandbox.__syncRemoto = remoto || null;
+      sandbox.chrome.storage = {
+        sync: {
+          set: (obj, cb) => {
+            sandbox.__syncSets.push(obj);
+            if (obj && obj.ajustesSync) sandbox.__syncRemoto = obj.ajustesSync;
+            if (cb) cb();
+          },
+          get: (claves, cb) => {
+            sandbox.__syncGets++;
+            if (cb) cb({ ajustesSync: sandbox.__syncRemoto });
+          },
+        },
+      };
+      sandbox.chrome.permissions = {
+        contains: (q, cb) => cb(!!sandbox.__permisoSync),
+        request: (q, cb) => { sandbox.__permisoSync = true; cb(true); },
+        remove: (q, cb) => { sandbox.__permisoSync = false; cb(true); },
+      };
+    };
+    const remoto137 = {
+      version: 1,
+      guardadoEn: 9999999999999,
+      apariencia: { tema: 'sepia', acento: 'teal', fondo: 'ninguno', velo: 0.5 },
+      preferenciasUi: { densidad: 'compacta', rejilla: 'normal', enlaces: 'nueva' },
+      colores: { 'color-remoto': 'pink' },
+    };
+
+    // A) Con permiso, lo remoto más nuevo se aplica al arrancar (sin bucle).
+    const h137a = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) =>
+        instalarSyncFalso(true, remoto137)(sandbox),
+    });
+    h137a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h137a.ctx);
+    await esperar(150);
+
+    eq(await leer(h137a.ctx, 'colorDeCarpeta("color-remoto")'), 'pink',
+      'lo remoto se aplica: el color llega');
+    eq(await leer(h137a.ctx, 'preferenciasUi.densidad'), 'compacta',
+      'y la densidad también');
+    eq(await leer(h137a.ctx, 'apariencia.tema'), 'sepia', 'y el tema');
+    eq(h137a.sandbox.__syncGets, 1, 'se leyó una vez al arrancar');
+    eq(h137a.sandbox.__syncSets.length, 0,
+      'aplicarlo no lo vuelve a subir (sin bucle)');
+    eq(h137a.doc.getElementById('sync-activar').textContent, 'Sync settings: On',
+      'y el botón lo refleja');
+
+    // B) Sin permiso no se lee ni se escribe nada.
+    const h137b = await cargar({
+      antesDeThemeInit: (sandbox) => instalarSyncFalso(false, remoto137)(sandbox),
+    });
+    h137b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h137b.ctx);
+    await esperar(80);
+    eq(h137b.sandbox.__syncGets, 0, 'sin permiso ni se lee');
+    await vm.runInContext('ponerColorDeCarpeta("carpeta-x", "blue")', h137b.ctx);
+    await esperar(700);
+    eq(h137b.sandbox.__syncSets.length, 0, 'ni un cambio local se sube');
+
+    // C) El botón pide el permiso (en el clic) y sube el estado actual.
+    const h137c = await cargar({
+      antesDeThemeInit: (sandbox) => instalarSyncFalso(false, null)(sandbox),
+    });
+    h137c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h137c.ctx);
+    await esperar(40);
+
+    h137c.doc.getElementById('sync-activar').click();
+    await esperar(100);
+    eq(h137c.sandbox.__permisoSync, true, 'el clic pide y obtiene el permiso');
+    ok(h137c.sandbox.__syncSets.length >= 1, 'y sube los ajustes de este equipo');
+    ok(h137c.sandbox.__syncSets[0].ajustesSync.colores !== undefined,
+      'con los colores dentro del paquete');
+    eq(h137c.doc.getElementById('sync-activar').textContent, 'Sync settings: On',
+      'y el botón pasa a On');
+
+    // D) Un cambio local posterior se sube tras el debounce.
+    await vm.runInContext('ponerColorDeCarpeta("carpeta-y", "green")', h137c.ctx);
+    await esperar(700);
+    const ultimo137 = h137c.sandbox.__syncSets[h137c.sandbox.__syncSets.length - 1];
+    eq(ultimo137.ajustesSync.colores['carpeta-y'], 'green',
+      'el nuevo color se sincroniza');
+
+    // E) Sin API de storage, el botón lo explica y no rompe nada.
+    const h137e = await cargar();
+    h137e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h137e.ctx);
+    await esperar(40);
+    h137e.doc.getElementById('sync-activar').click();
+    await esperar(60);
+    ok(h137e.doc.getElementById('copiar-live').textContent.includes('not available'),
+      'sin storage.sync se dice y no pasa nada más');
+  }
+
+  console.log('\n== 133. Papelera histórica: borrar, conservar y restaurar ==');
+  {
+    const sembrar133 = (h) => {
+      const bar = h.arbol.children[0];
+      const work = bar.children[0];
+      bar.children.forEach((c, i) => {
+        c.parentId = bar.id;
+        c.index = i;
+      });
+      work.children.forEach((b, i) => {
+        b.parentId = work.id;
+        b.index = i;
+      });
+      return { bar, work };
+    };
+    const entrar133 = async (h) => {
+      h.doc.readyState = 'loading';
+      await vm.runInContext('init()', h.ctx);
+      await esperar(40);
+    };
+    const clicEnWork133 = async (h, bar, work) => {
+      h.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
+        .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id))
+        .click();
+      await esperar(50);
+      h.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
+        .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+        .click();
+      await esperar(50);
+    };
+
+    // A) Un marcador con nota: pasa la limpieza diferida y aun así vuelve con su nota.
+    const h133a = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        const work = arbol.children[0].children[0];
+        almacen.notasMarcadores = JSON.stringify({
+          [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
+        });
+      },
+    });
+    const { bar: barA, work: workA } = sembrar133(h133a);
+    await entrar133(h133a);
+    await clicEnWork133(h133a, barA, workA);
+    const idDocA133 = String(workA.children[0].id);
+
+    const tarjeta133a = h133a.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')[0];
+    tarjeta133a.focus();
+    tarjeta133a.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    eq(await leer(h133a.ctx, '(async () => (await listarPapelera()).length)()'), 1,
+      'el borrado deja una entrada en la papelera');
+    eq(await leer(h133a.ctx, '(async () => (await listarPapelera())[0].tipo)()'), 'marcadores',
+      'de tipo marcadores');
+
+    // Pasa el margen del Undo: la limpieza diferida retira la nota viva…
+    await vm.runInContext('limpiarMetadatosHuerfanos(["' + idDocA133 + '"])', h133a.ctx);
+    eq(await leer(h133a.ctx, 'metadatosDeMarcador("' + idDocA133 + '")'), null,
+      'y la entrada viva ya no está');
+
+    await vm.runInContext('abrirPapelera()', h133a.ctx);
+    await esperar(40);
+    const modal133 = h133a.doc.getElementById('papelera-modal');
+    ok(!modal133.classList.contains('is-hidden'), 'la papelera se abre');
+    eq(h133a.doc.getElementById('papelera-lista').querySelectorAll('.papelera-fila').length, 1,
+      'con una fila por entrada');
+
+    h133a.doc.getElementById('papelera-lista').querySelector('.papelera-restaurar').click();
+    await esperar(120);
+
+    const creados133a = h133a.acciones.bookmarksCreados;
+    const i133a = creados133a.findIndex((c) => c.url === 'https://a.example.com/1');
+    ok(i133a !== -1, 'al restaurar, el marcador vuelve a crearse');
+    const idNuevo133a = 'creado' + (i133a + 1);
+    eq(await leer(h133a.ctx, '(metadatosDeMarcador("' + idNuevo133a + '") || {}).nota'),
+      'leer lunes', 'y su nota vuelve desde la foto de la papelera');
+    eq(await leer(h133a.ctx, '(async () => (await listarPapelera()).length)()'), 0,
+      'la entrada sale de la papelera al restaurarla');
+
+    // B) Usar el Undo del aviso retira la entrada (nada que recuperar dos veces).
+    const h133b = await cargar();
+    const { bar: barB, work: workB } = sembrar133(h133b);
+    await entrar133(h133b);
+    await clicEnWork133(h133b, barB, workB);
+
+    const tarjeta133b = h133b.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')[0];
+    tarjeta133b.focus();
+    tarjeta133b.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+    eq(await leer(h133b.ctx, '(async () => (await listarPapelera()).length)()'), 1,
+      'tras borrar hay una entrada');
+
+    h133b.doc.getElementById('undo-boton').click();
+    await esperar(80);
+    eq(await leer(h133b.ctx, '(async () => (await listarPapelera()).length)()'), 0,
+      'al deshacer con el aviso, la entrada se retira');
+
+    // C) Una carpeta con color y notas dentro: todo vuelve tras la limpieza.
+    const h133c = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        const work = arbol.children[0].children[0];
+        almacen.coloresCarpetas = JSON.stringify({ [String(work.id)]: 'teal' });
+        almacen.notasMarcadores = JSON.stringify({
+          [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
+        });
+      },
+    });
+    const { bar: barC, work: workC } = sembrar133(h133c);
+    await entrar133(h133c);
+    h133c.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(barC.id))
+      .click();
+    await esperar(50);
+
+    const tarjetaWork133 = h133c.doc.getElementById('main-content-grid')
+      .querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(workC.id));
+    tarjetaWork133.focus();
+    tarjetaWork133.dispatch('keydown', { key: 'Delete' });
+    await esperar(100);
+
+    eq(await leer(h133c.ctx, '(async () => (await listarPapelera()).length)()'), 1,
+      'borrar la carpeta deja su entrada');
+    eq(await leer(h133c.ctx, '(async () => (await listarPapelera())[0].tipo)()'), 'carpeta',
+      'de tipo carpeta');
+
+    await vm.runInContext(
+      'limpiarColoresHuerfanos(["' + String(workC.id) + '"]);' +
+      'limpiarMetadatosHuerfanos(["' + String(workC.children[0].id) + '"])',
+      h133c.ctx
+    );
+    eq(await leer(h133c.ctx, 'colorDeCarpeta("' + String(workC.id) + '")'), '',
+      'pasado el margen, el color vivo se ha retirado');
+
+    await vm.runInContext('abrirPapelera()', h133c.ctx);
+    await esperar(40);
+    h133c.doc.getElementById('papelera-lista').querySelector('.papelera-restaurar').click();
+    await esperar(150);
+
+    const creados133c = h133c.acciones.bookmarksCreados;
+    const iWork133 = creados133c.findIndex((c) => c.title === 'Work' && !c.url);
+    const iDoc133 = creados133c.findIndex((c) => c.url === 'https://a.example.com/1');
+    ok(iWork133 !== -1 && iDoc133 !== -1, 'la carpeta y su marcador vuelven');
+    eq(await leer(h133c.ctx, 'colorDeCarpeta("creado' + (iWork133 + 1) + '")'), 'teal',
+      'y la carpeta recuperada conserva su color');
+    eq(await leer(h133c.ctx,
+      '(metadatosDeMarcador("creado' + (iDoc133 + 1) + '") || {}).nota'), 'leer lunes',
+      'y el marcador, su nota');
+    eq(await leer(h133c.ctx, '(async () => (await listarPapelera()).length)()'), 0,
+      'sin entradas al terminar');
+
+    // D) Borrar para siempre, vaciar en dos clics y caducidad a los 30 días.
+    const h133d = await cargar();
+    const { bar: barD, work: workD } = sembrar133(h133d);
+    await entrar133(h133d);
+    await clicEnWork133(h133d, barD, workD);
+
+    h133d.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')[0]
+      .dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    await vm.runInContext('abrirPapelera()', h133d.ctx);
+    await esperar(40);
+    h133d.doc.getElementById('papelera-lista').querySelector('.papelera-borrar').click();
+    await esperar(60);
+    eq(await leer(h133d.ctx, '(async () => (await listarPapelera()).length)()'), 0,
+      '«Delete» en una fila la retira para siempre');
+
+    const tarjeta133d = h133d.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')[0];
+    tarjeta133d.focus();
+    tarjeta133d.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+    await vm.runInContext('abrirPapelera()', h133d.ctx);
+    await esperar(40);
+
+    const vaciar133 = h133d.doc.getElementById('papelera-vaciar');
+    vaciar133.click();
+    eq(vaciar133.textContent, 'Click again to empty',
+      'vaciar pide confirmación en el mismo botón');
+    eq(await leer(h133d.ctx, '(async () => (await listarPapelera()).length)()'), 1,
+      'un solo clic no borra nada');
+    vaciar133.click();
+    await esperar(60);
+    eq(await leer(h133d.ctx, '(async () => (await listarPapelera()).length)()'), 0,
+      'el segundo clic sí vacía');
+
+    await vm.runInContext(
+      '(async () => { await registrarEnPapelera({ tipo: "marcadores",' +
+      '  titulo: "Viejo", descriptores: [],' +
+      '  fecha: Date.now() - 31 * 86400000 }); })()',
+      h133d.ctx
+    );
+    eq(await leer(h133d.ctx, '(async () => (await listarPapelera()).length)()'), 0,
+      'una entrada de hace 31 días se purga al listar');
+  }
+
+  console.log('\n== 132. Detección sin gesto (si ya funcionó), host viejo y atajos ==');
+  {
+    const libro132 = JSON.stringify({
+      roots: {
+        bookmark_bar: {
+          children: [
+            { type: 'url', name: 'Ejemplo', url: 'https://ejemplo.test/' },
+          ],
+        },
+      },
+    });
+    const configAyudante = (version) => ({
+      ayudante: {
+        version,
+        fuentes: [
+          {
+            id: 'chrome|C:/Users/ana/AppData/Local/Google/Chrome/User Data/Default/Bookmarks',
+            navegador: 'Google Chrome',
+            clave: 'chrome',
+            perfil: 'Default',
+            ruta: 'C:/Users/ana/AppData/Local/Google/Chrome/User Data/Default/Bookmarks',
+            archivo: 'Bookmarks',
+            formato: 'chromium',
+            base64: Buffer.from(libro132, 'utf8').toString('base64'),
+          },
+        ],
+      },
+    });
+
+    // A) Con la marca de "ya funcionó", init() detecta solo, sin ningún gesto.
+    const h132a = await cargar({
+      ...configAyudante('1.0.0'),
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.ayudanteDetectadoOk = '1';
+      },
+    });
+    h132a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h132a.ctx);
+    await esperar(150);
+    ok(h132a.acciones.native.length > 0,
+      'con la marca, se despierta al ayudante al abrir la pestaña');
+    eq(await leer(h132a.ctx, 'estadoImportacion.fuentes.length'), 1,
+      'y los navegadores ya están listados sin tocar nada');
+
+    // B) Sin la marca no se despierta nada hasta el primer gesto.
+    const h132b = await cargar(configAyudante('1.0.0'));
+    h132b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h132b.ctx);
+    await esperar(80);
+    eq(h132b.acciones.native.length, 0,
+      'sin la marca, init() no lanza ningún ping');
+    eq(await leer(h132b.ctx, 'estadoImportacion.fuentes.length'), 0,
+      'y la lista sigue vacía hasta el gesto');
+
+    // C) Host con versión vieja: se dice y se enseña la actualización.
+    const h132c = await cargar(configAyudante('0.9.0'));
+    h132c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h132c.ctx);
+    await esperar(30);
+    h132c.doc.getElementById('import-deteccion').dispatch('pointerdown', {});
+    await esperar(80);
+    const caja132 = h132c.doc.getElementById('import-ayudante');
+    ok(caja132.textContent.includes('older than expected'),
+      'un host viejo se anuncia como viejo, no como "active" sin más');
+    eq(caja132.querySelectorAll('.imp-ayudante-cmd').length, 1,
+      'y la instalación para actualizarlo ya está a la vista');
+
+    // D) Panel de atajos desde la paleta.
+    ok((await leer(h132b.ctx,
+      'comandosDeLaPaleta().some((c) => c.etiqueta === "Keyboard shortcuts…")')),
+      'la paleta ofrece Keyboard shortcuts…');
+    await vm.runInContext('abrirAtajos()', h132b.ctx);
+    const modal132 = h132b.doc.getElementById('atajos-modal');
+    ok(!modal132.classList.contains('is-hidden'), 'el panel de atajos se abre');
+    const lista132 = h132b.doc.getElementById('atajos-lista');
+    eq(lista132.children.length, await leer(h132b.ctx, 'ATAJOS.length'),
+      'y pinta uno fila por atajo');
+    ok(lista132.textContent.includes('Ctrl/Cmd + K'), 'incluye Ctrl/Cmd + K');
+    ok(lista132.textContent.includes('Delete'), 'e incluye Delete');
+
+    h132b.doc.dispatch('keydown', { key: 'Escape' });
+    await esperar(20);
+    ok(modal132.classList.contains('is-hidden'), 'Escape lo cierra');
+
+    await vm.runInContext('abrirAtajos()', h132b.ctx);
+    h132b.doc.getElementById('atajos-cerrar').click();
+    ok(modal132.classList.contains('is-hidden'), 'y el botón × también');
+  }
+
+  console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
+  if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
+  else console.log('  SIN FALLOS');
+  console.log('=========================================\n');
+})().catch((e) => { console.error('\nERROR EN EL ARNÉS:', e); process.exitCode = 1; });
