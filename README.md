@@ -689,14 +689,14 @@ apuntando a la carpeta anterior.
   (pila de Undo) se cargan como `<script>` fijo antes de `app.js`;
   `papelera.js` (historial de borrados), `ayudante.js` (protocolo nativo),
   `ajustes.js` (copia y sincronización), `salud.js` (salud de la biblioteca y
-  duplicados), `paleta.js` (paleta de comandos y atajos) e `importacion.js`
-  (importar de otros navegadores: estado, caché, detección y explorador) se
+  duplicados), `paleta.js` (paleta de comandos y atajos), `importacion.js`
+  (importar de otros navegadores: estado, caché, detección y explorador) y
+  `enlaces.js` (motor de comprobación de enlaces y su explorador) se
   cargan **en diferido** —en idle tras el arranque o al primer uso (Ctrl+K,
   botón de salud, primer gesto en la sección…, con oyentes bootstrap que se
   retiran al cargar el módulo real)—, así que el primer pintado no paga su
-  parseo. `app.js` conserva el núcleo (estado, pintado, navegación, búsqueda
-  y el motor de comprobación de enlaces) y usa todo lo demás en tiempo de
-  ejecución. Ninguna extracción cambia
+  parseo. `app.js` conserva el núcleo (estado, pintado, navegación y
+  búsqueda) y usa todo lo demás en tiempo de ejecución. Ninguna extracción cambia
   nombres: la suite pasó intacta tras cada una, y una guarda final comprueba
   que los `id` de `index.html` y los del DOM simulado coinciden y que el orden
   de scripts es el mismo en ambos sitios. El cableado común de diálogos
@@ -1519,7 +1519,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **144 secciones y 1533 comprobaciones**, todas
+Al final imprime el total: hoy son **145 secciones y 1545 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1621,6 +1621,7 @@ reintroducir:
 | `M` sobre una carpeta la mueve desde la barra de selección | Que mover carpetas sin ratón sea imposible pese a que los marcadores sí pueden. |
 | Las notas se sincronizan troceadas bajo la cuota por ítem | Que las notas queden fuera del sync o que un trozo supere los 8 KB y Chrome lo rechace. |
 | El botón de sync dice cuántas notas no caben | Que la cuota se trague notas en silencio. |
+| El motor de enlaces llega al primer uso y la búsqueda lo reclama si falta | Que buscar por operadores rompa sin el módulo cargado, o que el arranque pague su parseo. |
 | Los módulos llegan al primer uso (Ctrl+K, botones, borrado) | Que un módulo diferido se use antes de cargar y rompa con ReferenceError, o que su oyente bootstrap duplique la acción. |
 | El motor de enlaces vive en el núcleo, no diferido | Que arrancar la pestaña falle por pedir el árbol antes de cargar la importación. |
 | El anfitrión puede más que la página del vídeo | Que un `watch?v=` borrado siga apareciendo como "sano" porque la página da 200. |

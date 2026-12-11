@@ -26,6 +26,7 @@ const AJUSTES_JS = path.join(__dirname, '..', 'ajustes.js');
 const PALETA_JS = path.join(__dirname, '..', 'paleta.js');
 const SALUD_JS = path.join(__dirname, '..', 'salud.js');
 const IMPORTACION_JS = path.join(__dirname, '..', 'importacion.js');
+const ENLACES_JS = path.join(__dirname, '..', 'enlaces.js');
 const IMPORT = path.join(__dirname, '..', 'bookmarks-import.js');
 const CHECK = path.join(__dirname, '..', 'link-check.js');
 const INDEX = path.join(__dirname, '..', 'index.html');
@@ -1456,6 +1457,7 @@ async function cargar(opciones = {}) {
     vm.runInContext(fs.readFileSync(SALUD_JS, 'utf8'), ctx, { filename: 'salud.js' });
     vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), ctx, { filename: 'paleta.js' });
     vm.runInContext(fs.readFileSync(IMPORTACION_JS, 'utf8'), ctx, { filename: 'importacion.js' });
+    vm.runInContext(fs.readFileSync(ENLACES_JS, 'utf8'), ctx, { filename: 'enlaces.js' });
   }
   vm.runInContext(fs.readFileSync(APP, 'utf8'), ctx, { filename: 'app.js' });
 
@@ -8867,7 +8869,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
 
     // Los diferidos no van como <script> fijo: los nombra el cargador de app.js.
     const fuenteApp139 = fs.readFileSync(APP, 'utf8');
-    for (const diferido of ['papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js', 'paleta.js', 'importacion.js']) {
+    for (const diferido of ['papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js', 'paleta.js', 'importacion.js', 'enlaces.js']) {
       ok(fuenteApp139.includes("'" + diferido + "'"),
         'app.js sabe cargar ' + diferido + ' en diferido');
       ok(!scriptsIndex.includes(diferido),
@@ -9692,6 +9694,9 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     h143d.doc.getElementById('salud-scan').click();
     await esperar(30);
     simularCarga143(h143d, 'salud.js', SALUD_JS);
+    await esperar(60);
+    // Al abrir, la salud pide el motor de enlaces para contar problemas.
+    simularCarga143(h143d, 'enlaces.js', ENLACES_JS);
     await esperar(150);
     ok(!h143d.doc.getElementById('salud-modal').classList.contains('is-hidden'),
       'al llegar salud.js, el panel se abre');
@@ -9751,6 +9756,55 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'y el botón lo dice: ' + boton144.textContent);
     ok(boton144.title.includes('only on this device'),
       'con el motivo en el title');
+  }
+
+  console.log('\n== 145. El motor de enlaces también llega al primer uso ==');
+  {
+    const simular145 = (h, nombre, ruta) => {
+      const script = h.doc.querySelectorAll('script').find((s) => s.src === nombre);
+      ok(!!script, 'se inyecta el <script> de ' + nombre);
+      if (!script) return;
+      vm.runInContext(fs.readFileSync(ruta, 'utf8'), h.ctx, { filename: nombre });
+      if (typeof script.onload === 'function') script.onload();
+    };
+
+    // A) Sin precargar: el motor no existe al arrancar; el botón lo pide y abre.
+    const h145a = await cargar({ sinDiferidos: true });
+    h145a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h145a.ctx);
+    await esperar(40);
+    eq(await leer(h145a.ctx, 'typeof initComprobacionEnlaces'), 'undefined',
+      'al arrancar no hay motor de enlaces');
+    eq(await leer(h145a.ctx, 'typeof estadoComprobacion'), 'undefined',
+      'ni su estado');
+
+    h145a.doc.getElementById('link-check-start').click();
+    await esperar(30);
+    simular145(h145a, 'enlaces.js', ENLACES_JS);
+    await esperar(120);
+    eq(typeof (await leer(h145a.ctx, 'typeof initComprobacionEnlaces')), 'string',
+      'el motor ya está');
+    eq(await leer(h145a.ctx, 'typeof estadoComprobacion'), 'object',
+      'y su estado existe');
+    eq(typeof (await leer(h145a.ctx, 'estadoComprobacion.activa')), 'boolean',
+      'con la pasada en marcha o el permiso pedido (sin explotar)');
+
+    // B) La búsqueda por operadores reclama el motor (vía el índice) sola.
+    const h145b = await cargar({ sinDiferidos: true });
+    h145b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h145b.ctx);
+    await esperar(40);
+    // Sin snapshot vigente, el índice tiene que leer el árbol: ahí pide el motor.
+    await vm.runInContext('versionContenido++', h145b.ctx);
+    await vm.runInContext('buscar("site:example.com")', h145b.ctx);
+    await esperar(40);
+    simular145(h145b, 'enlaces.js', ENLACES_JS);
+    await esperar(200);
+    const ids145b = (await leer(h145b.ctx,
+      'estado.resultados.map((r) => String(r.id)).join(",")')).split(',').filter(Boolean);
+    ok(ids145b.length > 0, 'la búsqueda por operadores encuentra resultados tras cargar');
+    ok(h145b.doc.getElementById('search-results').textContent.includes('Bm'),
+      'y los pinta en el desplegable');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

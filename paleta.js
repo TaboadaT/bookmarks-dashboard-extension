@@ -22,13 +22,6 @@ const estadoPaleta = {
   focoOrigen: null,
 };
 
-function sinAcentos(texto) {
-  return String(texto || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
-}
-
 /** ¿El foco está en un sitio donde se escribe? (para no robar la "/"). */
 function esCampoEditable(el) {
   if (!el) return false;

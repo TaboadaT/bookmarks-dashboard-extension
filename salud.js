@@ -44,6 +44,9 @@ async function abrirSalud() {
   const modal = document.getElementById('salud-modal');
   if (!modal || estadoSalud.abierto) return;
 
+  // El resumen cuenta problemas del motor de enlaces: se carga antes de leerlos.
+  if (typeof cargarModuloEnlaces === 'function') await cargarModuloEnlaces();
+
   estadoSalud.escaneando = true;
   estadoSalud.datos = null;
 
