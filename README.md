@@ -1519,7 +1519,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **146 secciones y 1551 comprobaciones**, todas
+Al final imprime el total: hoy son **147 secciones y 1554 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1621,6 +1621,7 @@ reintroducir:
 | `M` sobre una carpeta la mueve desde la barra de selección | Que mover carpetas sin ratón sea imposible pese a que los marcadores sí pueden. |
 | Las notas se sincronizan troceadas bajo la cuota por ítem | Que las notas queden fuera del sync o que un trozo supere los 8 KB y Chrome lo rechace. |
 | El botón de sync dice cuántas notas no caben | Que la cuota se trague notas en silencio. |
+| El CSV neutraliza fórmulas al inicio de celda | Que un título importado ejecute una fórmula al abrir la exportación en una hoja de cálculo. |
 | El motor de enlaces llega al primer uso y la búsqueda lo reclama si falta | Que buscar por operadores rompa sin el módulo cargado, o que el arranque pague su parseo. |
 | Un trozo de notas ausente no se aplica a medias | Que un sync parcial reemplace las notas locales por un subconjunto. |
 | Despertar sin ayudante no se consume ni rompe | Que el primer gesto antes de cargar el ayudante pierda el despertar para siempre. |

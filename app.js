@@ -7039,8 +7039,17 @@ async function datosParaExportar() {
 }
 
 function exportarACSV(filas) {
-  const escapar = (valor) =>
-    '"' + String(valor === undefined || valor === null ? '' : valor).replace(/"/g, '""') + '"';
+  const escapar = (valor) => {
+    const texto = String(valor === undefined || valor === null ? '' : valor);
+    /*
+     * Inyección de fórmulas: una celda que empieza por =, +, -, @ (o con
+     * tabuladores delante) se ejecuta como fórmula al abrir el CSV en una
+     * hoja de cálculo. Un título importado de un HTML ajeno puede traerla.
+     * El prefijo ' la muestra como texto sin alterar el resto.
+     */
+    const seguro = /^[=+\-@\t\r]/.test(texto) ? "'" + texto : texto;
+    return '"' + seguro.replace(/"/g, '""') + '"';
+  };
 
   const lineas = ['"title","url","folder","tags","note"'];
   (filas || []).forEach((f) => {

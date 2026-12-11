@@ -9899,6 +9899,48 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'y al llegar, la papelera se abre');
   }
 
+  console.log('\n== 147. El CSV exportado no inyecta fórmulas ==');
+  {
+    const h147 = await cargar();
+    h147.doc.readyState = 'loading';
+    await vm.runInContext('init()', h147.ctx);
+    await esperar(30);
+
+    const exportar147 = await leer(h147.ctx, 'exportarACSV');
+    const csv147 = exportar147([
+      {
+        title: '=HYPERLINK("http://malicioso.example","clic")',
+        url: 'https://a.example.com/',
+        folder: '+Carpeta',
+        tags: '@etiqueta',
+        note: '-2+2+cmd',
+      },
+      {
+        title: 'Normal',
+        url: 'https://b.example.com/',
+        folder: 'f',
+        tags: '',
+        note: '\t=con-tab',
+      },
+    ]);
+
+    ok(csv147.includes(`"'=HYPERLINK(""http://malicioso.example"",""clic"")"`),
+      'un título con = sale como texto, no como fórmula');
+    ok(
+      csv147.includes(`"'+Carpeta"`) &&
+        csv147.includes(`"'@etiqueta"`) &&
+        csv147.includes(`"'-2+2+cmd"`) &&
+        csv147.includes(`"'` + '\t=con-tab"'),
+      'y +, - y @ iniciales (y tabulador) también van prefijados'
+    );
+    ok(
+      csv147.includes('"Normal"') &&
+        csv147.includes('"https://b.example.com/"') &&
+        !csv147.includes(`"'Normal`),
+      'los valores benignos no se tocan'
+    );
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');
