@@ -686,14 +686,17 @@ apuntando a la carpeta anterior.
 - **Scripts clásicos por sección** (orden fijo en `index.html` y en el arnés):
   `theme-init.js` (arranque de apariencia, bloqueante), `bookmarks-import.js`
   (parsers puros), `link-check.js` (comprobación de enlaces), `deshacer.js`
-  (pila de Undo), `papelera.js` (historial de borrados), `ayudante.js`
-  (protocolo nativo), `ajustes.js` (copia y sincronización), `salud.js`
-  (salud de la biblioteca y duplicados), `paleta.js`
-  (paleta de comandos y atajos) e `importacion.js` (importar de otros
-  navegadores: estado, caché, detección y explorador) se cargan **antes** de
-  `app.js`, que conserva el núcleo (estado, pintado, navegación, búsqueda y
-  el motor de comprobación de enlaces) y
-  usa todo lo demás en tiempo de ejecución. Ninguna extracción cambia
+  (pila de Undo) se cargan como `<script>` fijo antes de `app.js`;
+  `papelera.js` (historial de borrados), `ayudante.js` (protocolo nativo),
+  `ajustes.js` (copia y sincronización), `salud.js` (salud de la biblioteca y
+  duplicados), `paleta.js` (paleta de comandos y atajos) e `importacion.js`
+  (importar de otros navegadores: estado, caché, detección y explorador) se
+  cargan **en diferido** —en idle tras el arranque o al primer uso (Ctrl+K,
+  botón de salud, primer gesto en la sección…, con oyentes bootstrap que se
+  retiran al cargar el módulo real)—, así que el primer pintado no paga su
+  parseo. `app.js` conserva el núcleo (estado, pintado, navegación, búsqueda
+  y el motor de comprobación de enlaces) y usa todo lo demás en tiempo de
+  ejecución. Ninguna extracción cambia
   nombres: la suite pasó intacta tras cada una, y una guarda final comprueba
   que los `id` de `index.html` y los del DOM simulado coinciden y que el orden
   de scripts es el mismo en ambos sitios. El cableado común de diálogos
@@ -1513,7 +1516,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **142 secciones y 1504 comprobaciones**, todas
+Al final imprime el total: hoy son **143 secciones y 1529 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1614,6 +1617,8 @@ reintroducir:
 | El cableado y la apertura de diálogos van por un helper común | Que cada modal reinvente foco/`Escape`/fondo con diferencias por descuido. |
 | `M` sobre una carpeta la mueve desde la barra de selección | Que mover carpetas sin ratón sea imposible pese a que los marcadores sí pueden. |
 | Las notas se sincronizan troceadas bajo la cuota por ítem | Que las notas queden fuera del sync o que un trozo supere los 8 KB y Chrome lo rechace. |
+| Los módulos llegan al primer uso (Ctrl+K, botones, borrado) | Que un módulo diferido se use antes de cargar y rompa con ReferenceError, o que su oyente bootstrap duplique la acción. |
+| El motor de enlaces vive en el núcleo, no diferido | Que arrancar la pestaña falle por pedir el árbol antes de cargar la importación. |
 | El anfitrión puede más que la página del vídeo | Que un `watch?v=` borrado siga apareciendo como "sano" porque la página da 200. |
 | Sin id concreto no hay punto de verificación | Que el 404 de un canal o una lista de reproducción borre algo que está bien. |
 | Los enlaces del árbol salen con su `id` y su ruta | Que un problema no se pudiera borrar: sin id no hay `bookmarks.remove`. |

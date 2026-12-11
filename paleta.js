@@ -62,13 +62,19 @@ function comandosDeLaPaleta() {
       tipo: 'Command',
       etiqueta: 'Find duplicate bookmarks',
       palabras: 'duplicados repetidos limpiar',
-      ejecutar: () => abrirDuplicados(),
+      ejecutar: () =>
+        void cargarModuloSalud().then(() => {
+          if (typeof abrirDuplicados === 'function') void abrirDuplicados();
+        }),
     },
     {
       tipo: 'Command',
       etiqueta: 'Library health…',
       palabras: 'salud biblioteca sin titulo rotos duplicados resumen',
-      ejecutar: () => abrirSalud(),
+      ejecutar: () =>
+        void cargarModuloSalud().then(() => {
+          if (typeof abrirSalud === 'function') void abrirSalud();
+        }),
     },
     {
       tipo: 'Command',
@@ -84,6 +90,8 @@ function comandosDeLaPaleta() {
       etiqueta: 'Import bookmarks from another browser',
       palabras: 'importar navegadores edge firefox chrome',
       ejecutar: () => {
+        if (typeof cargarModuloImportacion === 'function') void cargarModuloImportacion();
+        if (typeof cargarModuloAyudante === 'function') void cargarModuloAyudante();
         const zona = document.getElementById('import-deteccion');
         if (zona && typeof zona.scrollIntoView === 'function') zona.scrollIntoView({ block: 'center' });
         const boton = document.getElementById('import-scan');

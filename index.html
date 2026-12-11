@@ -782,15 +782,15 @@
         <button type="button" class="undo-boton" id="undo-boton">Undo</button>
     </div>
 
+    <!--
+      Carga diferida: papelera.js, ayudante.js, ajustes.js, salud.js,
+      paleta.js e importacion.js NO van como <script> fijo; los carga app.js
+      en idle o al primer uso (programarCargaDiferida). theme-init va en el
+      <head> porque debe correr antes del primer pintado.
+    -->
     <script src="bookmarks-import.js"></script>
     <script src="link-check.js"></script>
     <script src="deshacer.js"></script>
-    <script src="papelera.js"></script>
-    <script src="ayudante.js"></script>
-    <script src="ajustes.js"></script>
-    <script src="salud.js"></script>
-    <script src="paleta.js"></script>
-    <script src="importacion.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

@@ -593,6 +593,323 @@ let inicializado = false;
 /* Tiempos por paso de init() (ms). Con ?perf=1 se vuelcan por consola. */
 const marcasRendimientoInit = [];
 
+/*
+ * Carga diferida de módulos por sección (paleta.js, ajustes.js, salud.js,
+ * papelera.js, ayudante.js, importacion.js): no se cargan al abrir la pestaña,
+ * sino en idle o al primer uso. Cada módulo se detecta por una global que
+ * define (señal): si ya está (el arnés lo precarga), no se inyecta nada.
+ * Los puntos de entrada (botones, Ctrl+K, soltar ficheros) viven en los
+ * bootstrap de abajo y llaman a la carga_alojada antes de usar el módulo.
+ */
+const promesasModulos = {};
+
+function promesaDeModulo(nombre) {
+  if (!promesasModulos[nombre]) {
+    let resolverInterno = null;
+    const promesa = new Promise((resolver) => {
+      resolverInterno = resolver;
+    });
+    promesasModulos[nombre] = { promesa, resolver: resolverInterno, iniciado: false };
+  }
+  return promesasModulos[nombre];
+}
+
+function cargarScriptUnaVez(nombre) {
+  const entrada = promesaDeModulo(nombre);
+  if (entrada.iniciado) return entrada.promesa;
+  entrada.iniciado = true;
+  try {
+    const script = document.createElement('script');
+    script.src = nombre;
+    script.onload = () => entrada.resolver(true);
+    script.onerror = () => entrada.resolver(false);
+    (document.head || document.documentElement || document.body).appendChild(script);
+  } catch (_) {
+    entrada.resolver(false);
+  }
+  return entrada.promesa;
+}
+
+function esperarModulo(nombre, senal) {
+  try {
+    if (typeof globalThis[senal] === 'function') return Promise.resolve(true);
+  } catch (_) {
+    // Sin globalThis legible se espera a la carga de todos modos.
+  }
+  return promesaDeModulo(nombre).promesa;
+}
+
+function cargarModuloPaleta() {
+  return typeof abrirPaleta === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('paleta.js');
+}
+
+function cargarModuloAjustes() {
+  return typeof construirCopiaAjustes === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('ajustes.js');
+}
+
+function cargarModuloSalud() {
+  return typeof abrirSalud === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('salud.js');
+}
+
+function cargarModuloPapelera() {
+  return typeof registrarEnPapelera === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('papelera.js');
+}
+
+function cargarModuloAyudante() {
+  return typeof detectarConAyudante === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('ayudante.js');
+}
+
+function cargarModuloImportacion() {
+  return typeof initImportacion === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('importacion.js');
+}
+
+const modulosIniciados = new Set();
+
+function iniciarModuloUnaVez(clave, fnInit) {
+  if (modulosIniciados.has(clave)) return;
+  modulosIniciados.add(clave);
+  try {
+    fnInit();
+  } catch (e) {
+    console.error('[Bookmarks Dashboard] no se pudo iniciar el módulo ' + clave + ':', e);
+  }
+}
+
+/*
+ * Oyentes de bootstrap (los que esperan a que cargue un módulo): al cargar,
+ * se retiran para que no compitan con los oyentes reales del módulo (un
+ * segundo clic no debe ejecutar la acción dos veces).
+ */
+const oyentesBootstrap = {};
+
+function escucharBootstrap(modulo, elemento, tipo, fn) {
+  if (!elemento) return;
+  elemento.addEventListener(tipo, fn);
+  if (!oyentesBootstrap[modulo]) oyentesBootstrap[modulo] = [];
+  oyentesBootstrap[modulo].push([elemento, tipo, fn]);
+}
+
+function quitarOyentesBootstrap(modulo) {
+  const lista = oyentesBootstrap[modulo] || [];
+  for (const [elemento, tipo, fn] of lista) {
+    try {
+      elemento.removeEventListener(tipo, fn);
+    } catch (_) {
+      // Elmock del arnés tiene removeEventListener; si no, nada que retirar.
+    }
+  }
+  oyentesBootstrap[modulo] = [];
+}
+
+/* --- Bootstrap de la paleta: Ctrl+K y / hasta que paleta.js esté cargado. */
+let paletaSolicitada = false;
+
+function despertarPaleta(e) {
+  const tecla = String(e.key || '').toLowerCase();
+  const esCtrlK = (e.ctrlKey || e.metaKey) && !e.altKey && tecla === 'k';
+  const esBarra =
+    tecla === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !esCampoEditable(e.target);
+  if (!esCtrlK && !esBarra) return;
+  e.preventDefault();
+  paletaSolicitada = true;
+  void cargarModuloPaleta();
+}
+
+function alCargarPaleta() {
+  document.removeEventListener('keydown', despertarPaleta);
+  iniciarModuloUnaVez('paleta', initPaleta);
+  if (paletaSolicitada && typeof abrirPaleta === 'function') abrirPaleta();
+}
+
+/* --- Bootstrap de atajos: viven en paleta.js; aquí solo se espera a que llegue. */
+function initAtajosBootstrap() {
+  if (typeof initAtajos === 'function') {
+    initAtajos();
+    return;
+  }
+  void esperarModulo('paleta.js', 'initAtajos').then(() => {
+    if (typeof initAtajos === 'function') iniciarModuloUnaVez('atajos', initAtajos);
+  });
+}
+
+function initPaletaBootstrap() {
+  if (typeof abrirPaleta === 'function') {
+    initPaleta();
+    return;
+  }
+  document.addEventListener('keydown', despertarPaleta);
+  void esperarModulo('paleta.js', 'abrirPaleta').then(alCargarPaleta);
+}
+
+/* --- Bootstrap de ajustes/sync: los botones esperan a que cargue ajustes.js. */
+function alCargarAjustes() {
+  quitarOyentesBootstrap('ajustes');
+  iniciarModuloUnaVez('ajustes', initAjustes);
+  if (typeof initSincronizacion === 'function') void initSincronizacion();
+}
+
+function initAjustesBootstrap() {
+  if (typeof construirCopiaAjustes === 'function') {
+    alCargarAjustes();
+    return;
+  }
+  void esperarModulo('ajustes.js', 'construirCopiaAjustes').then(alCargarAjustes);
+
+  ['ajustes-exportar', 'ajustes-importar', 'sync-activar'].forEach((id) => {
+    const boton = document.getElementById(id);
+    escucharBootstrap('ajustes', boton, 'click', () => {
+      void cargarModuloAjustes().then((ok) => {
+        if (ok && boton) boton.click();
+      });
+    });
+  });
+}
+
+/* --- Bootstrap de salud/duplicados: los botones de la columna esperan. */
+function alCargarSalud() {
+  quitarOyentesBootstrap('salud');
+  iniciarModuloUnaVez('salud', initSalud);
+  iniciarModuloUnaVez('duplicados', initDuplicados);
+}
+
+function initSaludBootstrap() {
+  if (typeof abrirSalud === 'function') {
+    alCargarSalud();
+    return;
+  }
+  void esperarModulo('salud.js', 'abrirSalud').then(alCargarSalud);
+
+  ['salud-scan', 'dup-scan'].forEach((id) => {
+    const boton = document.getElementById(id);
+    escucharBootstrap('salud', boton, 'click', () => {
+      void cargarModuloSalud().then((ok) => {
+        if (ok && boton) boton.click();
+      });
+    });
+  });
+}
+
+/* --- Bootstrap de la papelera histórica: su botón espera a papelera.js. */
+function alCargarPapelera() {
+  quitarOyentesBootstrap('papelera');
+  iniciarModuloUnaVez('papelera-historica', initPapeleraHistorial);
+}
+
+function initPapeleraBootstrap() {
+  if (typeof initPapeleraHistorial === 'function') {
+    alCargarPapelera();
+    return;
+  }
+  void esperarModulo('papelera.js', 'initPapeleraHistorial').then(alCargarPapelera);
+
+  escucharBootstrap('papelera', document.getElementById('papelera-abrir'), 'click', () => {
+    void cargarModuloPapelera().then(() => {
+      alCargarPapelera();
+      if (typeof abrirPapelera === 'function') void abrirPapelera();
+    });
+  });
+}
+
+/* --- Bootstrap de la importación: botones, soltar y primer gesto esperan. */
+function alCargarImportacion() {
+  quitarOyentesBootstrap('importacion');
+  iniciarModuloUnaVez('importacion', initImportacion);
+}
+
+async function asegurarImportacion() {
+  await cargarModuloAyudante();
+  const ok = await cargarModuloImportacion();
+  if (ok) alCargarImportacion();
+  return ok;
+}
+
+function initImportacionBootstrap() {
+  if (typeof initImportacion === 'function') {
+    initImportacion();
+    return;
+  }
+  void esperarModulo('importacion.js', 'initImportacion').then(alCargarImportacion);
+
+  const recargar = (idBoton, accion) => {
+    const boton = document.getElementById(idBoton);
+    escucharBootstrap('importacion', boton, 'click', () => {
+      void asegurarImportacion().then((ok) => {
+        if (ok && accion) accion();
+      });
+    });
+  };
+  recargar('import-scan', () => {
+    if (typeof detectarNavegadoresAutomaticamente === 'function') {
+      void detectarNavegadoresAutomaticamente();
+    }
+  });
+  recargar('import-file', () => {
+    const input = document.getElementById('import-file-input');
+    if (input) input.click();
+  });
+  recargar('import-refresh', () => {
+    const boton = document.getElementById('import-refresh');
+    if (boton) boton.click();
+  });
+
+  const zona = document.getElementById('panel-navegadores');
+  if (zona) {
+    escucharBootstrap('importacion', zona, 'pointerdown', () => void asegurarImportacion());
+    escucharBootstrap('importacion', zona, 'focusin', () => void asegurarImportacion());
+    escucharBootstrap('importacion', zona, 'dragover', (e) => {
+      if (e.preventDefault) e.preventDefault();
+    });
+    escucharBootstrap('importacion', zona, 'drop', (e) => {
+      if (e.preventDefault) e.preventDefault();
+      const files =
+        e.dataTransfer && e.dataTransfer.files
+          ? Array.from(e.dataTransfer.files)
+          : [];
+      if (files.length === 0) return;
+      void asegurarImportacion().then((ok) => {
+        if (ok && typeof alElegirArchivo === 'function') void alElegirArchivo(files);
+      });
+    });
+  }
+}
+
+/**
+ * En idle (o a los 1,2 s) se cargan los módulos diferidos: el primer pintado
+ * no paga su parseo, pero quedan listos sin que nadie tenga que pedirlos.
+ */
+function programarCargaDiferida() {
+  const cargarTodo = () => {
+    if (typeof construirCopiaAjustes !== 'function') void cargarScriptUnaVez('ajustes.js');
+    if (typeof registrarEnPapelera !== 'function') void cargarScriptUnaVez('papelera.js');
+    if (typeof abrirPaleta !== 'function') void cargarScriptUnaVez('paleta.js');
+    if (typeof abrirSalud !== 'function') void cargarScriptUnaVez('salud.js');
+    if (typeof detectarConAyudante !== 'function') void cargarScriptUnaVez('ayudante.js');
+    if (typeof initImportacion !== 'function') void cargarScriptUnaVez('importacion.js');
+  };
+
+  try {
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(cargarTodo, { timeout: 2500 });
+      return;
+    }
+  } catch (_) {
+    // Sin idle: tira al temporizador de abajo.
+  }
+  setTimeout(cargarTodo, 1200);
+}
+
 function init() {
   if (inicializado) return;
   inicializado = true;
@@ -608,7 +925,6 @@ function init() {
     ['regiones vivas', initRegionesVivas],
     ['preferencias de interfaz', initPreferenciasUi],
     ['tema', initTheme],
-    ['sincronización', initSincronizacion],
     ['apariencia', initApariencia],
     ['botones del ratón', initBotonesRaton],
     ['buscador', initSearch],
@@ -617,22 +933,21 @@ function init() {
     ['orden y filtros', initVista],
     ['multiselección', initSeleccion],
     ['colores de carpeta', initColoresDeCarpeta],
-    ['salud de la biblioteca', initSalud],
+    ['salud y duplicados (diferido)', initSaludBootstrap],
     ['notas y etiquetas', initNotas],
-    ['atajos', initAtajos],
-    ['ajustes', initAjustes],
+    ['atajos (diferido)', initAtajosBootstrap],
+    ['ajustes (diferido)', initAjustesBootstrap],
     ['papelera', initPapelera],
-    ['papelera histórica', initPapeleraHistorial],
+    ['papelera histórica (diferida)', initPapeleraBootstrap],
     ['navegación recordada', initNavegacion],
     ['accesos rápidos', initAccesosRapidos],
-    ['paleta de comandos', initPaleta],
+    ['paleta (diferida)', initPaletaBootstrap],
     ['deshacer', initDeshacer],
-    ['duplicados', initDuplicados],
     ['botón atrás', initBackButton],
     ['columna lateral', initSidebar],
     ['cuentas de Google', initCuentasGoogle],
     ['extensiones', initExtensiones],
-    ['importación', initImportacion],
+    ['importación (diferida)', initImportacionBootstrap],
     ['comprobación de enlaces', initComprobacionEnlaces],
     ['eventos de bookmarks', initEscuchaBookmarks],
     ['versión', pintarVersion],
@@ -653,6 +968,8 @@ function init() {
     }
     if (t0) marcasRendimientoInit.push([nombre, Math.round(performance.now() - t0)]);
   }
+
+  programarCargaDiferida();
 
   try {
     const parametros = new URLSearchParams(
@@ -1069,7 +1386,7 @@ function guardarApariencia() {
   const ultimoDelModo = modoDeTema(apariencia.tema) === 'dark' ? claves.temaModoOscuro : claves.temaModoClaro;
   aparienciaEscribir(ultimoDelModo, apariencia.tema);
 
-  programarSyncAjustes();
+  if (typeof programarSyncAjustes === 'function') programarSyncAjustes();
   return cupo;
 }
 
@@ -5561,6 +5878,284 @@ function abrirEnChrome(url) {
 
 /* Importación desde otros navegadores: ver importacion.js. */
 
+/* Motor de comprobación de enlaces (devuelto desde importacion.js: vivía
+ * tras el bloque de importación y no pertenece a esa sección). */
+
+/** Los resultados duran 7 días; después se vuelven a pedir. */
+/** Número con separador de miles, para leerlo de un vistazo. */
+function formatearCantidad(n) {
+  return Number(n || 0).toLocaleString('en-US');
+}
+
+const VIDA_COMPROBACION_DIAS = 7;
+
+/** Máximo de problemas guardados (la lista no puede crecer indefinidamente). */
+const TOPE_ALMACEN_COMPROBACION = 500;
+
+const estadoComprobacion = {
+  // ¿El permiso de red está concedido? Se relee en cada refresco.
+  permisoRed: false,
+
+  // ¿Se está comprobando ahora mismo?
+  activa: false,
+
+  // Bandera de "Stop": la cola de link-check.js la consulta entre tanda y tanda.
+  senal: null,
+
+  // Resultados de la última comprobación (incluidos los sanos, para el recuento).
+  resultados: [],
+
+  // URLs distintas que se pidieron en el último intento.
+  unidades: 0,
+
+  // Progreso: unidades terminadas y total.
+  hechos: 0,
+  totalUnidades: 0,
+
+  // Motivo del último fallo o aviso (sin permiso, sin árbol, tope alcanzado…).
+  aviso: null,
+
+  // Momento del último intento, para la línea de estado.
+  momento: null,
+
+  // Modal abierto con la lista de problemas.
+  abierto: false,
+  focoOrigen: null,
+
+  // Agrupación de la lista: 'dominio' | 'carpeta' | 'problema'.
+  agrupar: 'dominio',
+
+  // ids de marcador seleccionados (un mismo problema puede estar en dos ids).
+  seleccion: new Set(),
+
+  // Grupos desplegados en el modal.
+  expandidos: new Set(),
+
+  // Recuento de la última pasada.
+  resumen: { total: 0, sanos: 0, rotos: 0, avisos: 0, noComprobables: 0 },
+};
+
+/** ¿Están disponibles las funciones de comprobación (link-check.js bien)? */
+function moduloDeComprobacionDisponible() {
+  return typeof prepararEnlacesDelArbol === 'function' &&
+    typeof comprobarEnlaces === 'function';
+}
+
+/** ¿Se puede pedir por red? (fetch y temporizador, necesarios para la red) */
+function redDisponible() {
+  return typeof fetch === 'function' && typeof AbortController === 'function';
+}
+
+/** Origen que hace falta para poder pedir una URL cualquiera. */
+function origenDeRed() {
+  const manifiesto = chrome.runtime.getManifest();
+  const opcional = (manifiesto && manifiesto.optional_host_permissions) || [];
+  return opcional.length > 0 ? opcional[0] : '<all_urls>';
+}
+
+/* Más hosts que esto en un solo diálogo es peor que pedir el comodín. */
+const RED_MAX_ORIGENES = 20;
+
+/**
+ * Orígenes concretos de los marcadores guardados, para pedir lo justo.
+ *
+ * El comodín de todos los sitios concede acceso a TODAS las webs. Con una
+ * biblioteca normal basta con los hosts que el usuario ya tiene: se pide
+ * `https://host/*` (y `http://` si el marcador es http). Si hay demasiados
+ * orígenes, o el árbol aún no está cargado, se cae al comodín: un diálogo con
+ * 50 hosts es peor que uno solo.
+ */
+function origenesDeRed() {
+  const origenes = new Set();
+  const urls = estado.urlsChromeCrudas || [];
+  for (const url of urls) {
+    try {
+      const u = new URL(String(url));
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      /*
+       * Un host local no se comprueba (se marca `red-local`), así que tampoco
+       * hay por qué pedir permiso para él: el diálogo no debe nombrar la LAN.
+       */
+      if (typeof esDominioLocal === 'function' && esDominioLocal(u.hostname)) continue;
+      origenes.add(u.protocol + '//' + u.host + '/*');
+      if (origenes.size > RED_MAX_ORIGENES) return [origenDeRed()];
+    } catch (_) {
+      // URL rara: no aporta origen.
+    }
+  }
+  if (origenes.size === 0) return [origenDeRed()];
+  return Array.from(origenes);
+}
+
+/** ¿El permiso de red está concedido? */
+async function comprobarPermisoDeRed() {
+  if (!apiPermisosDisponible()) {
+    estadoComprobacion.permisoRed = false;
+    return false;
+  }
+  try {
+    estadoComprobacion.permisoRed = !!(await comoPromesa(() =>
+      chrome.permissions.contains({ origins: origenesDeRed() })
+    ));
+  } catch (_) {
+    estadoComprobacion.permisoRed = false;
+  }
+  return estadoComprobacion.permisoRed;
+}
+
+/**
+ * Pide el permiso de red desde un clic del usuario.
+ *
+ * Igual que `solicitarPermisoGestion`: la llamada va SIN NINGÚN await por
+ * delante, dentro del propio manejador del clic, porque Chrome sólo admite
+ * `permissions.request()` si el pedido viene de un gesto del usuario.
+ */
+async function solicitarPermisoDeRed() {
+  if (!apiPermisosDisponible()) return false;
+
+  let concedido = false;
+  try {
+    concedido = !!(await comoPromesa(() =>
+      chrome.permissions.request({ origins: origenesDeRed() })
+    ));
+  } catch (_) {
+    concedido = false;
+  }
+
+  estadoComprobacion.permisoRed = !!concedido;
+  estadoComprobacion.aviso = concedido
+    ? null
+    : 'Chrome did not allow web access, so nothing was checked.';
+  pintarEstadoDeLaComprobacion();
+  return estadoComprobacion.permisoRed;
+}
+
+/**
+ * Petición real.
+ *
+ * `fetch` a pelo, sin cabeceras propias: cualquier cabecera rara fuerza un
+ * preflight CORS y el sitio se niega. `credentials: 'omit'` (no tenemos porqué
+ * mandar cookies) y `cache: 'no-store'` para que conteste el servidor, no la
+ * copia que guardó Chrome.
+ *
+ * Devuelve siempre un objeto plano: la página entera no cabe en memoria si no
+ * se pidió el cuerpo (`pedirTexto`).
+ */
+async function solicitarDeRed(url, opciones = {}) {
+  if (!redDisponible()) return { error: 'sin-red' };
+
+  const temporizadorMs = Number(opciones.temporizadorMs) || 0;
+  let senalDeCorte = null;
+  let cuentaAtras = null;
+
+  if (temporizadorMs > 0) {
+    const control = new AbortController();
+    senalDeCorte = control.signal;
+    cuentaAtras = setTimeout(() => control.abort(), temporizadorMs);
+  }
+
+  try {
+    const respuesta = await fetch(String(url), {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'follow',
+      referrerPolicy: 'no-referrer',
+      signal: senalDeCorte || undefined,
+    });
+
+    const cabeceras = respuesta && respuesta.headers;
+    const tipoContenido = String(
+      (cabeceras && typeof cabeceras.get === 'function' && cabeceras.get('content-type')) || ''
+    );
+
+    const salida = {
+      estado: Number(respuesta.status) || 0,
+      tipoContenido,
+      urlFinal: String((respuesta && respuesta.url) || url),
+      texto: '',
+    };
+
+    /*
+     * El cuerpo sólo se lee si hace falta y si parece una página: los vídeos
+     * pesan gigabytes y no aportan nada. `COMPROBACION_TOPE_TEXTO` vive en
+     * link-check.js y protege de una respuesta de tamaño imposible.
+     */
+    /*
+     * El redirect puede acabar en una dirección privada aunque la URL pedida no
+     * lo fuera: un marcador manipulado (o importado de un HTML ajeno) puede
+     * apuntar a un router de la LAN. El estado se informa, pero su HTML no se
+     * lee como si fuera una página pública.
+     */
+    const finalEsLocal =
+      typeof esDominioLocal === 'function' &&
+      typeof dominioDe === 'function' &&
+      esDominioLocal(dominioDe(salida.urlFinal));
+
+    if (opciones.pedirTexto && !finalEsLocal && /text\/html|application\/xml|text\/plain/i.test(tipoContenido)) {
+      const longitud = Number(cabeceras && cabeceras.get('content-length')) || 0;
+      if (longitud <= COMPROBACION_TOPE_TEXTO) {
+        const bruto = typeof respuesta.text === 'function' ? await respuesta.text() : '';
+        salida.texto = String(bruto || '').slice(0, COMPROBACION_TOPE_TEXTO);
+      }
+    }
+    return salida;
+  } catch (error) {
+    if (error && String(error.name) === 'AbortError') return { error: 'tiempo-limite' };
+    return { error: 'sin-conexion', detalle: String((error && error.message) || '') };
+  } finally {
+    if (cuentaAtras !== null) clearTimeout(cuentaAtras);
+  }
+}
+
+/**
+ * Árbol de marcadores en promesa (el formato de callbacks de Chrome importa).
+ *
+ * Con { cache: true } reutiliza el snapshot del último getTree mientras no
+ * haya eventos que lo invaliden (ver snapshotArbolVigente). Sin esa opción
+ * pide el árbol nuevo, como siempre.
+ */
+function obtenerArbolDeMarcadores(opciones) {
+  if (opciones && opciones.cache) {
+    const vigente = snapshotArbolVigente();
+    if (vigente) return Promise.resolve([vigente]);
+  }
+
+  return new Promise((resolver) => {
+    chrome.bookmarks.getTree((tree) => {
+      const err = ultimoError();
+      if (err || !Array.isArray(tree) || tree.length === 0) resolver(null);
+      else {
+        ultimoArbolRaiz = tree[0];
+        ultimoArbolVersion = versionContenido;
+        resolver(tree);
+      }
+    });
+  });
+}
+
+/** ids de todos los marcadores que existen ahora mismo en Chrome. */
+async function idsDeMarcadoresVivos() {
+  if (!apiDisponible()) return null;
+  // Sin caché a propósito: esta lista decide qué se puede borrar.
+  const arbol = await obtenerArbolDeMarcadores();
+  if (!arbol) return null;
+
+  const vivos = new Set();
+  /*
+   * Sin tope: esta lista es la que decide qué problemas siguen sirviendo. Si se
+   * quedara en los COMPROBACION_TOPE_ENLACES de la comprobación, el marcador que
+   * pasa del tope aparecería como "ya no existe" y su resultado guardado se
+   * tiraría de la lista sin avisar, aunque el marcador siga en Chrome.
+   */
+  const preparado = prepararEnlacesDelArbol(arbol, { tope: Number.MAX_SAFE_INTEGER });
+  (preparado.enlaces || []).forEach((e) => vivos.add(e.id));
+  (preparado.noComprobables || []).forEach((e) => vivos.add(e.id));
+  return vivos;
+}
+
+/* ------------------------------------------------------ Arranque y cancelación */
+
 /*
  * Refresco de progreso acoplado.
  *
@@ -6255,6 +6850,7 @@ const TOPE_BORADO_PARALELO = 8;
  */
 async function borrarResultadosSeleccionados() {
   if (!apiDisponible()) return;
+  await cargarModuloPapelera();
 
   const problemas = new Map(
     listaDeProblemas(estadoComprobacion.resultados).map((r) => [r.id, r])
@@ -6336,12 +6932,18 @@ async function borrarResultadosSeleccionados() {
   const quitadosRotos = descriptores.filter(
     (d) => d && d.parentId && idsBorrados.includes(String(d.id))
   );
-  const idPapeleraRotos = await registrarPapeleraDeMarcadores(quitadosRotos);
+  const idPapeleraRotos =
+    typeof registrarPapeleraDeMarcadores === 'function'
+      ? await registrarPapeleraDeMarcadores(quitadosRotos)
+      : '';
 
   if (borrados > 0 && descriptores.length > 0) {
     ofrecerDeshacer(
       'Removed ' + formatearCantidad(borrados) + ' bookmark' + (borrados === 1 ? '' : 's') + '.',
-      accionDeshacerConPapelera(idPapeleraRotos, descriptores)
+      typeof accionDeshacerConPapelera === 'function' &&
+      typeof registrarPapeleraDeMarcadores === 'function'
+        ? accionDeshacerConPapelera(idPapeleraRotos, descriptores)
+        : () => restaurarMarcadores(descriptores)
     );
   }
 }
@@ -6831,6 +7433,7 @@ async function moverMarcadores(ids, parentId, opciones = {}) {
 /** Borra marcadores y ofrece Undo con su carpeta e índice originales. */
 async function borrarMarcadoresConUndo(ids) {
   if (!apiDisponible() || typeof chrome.bookmarks.remove !== 'function') return false;
+  await cargarModuloPapelera();
 
   const lista = (ids || []).map(String).filter(Boolean);
   if (lista.length === 0) return false;
@@ -6881,13 +7484,19 @@ async function borrarMarcadoresConUndo(ids) {
   const quitados = descriptores.filter(
     (d) => d && d.parentId && idsBorrados.includes(String(d.id))
   );
-  const idPapelera = await registrarPapeleraDeMarcadores(quitados);
+  const idPapelera =
+    typeof registrarPapeleraDeMarcadores === 'function'
+      ? await registrarPapeleraDeMarcadores(quitados)
+      : '';
 
   const restaurables = descriptores.filter((d) => d && d.parentId);
   if (restaurables.length > 0) {
     ofrecerDeshacer(
       'Removed ' + borrados + ' bookmark' + (borrados === 1 ? '' : 's') + '.',
-      accionDeshacerConPapelera(idPapelera, restaurables)
+      typeof accionDeshacerConPapelera === 'function' &&
+      typeof registrarPapeleraDeMarcadores === 'function'
+        ? accionDeshacerConPapelera(idPapelera, restaurables)
+        : () => restaurarMarcadores(restaurables)
     );
   } else {
     anunciar('copiar-live', 'Bookmark removed');
@@ -6969,6 +7578,8 @@ async function borrarCarpetaConUndo(id) {
 
   borrandoSubarbolEnCurso = true;
   try {
+    await cargarModuloPapelera();
+
     let nodo = null;
     try {
       const crudo = await comoPromesa(() => chrome.bookmarks.get(id));
@@ -7015,7 +7626,7 @@ async function borrarCarpetaConUndo(id) {
     refrescarVistaActual();
 
     let idPapeleraCarpeta = '';
-    if (nodo && subarbol && nodo.parentId) {
+    if (nodo && subarbol && nodo.parentId && typeof registrarEnPapelera === 'function') {
       idPapeleraCarpeta = await registrarEnPapelera({
         tipo: 'carpeta',
         titulo: nodo.title || 'Folder',
@@ -7040,7 +7651,9 @@ async function borrarCarpetaConUndo(id) {
         'Removed folder' + nombre + contenido + '.',
         () =>
           restaurarSubarbol(subarbol, nodo.parentId, nodo.index).then(async (ok) => {
-            if (ok && idPapeleraCarpeta) await borrarDePapelera(idPapeleraCarpeta);
+            if (ok && idPapeleraCarpeta && typeof borrarDePapelera === 'function') {
+              await borrarDePapelera(idPapeleraCarpeta);
+            }
           })
       );
     } else {
@@ -7289,7 +7902,7 @@ function guardarMetadatosDeMarcadores() {
   } catch (_) {
     // Sin almacenamiento la nota vale para esta pestaña.
   }
-  programarSyncAjustes();
+  if (typeof programarSyncAjustes === 'function') programarSyncAjustes();
 }
 
 function metadatosDeMarcador(id) {
@@ -7852,7 +8465,7 @@ function guardarColoresCarpetas() {
   } catch (_) {
     // Sin almacenamiento el color vale para esta pestaña.
   }
-  programarSyncAjustes();
+  if (typeof programarSyncAjustes === 'function') programarSyncAjustes();
 }
 
 /*
@@ -8034,7 +8647,7 @@ function guardarPreferenciasUi() {
   } catch (_) {
     // Sin almacenamiento la densidad vale para esta pestaña.
   }
-  programarSyncAjustes();
+  if (typeof programarSyncAjustes === 'function') programarSyncAjustes();
 }
 
 function aplicarPreferenciasUi() {
@@ -8516,7 +9129,7 @@ function guardarPreferenciasDeVista() {
   } catch (_) {
     // Sin almacenamiento la vista sigue valiendo para esta pestaña.
   }
-  programarSyncAjustes();
+  if (typeof programarSyncAjustes === 'function') programarSyncAjustes();
 }
 
 function vistaDelNivel() {

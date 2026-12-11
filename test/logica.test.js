@@ -1447,12 +1447,16 @@ async function cargar(opciones = {}) {
   vm.runInContext(fs.readFileSync(IMPORT, 'utf8'), ctx, { filename: 'bookmarks-import.js' });
   vm.runInContext(fs.readFileSync(CHECK, 'utf8'), ctx, { filename: 'link-check.js' });
   vm.runInContext(fs.readFileSync(DESHACER, 'utf8'), ctx, { filename: 'deshacer.js' });
-  vm.runInContext(fs.readFileSync(PAPELERA_JS, 'utf8'), ctx, { filename: 'papelera.js' });
-  vm.runInContext(fs.readFileSync(AYUDANTE_JS, 'utf8'), ctx, { filename: 'ayudante.js' });
-  vm.runInContext(fs.readFileSync(AJUSTES_JS, 'utf8'), ctx, { filename: 'ajustes.js' });
-  vm.runInContext(fs.readFileSync(SALUD_JS, 'utf8'), ctx, { filename: 'salud.js' });
-  vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), ctx, { filename: 'paleta.js' });
-  vm.runInContext(fs.readFileSync(IMPORTACION_JS, 'utf8'), ctx, { filename: 'importacion.js' });
+  // Los módulos diferidos se precargan salvo que la prueba quiera ejercitar
+  // los bootstrap de carga diferida (sinDiferidos: ni papelera ni paleta…).
+  if (!opciones.sinDiferidos) {
+    vm.runInContext(fs.readFileSync(PAPELERA_JS, 'utf8'), ctx, { filename: 'papelera.js' });
+    vm.runInContext(fs.readFileSync(AYUDANTE_JS, 'utf8'), ctx, { filename: 'ayudante.js' });
+    vm.runInContext(fs.readFileSync(AJUSTES_JS, 'utf8'), ctx, { filename: 'ajustes.js' });
+    vm.runInContext(fs.readFileSync(SALUD_JS, 'utf8'), ctx, { filename: 'salud.js' });
+    vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), ctx, { filename: 'paleta.js' });
+    vm.runInContext(fs.readFileSync(IMPORTACION_JS, 'utf8'), ctx, { filename: 'importacion.js' });
+  }
   vm.runInContext(fs.readFileSync(APP, 'utf8'), ctx, { filename: 'app.js' });
 
   return { ctx, doc, arbol, listeners, chrome, tabsCreadas, almacen, sandbox, ctrlObserver, acciones };
@@ -8857,9 +8861,18 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       .map((m) => m[1]);
     eq(
       scriptsIndex.join(','),
-      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,papelera.js,ayudante.js,ajustes.js,salud.js,paleta.js,importacion.js,app.js',
-      'los scripts de index.html van en el orden esperado'
+      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,app.js',
+      'los scripts inmediatos de index.html van en el orden esperado'
     );
+
+    // Los diferidos no van como <script> fijo: los nombra el cargador de app.js.
+    const fuenteApp139 = fs.readFileSync(APP, 'utf8');
+    for (const diferido of ['papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js', 'paleta.js', 'importacion.js']) {
+      ok(fuenteApp139.includes("'" + diferido + "'"),
+        'app.js sabe cargar ' + diferido + ' en diferido');
+      ok(!scriptsIndex.includes(diferido),
+        'y ' + diferido + ' no se carga en el HTML inicial');
+    }
 
     const fuenteArnes139 = fs.readFileSync(__filename, 'utf8');
     const ordenArnes139 = scriptsIndex.map((nombre) =>
@@ -9586,6 +9599,102 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await vm.runInContext('guardarMetadatosDeMarcador("zz", ["t"], "hola")', h142d.ctx);
     await esperar(700);
     eq(h142d.sandbox.__syncSets.length, 0, 'sin permiso la nota no se sincroniza');
+  }
+
+  console.log('\n== 143. Carga diferida: los módulos llegan al primer uso ==');
+  {
+    // El mock no ejecuta <script src>: la prueba simula al navegador leyendo
+    // el fichero en el contexto y disparando onload.
+    const simularCarga143 = (h, nombre, ruta) => {
+      const script = h.doc.querySelectorAll('script').find((s) => s.src === nombre);
+      ok(!!script, 'se inyecta el <script> de ' + nombre);
+      if (!script) return;
+      vm.runInContext(fs.readFileSync(ruta, 'utf8'), h.ctx, { filename: nombre });
+      if (typeof script.onload === 'function') script.onload();
+    };
+
+    // A) Ctrl+K sin paleta cargada: pide el módulo y la abre al llegar.
+    const h143a = await cargar({ sinDiferidos: true });
+    h143a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h143a.ctx);
+    await esperar(40);
+    eq(await leer(h143a.ctx, 'typeof abrirPaleta'), 'undefined',
+      'sin precargar, abrirPaleta no existe al arrancar');
+    h143a.doc.dispatch('keydown', { key: 'k', ctrlKey: true });
+    await esperar(30);
+    ok(h143a.doc.getElementById('palette-modal').classList.contains('is-hidden'),
+      'aún no abre: el módulo está en camino');
+    simularCarga143(h143a, 'paleta.js', PALETA_JS);
+    await esperar(40);
+    ok(!h143a.doc.getElementById('palette-modal').classList.contains('is-hidden'),
+      'al llegar paleta.js, la paleta se abre sola');
+    h143a.doc.getElementById('palette-input').dispatch('keydown', { key: 'Escape' });
+    await esperar(20);
+    ok(h143a.doc.getElementById('palette-modal').classList.contains('is-hidden'),
+      'y su propio Escape la cierra (sin doble oyente)');
+
+    // B) El botón de detectar espera a ayudante+importación y actúa.
+    const h143b = await cargar({ sinDiferidos: true });
+    h143b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h143b.ctx);
+    await esperar(40);
+    h143b.doc.getElementById('import-scan').click();
+    await esperar(30);
+    simularCarga143(h143b, 'ayudante.js', AYUDANTE_JS);
+    await esperar(30);
+    simularCarga143(h143b, 'importacion.js', IMPORTACION_JS);
+    await esperar(120);
+    const aviso143b = await leer(h143b.ctx, 'estadoImportacion.avisoEscaneo');
+    ok(typeof aviso143b === 'string' && aviso143b.includes('one-time helper setup'),
+      'con los módulos ya cargados, detectar avisa de la instalación única');
+
+    // C) Borrar sin papelera cargada: el borrado la pide y deja su entrada.
+    const h143c = await cargar({ sinDiferidos: true });
+    const bar143 = h143c.arbol.children[0];
+    const work143 = bar143.children[0];
+    bar143.children.forEach((c, i) => {
+      c.parentId = bar143.id;
+      c.index = i;
+    });
+    work143.children.forEach((b, i) => {
+      b.parentId = work143.id;
+      b.index = i;
+    });
+    h143c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h143c.ctx);
+    await esperar(40);
+    const grid143 = h143c.doc.getElementById('main-content-grid');
+    grid143.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar143.id))
+      .click();
+    await esperar(50);
+    grid143.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work143.id))
+      .click();
+    await esperar(50);
+
+    const tarjeta143 = grid143.querySelectorAll('.bookmark-card')[0];
+    tarjeta143.focus();
+    tarjeta143.dispatch('keydown', { key: 'Delete' });
+    await esperar(30);
+    simularCarga143(h143c, 'papelera.js', PAPELERA_JS);
+    await esperar(120);
+    ok(h143c.acciones.bookmarksRemovidos.length === 1,
+      'el borrado se completa tras cargar la papelera');
+    eq(await leer(h143c.ctx, '(async () => (await listarPapelera()).length)()'), 1,
+      'y deja su entrada recuperable');
+
+    // D) El botón de salud espera a salud.js y abre el panel.
+    const h143d = await cargar({ sinDiferidos: true });
+    h143d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h143d.ctx);
+    await esperar(40);
+    h143d.doc.getElementById('salud-scan').click();
+    await esperar(30);
+    simularCarga143(h143d, 'salud.js', SALUD_JS);
+    await esperar(150);
+    ok(!h143d.doc.getElementById('salud-modal').classList.contains('is-hidden'),
+      'al llegar salud.js, el panel se abre');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

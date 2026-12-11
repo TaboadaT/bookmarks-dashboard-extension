@@ -383,6 +383,8 @@ function pintarResumenDuplicados() {
 }
 
 async function borrarDuplicadosSeleccionados() {
+  if (typeof cargarModuloPapelera === 'function') await cargarModuloPapelera();
+
   const ids = Array.from(estadoDuplicados.seleccion);
   if (ids.length === 0) return;
 
@@ -426,10 +428,16 @@ async function borrarDuplicadosSeleccionados() {
     const quitadosDup = descriptores.filter(
       (d) => d && d.parentId && idsBorrados.includes(String(d.id))
     );
-    const idPapeleraDup = await registrarPapeleraDeMarcadores(quitadosDup);
+    const idPapeleraDup =
+      typeof registrarPapeleraDeMarcadores === 'function'
+        ? await registrarPapeleraDeMarcadores(quitadosDup)
+        : '';
     ofrecerDeshacer(
       'Removed ' + borrados + ' duplicate' + (borrados === 1 ? '' : 's') + '.',
-      accionDeshacerConPapelera(idPapeleraDup, descriptores)
+      typeof accionDeshacerConPapelera === 'function' &&
+      typeof registrarPapeleraDeMarcadores === 'function'
+        ? accionDeshacerConPapelera(idPapeleraDup, descriptores)
+        : () => restaurarMarcadores(descriptores)
     );
   }
 }
