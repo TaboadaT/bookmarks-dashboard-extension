@@ -384,7 +384,7 @@ const ATAJOS = [
   { teclas: '↑ / ↓ + Enter', desc: 'Move through search and palette results, then open' },
   { teclas: 'Esc', desc: 'Close panels, the palette and search' },
   { teclas: 'N', desc: 'Note and tags for the focused bookmark' },
-  { teclas: 'M', desc: 'Move the focused bookmark (opens the destination list)' },
+  { teclas: 'M', desc: 'Move the focused bookmark or folder (opens the destination list)' },
   {
     teclas: 'Delete',
     desc: 'Remove the focused bookmark or folder — or the whole selection',

@@ -303,8 +303,8 @@ function initAjustes() {
  * El permiso `storage` es OPCIONAL: la extensión se instala sin él (sin
  * aviso en la ficha) y sólo se pide con el botón Sync, en el gesto del clic.
  * Se sincroniza lo pequeño —apariencia sin foto, preferencias, vista y
- * colores— porque la cuota es de 100 KB totales; las notas quedan fuera de
- * esta fase (para ellas está la copia de ajustes exportable). Gana lo más
+ * colores— porque la cuota es de 100 KB totales; las notas viajan troceadas
+ * en claves aparte (ajustesSyncNotas0..N, ver trocearNotasSync). Gana lo más
  * reciente (guardadoEn): cada equipo recuerda la marca que ya aplicó o subió
  * y no reaplica lo mismo ni entra en bucle al aplicar.
  */
@@ -396,28 +396,72 @@ function leerAjustesRemotos() {
       resolver(null);
       return;
     }
-    try {
-      const r = chrome.storage.sync.get({ ajustesSync: null }, (datos) =>
-        resolver(datos && datos.ajustesSync ? datos.ajustesSync : null)
-      );
-      if (r && typeof r.then === 'function') {
-        r.then((d) => resolver(d && d.ajustesSync ? d.ajustesSync : null), () => resolver(null));
+    const alLeer = (datos) => {
+      if (!datos || !datos.ajustesSync) {
+        resolver(null);
+        return;
       }
+      const payload = datos.ajustesSync;
+      const n = payload.notasSync ? Number(payload.notasSync.trozos) || 0 : 0;
+      if (n > 0) {
+        const notas = {};
+        for (let i = 0; i < n; i++) {
+          const trozo = datos['ajustesSyncNotas' + i];
+          if (trozo && typeof trozo === 'object') Object.assign(notas, trozo);
+        }
+        payload.notas = notas;
+      }
+      resolver(payload);
+    };
+    try {
+      const r = chrome.storage.sync.get(null, alLeer);
+      if (r && typeof r.then === 'function') r.then(alLeer, () => resolver(null));
     } catch (_) {
       resolver(null);
     }
   });
 }
 
-function escribirAjustesRemotos(datos) {
+function escribirAjustesRemotos(datos, trozos, anterior) {
   return new Promise((resolver) => {
     if (!storageSyncDisponible()) {
       resolver(false);
       return;
     }
+
+    const objeto = { ajustesSync: datos };
+    (trozos || []).forEach((trozo, i) => {
+      objeto['ajustesSyncNotas' + i] = trozo;
+    });
+
+    const acabar = (ok) => {
+      if (!ok) {
+        resolver(false);
+        return;
+      }
+      // Trozo que sobren de una subida anterior: se retiran tras escribir.
+      const viejos =
+        anterior && anterior.notasSync ? Number(anterior.notasSync.trozos) || 0 : 0;
+      const nuevos = (trozos || []).length;
+      if (viejos > nuevos && typeof chrome.storage.sync.remove === 'function') {
+        const sobrantes = [];
+        for (let i = nuevos; i < viejos; i++) sobrantes.push('ajustesSyncNotas' + i);
+        try {
+          const r = chrome.storage.sync.remove(sobrantes, () => resolver(true));
+          if (r && typeof r.then === 'function') {
+            r.then(() => resolver(true), () => resolver(true));
+          }
+        } catch (_) {
+          resolver(true);
+        }
+        return;
+      }
+      resolver(true);
+    };
+
     try {
-      const r = chrome.storage.sync.set({ ajustesSync: datos }, () => resolver(true));
-      if (r && typeof r.then === 'function') r.then(() => resolver(true), () => resolver(false));
+      const r = chrome.storage.sync.set(objeto, () => acabar(true));
+      if (r && typeof r.then === 'function') r.then(() => acabar(true), () => acabar(false));
     } catch (_) {
       resolver(false);
     }
@@ -438,6 +482,62 @@ function guardarMarcaSync(ts) {
   } catch (_) {
     // Sin almacenamiento la marca vale sólo para esta pestaña.
   }
+}
+
+/*
+ * Notas sincronizadas por trozos: la cuota es de 8 KB por ítem y 100 KB en
+ * total, así que el mapa de notas viaja partido en claves
+ * ajustesSyncNotas0..N (cada una <= 6000 bytes) y el pago principal solo
+ * lleva el manifiesto { trozos }. Van las más recientes primero; lo que no
+ * cabe no se sincroniza (sigue local y en la copia exportable).
+ */
+const SYNC_NOTAS_MAX_TROZOS = 12;
+const SYNC_NOTAS_MAX_BYTES_TROZO = 6000;
+const SYNC_NOTAS_MAX_BYTES_TOTAL = 90000;
+
+function longitudEnBytes(texto) {
+  try {
+    return unescape(encodeURIComponent(String(texto))).length;
+  } catch (_) {
+    return String(texto).length;
+  }
+}
+
+function trocearNotasSync() {
+  const ordenadas = [...metadatosMarcadores.entries()].sort(
+    (a, b) => (b[1].t || 0) - (a[1].t || 0)
+  );
+
+  const trozosTodos = [];
+  let actual = {};
+  for (const [id, dato] of ordenadas) {
+    const entrada = {
+      etiquetas: (dato.etiquetas || []).slice(),
+      nota: dato.nota || '',
+      t: dato.t || 0,
+    };
+    const prueba = { ...actual, [id]: entrada };
+    if (longitudEnBytes(JSON.stringify(prueba)) > SYNC_NOTAS_MAX_BYTES_TROZO) {
+      if (Object.keys(actual).length > 0) trozosTodos.push(actual);
+      actual = {};
+      if (longitudEnBytes(JSON.stringify({ [id]: entrada })) > SYNC_NOTAS_MAX_BYTES_TROZO) {
+        continue;
+      }
+    }
+    actual[id] = entrada;
+  }
+  if (Object.keys(actual).length > 0) trozosTodos.push(actual);
+
+  const trozos = [];
+  let total = 0;
+  for (const trozo of trozosTodos) {
+    if (trozos.length >= SYNC_NOTAS_MAX_TROZOS) break;
+    const bytes = longitudEnBytes(JSON.stringify(trozo));
+    if (total + bytes > SYNC_NOTAS_MAX_BYTES_TOTAL) break;
+    trozos.push(trozo);
+    total += bytes;
+  }
+  return trozos;
 }
 
 function construirPayloadSync() {
@@ -463,12 +563,15 @@ function construirPayloadSync() {
     colores,
   };
 
+  const trozos = trocearNotasSync();
+  if (trozos.length > 0) payload.notasSync = { trozos: trozos.length };
+
   try {
     if (JSON.stringify(payload).length > 90000) return null;
   } catch (_) {
     return null;
   }
-  return payload;
+  return { payload, trozos };
 }
 
 function programarSyncAjustes() {
@@ -481,10 +584,11 @@ function programarSyncAjustes() {
 
 async function sincronizarAjustesAhora() {
   if (!sincronizacionActiva) return false;
-  const payload = construirPayloadSync();
-  if (!payload) return false;
-  const ok = await escribirAjustesRemotos(payload);
-  if (ok) guardarMarcaSync(payload.guardadoEn);
+  const paquete = construirPayloadSync();
+  if (!paquete || !paquete.payload) return false;
+  const anterior = await leerAjustesRemotos();
+  const ok = await escribirAjustesRemotos(paquete.payload, paquete.trozos, anterior);
+  if (ok) guardarMarcaSync(paquete.payload.guardadoEn);
   return ok;
 }
 
@@ -500,6 +604,7 @@ async function aplicarAjustesRemotos(payload) {
     preferenciasUi: payload.preferenciasUi,
     vista: payload.vista,
     colores: payload.colores,
+    notas: payload.notas,
   };
   const resultado = sanearCopiaAjustes(copia);
   if (!resultado.ok) return false;

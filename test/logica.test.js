@@ -24,6 +24,8 @@ const PAPELERA_JS = path.join(__dirname, '..', 'papelera.js');
 const AYUDANTE_JS = path.join(__dirname, '..', 'ayudante.js');
 const AJUSTES_JS = path.join(__dirname, '..', 'ajustes.js');
 const PALETA_JS = path.join(__dirname, '..', 'paleta.js');
+const SALUD_JS = path.join(__dirname, '..', 'salud.js');
+const IMPORTACION_JS = path.join(__dirname, '..', 'importacion.js');
 const IMPORT = path.join(__dirname, '..', 'bookmarks-import.js');
 const CHECK = path.join(__dirname, '..', 'link-check.js');
 const INDEX = path.join(__dirname, '..', 'index.html');
@@ -1448,7 +1450,9 @@ async function cargar(opciones = {}) {
   vm.runInContext(fs.readFileSync(PAPELERA_JS, 'utf8'), ctx, { filename: 'papelera.js' });
   vm.runInContext(fs.readFileSync(AYUDANTE_JS, 'utf8'), ctx, { filename: 'ayudante.js' });
   vm.runInContext(fs.readFileSync(AJUSTES_JS, 'utf8'), ctx, { filename: 'ajustes.js' });
+  vm.runInContext(fs.readFileSync(SALUD_JS, 'utf8'), ctx, { filename: 'salud.js' });
   vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), ctx, { filename: 'paleta.js' });
+  vm.runInContext(fs.readFileSync(IMPORTACION_JS, 'utf8'), ctx, { filename: 'importacion.js' });
   vm.runInContext(fs.readFileSync(APP, 'utf8'), ctx, { filename: 'app.js' });
 
   return { ctx, doc, arbol, listeners, chrome, tabsCreadas, almacen, sandbox, ctrlObserver, acciones };
@@ -8853,7 +8857,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       .map((m) => m[1]);
     eq(
       scriptsIndex.join(','),
-      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,papelera.js,ayudante.js,ajustes.js,paleta.js,app.js',
+      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,papelera.js,ayudante.js,ajustes.js,salud.js,paleta.js,importacion.js,app.js',
       'los scripts de index.html van en el orden esperado'
     );
 
@@ -9373,6 +9377,215 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(res140.trasFondo, 3, 'y el clic en el fondo también');
     eq(res140.trasAbrir, true, 'abrirDialogo muestra, marca y enfoca');
     eq(res140.trasCerrar, true, 'cerrarDialogo oculta y devuelve el foco');
+  }
+
+  console.log('\n== 141. Mover una carpeta con la tecla M ==');
+  {
+    const h141 = await cargar();
+    const bar141 = h141.arbol.children[0];
+    const work141 = bar141.children[0];
+    const other141 = h141.arbol.children[1];
+    bar141.children.forEach((c, i) => {
+      c.parentId = bar141.id;
+      c.index = i;
+    });
+
+    h141.doc.readyState = 'loading';
+    await vm.runInContext('init()', h141.ctx);
+    await esperar(40);
+
+    const grid141 = () => h141.doc.getElementById('main-content-grid');
+    grid141().querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar141.id))
+      .click();
+    await esperar(50);
+
+    const tarjetaWork141 = grid141().querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work141.id));
+    tarjetaWork141.focus();
+    tarjetaWork141.dispatch('keydown', { key: 'm' });
+    await esperar(30);
+
+    eq(await leer(h141.ctx, 'estadoSeleccion.moverCarpetaId'), String(work141.id),
+      'M deja la carpeta pendiente de mover');
+    eq(await leer(h141.ctx, 'estadoSeleccion.activo'), true, 'y entra en selección');
+    eq(h141.doc.getElementById('seleccion-cuenta').textContent, '1 folder selected',
+      'y la barra lo dice como carpeta, no como marcador');
+    eq(h141.doc.activeElement, h141.doc.getElementById('seleccion-destino'),
+      'con el foco en el desplegable de destino');
+    eq(h141.doc.getElementById('seleccion-borrar').disabled, true,
+      'sin habilitar el borrado de marcadores');
+
+    const destino141 = h141.doc.getElementById('seleccion-destino');
+    destino141.value = String(other141.id);
+    destino141.dispatch('change', {});
+    eq(h141.doc.getElementById('seleccion-mover').disabled, false,
+      'con destino elegido, Move se habilita');
+
+    h141.doc.getElementById('seleccion-mover').click();
+    await esperar(80);
+
+    const movido141 = h141.acciones.movidos[h141.acciones.movidos.length - 1];
+    eq(movido141.id, work141.id, 'se mueve la carpeta enfocada');
+    eq(movido141.parentId, other141.id, 'al destino elegido');
+    eq(await leer(h141.ctx, 'estadoSeleccion.activo'), false,
+      'y al moverla sale de la selección');
+    ok(h141.doc.getElementById('undo-mensaje').textContent.includes('Moved 1 folder'),
+      'con su Undo');
+
+    // Cancelar con el nodo del árbol también limpia el traslado.
+    const h141b = await cargar();
+    const barB141 = h141b.arbol.children[0];
+    const workB141 = barB141.children[0];
+    barB141.children.forEach((c, i) => {
+      c.parentId = barB141.id;
+      c.index = i;
+    });
+    h141b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h141b.ctx);
+    await esperar(40);
+
+    h141b.doc.getElementById('folder-tree').querySelectorAll('.tree-twisty')
+      .find((t) => t.getAttribute('data-nodo-id') === String(barB141.id))
+      .click();
+    await esperar(30);
+
+    const nodoWork141 = h141b.doc.getElementById('folder-tree').querySelectorAll('.tree-name')
+      .find((b) => b.getAttribute('data-nodo-id') === String(workB141.id));
+    nodoWork141.focus();
+    nodoWork141.dispatch('keydown', { key: 'm' });
+    await esperar(30);
+    eq(await leer(h141b.ctx, 'estadoSeleccion.moverCarpetaId'), String(workB141.id),
+      'M desde el árbol lateral también inicia el traslado');
+
+    h141b.doc.getElementById('seleccion-cancelar').click();
+    eq(await leer(h141b.ctx, 'estadoSeleccion.moverCarpetaId'), null,
+      'y Cancelar lo limpia');
+
+    // Una carpeta permanente se niega a moverse (y el traslado se conserva).
+    const tarjetaBar141 = h141b.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(barB141.id));
+    tarjetaBar141.focus();
+    tarjetaBar141.dispatch('keydown', { key: 'm' });
+    await esperar(30);
+    const destinoBar141 = h141b.doc.getElementById('seleccion-destino');
+    destinoBar141.value = String(h141b.arbol.children[1].id);
+    destinoBar141.dispatch('change', {});
+    h141b.doc.getElementById('seleccion-mover').click();
+    await esperar(80);
+    ok(!h141b.acciones.movidos.some((mv) => String(mv.id) === String(barB141.id)),
+      'la carpeta permanente no se mueve');
+    ok(h141b.doc.getElementById('copiar-live').textContent.includes('cannot be moved'),
+      'y se avisa con claridad');
+    eq(await leer(h141b.ctx, 'estadoSeleccion.moverCarpetaId'), String(barB141.id),
+      'el traslado queda para elegir otro destino');
+  }
+
+  console.log('\n== 142. Sincronización de notas por trozos ==');
+  {
+    const instalarStoreSync = (permiso, store) => (sandbox) => {
+      sandbox.__syncStore = store || {};
+      sandbox.__syncSets = [];
+      sandbox.__permisoSync = permiso;
+      sandbox.chrome.storage = {
+        sync: {
+          set: (obj, cb) => {
+            sandbox.__syncSets.push(obj);
+            Object.assign(sandbox.__syncStore, obj);
+            if (cb) cb();
+          },
+          get: (claves, cb) => {
+            if (cb) cb(claves === null ? { ...sandbox.__syncStore } : { ajustesSync: sandbox.__syncStore.ajustesSync || null });
+          },
+          remove: (keys, cb) => {
+            (Array.isArray(keys) ? keys : [keys]).forEach((k) => { delete sandbox.__syncStore[k]; });
+            if (cb) cb();
+          },
+        },
+      };
+      sandbox.chrome.permissions = {
+        contains: (q, cb) => cb(!!sandbox.__permisoSync),
+        request: (q, cb) => { sandbox.__permisoSync = true; cb(true); },
+        remove: (q, cb) => { sandbox.__permisoSync = false; cb(true); },
+      };
+    };
+
+    // A) Activar la sincronización sube las notas troceadas bajo ajustesSyncNotas0.
+    const h142a = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.notasMarcadores = JSON.stringify({
+          nota1: { etiquetas: ['docs'], nota: 'hola mundo', t: 5 },
+        });
+        instalarStoreSync(false, {})(sandbox);
+      },
+    });
+    h142a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h142a.ctx);
+    await esperar(40);
+
+    h142a.doc.getElementById('sync-activar').click();
+    await esperar(120);
+
+    const storeA142 = h142a.sandbox.__syncStore;
+    ok(storeA142.ajustesSync && storeA142.ajustesSync.notasSync.trozos === 1,
+      'el pago principal anuncia 1 trozo de notas');
+    eq(storeA142.ajustesSyncNotas0.nota1.nota, 'hola mundo',
+      'y el trozo lleva la nota');
+
+    // B) Otro equipo con ese almacén aplicado al arrancar recupera la nota.
+    const h142b = await cargar({
+      antesDeThemeInit: (sandbox) =>
+        instalarStoreSync(true, { ...storeA142 })(sandbox),
+    });
+    h142b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h142b.ctx);
+    await esperar(150);
+    eq(await leer(h142b.ctx, 'metadatosDeMarcador("nota1").nota'), 'hola mundo',
+      'el otro equipo recibe la nota al arrancar');
+    eq(h142b.sandbox.__syncSets.length, 0, 'sin volverla a subir al aplicarla');
+
+    // C) Muchas notas: varios trozos, cada uno bajo la cuota por ítem.
+    const muchas142 = {};
+    for (let i = 0; i < 60; i++) {
+      muchas142['n' + i] = { etiquetas: ['t' + i], nota: 'x'.repeat(200), t: i };
+    }
+    const h142c = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.notasMarcadores = JSON.stringify(muchas142);
+        instalarStoreSync(false, {})(sandbox);
+      },
+    });
+    h142c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h142c.ctx);
+    await esperar(40);
+    h142c.doc.getElementById('sync-activar').click();
+    await esperar(150);
+
+    const claves142 = Object.keys(h142c.sandbox.__syncStore)
+      .filter((k) => k.startsWith('ajustesSyncNotas'));
+    ok(claves142.length >= 2, '60 notas largas se parten en varios trozos (' + claves142.length + ')');
+    ok(
+      claves142.every((k) =>
+        Buffer.byteLength(JSON.stringify(h142c.sandbox.__syncStore[k]), 'utf8') <= 8192
+      ),
+      'cada trozo cabe en la cuota por ítem (8 KB)'
+    );
+    eq(
+      claves142.reduce((n, k) => n + Object.keys(h142c.sandbox.__syncStore[k]).length, 0),
+      60,
+      'y entre todos llevan las 60 notas'
+    );
+
+    // D) Sin permiso, guardar una nota no escribe nada remoto.
+    const h142d = await cargar({
+      antesDeThemeInit: (sandbox) => instalarStoreSync(false, {})(sandbox),
+    });
+    h142d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h142d.ctx);
+    await esperar(40);
+    await vm.runInContext('guardarMetadatosDeMarcador("zz", ["t"], "hola")', h142d.ctx);
+    await esperar(700);
+    eq(h142d.sandbox.__syncSets.length, 0, 'sin permiso la nota no se sincroniza');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

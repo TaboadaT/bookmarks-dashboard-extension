@@ -687,9 +687,12 @@ apuntando a la carpeta anterior.
   `theme-init.js` (arranque de apariencia, bloqueante), `bookmarks-import.js`
   (parsers puros), `link-check.js` (comprobación de enlaces), `deshacer.js`
   (pila de Undo), `papelera.js` (historial de borrados), `ayudante.js`
-  (protocolo nativo), `ajustes.js` (copia y sincronización) y `paleta.js`
-  (paleta de comandos y atajos) se cargan **antes** de `app.js`, que conserva
-  el núcleo (estado, pintado, navegación, búsqueda, importación y salud) y
+  (protocolo nativo), `ajustes.js` (copia y sincronización), `salud.js`
+  (salud de la biblioteca y duplicados), `paleta.js`
+  (paleta de comandos y atajos) e `importacion.js` (importar de otros
+  navegadores: estado, caché, detección y explorador) se cargan **antes** de
+  `app.js`, que conserva el núcleo (estado, pintado, navegación, búsqueda y
+  el motor de comprobación de enlaces) y
   usa todo lo demás en tiempo de ejecución. Ninguna extracción cambia
   nombres: la suite pasó intacta tras cada una, y una guarda final comprueba
   que los `id` de `index.html` y los del DOM simulado coinciden y que el orden
@@ -1206,7 +1209,10 @@ salvo (un solo golpe de tecla no borra las dos cosas a la vez); un doble
 `Delete` rápido tampoco lanza dos borrados en carrera. Con una tarjeta
 enfocada:
 `N` abre su nota, `M` entra en selección con esa tarjeta y lleva el foco al
-desplegable de destino, y `Delete` borra con Undo. El comando **Keyboard
+desplegable de destino, y `Delete` borra con Undo. Sobre una **carpeta**
+enfocada (tarjeta o nodo del árbol), `M` hace lo mismo con la carpeta: la barra
+anuncia «1 folder selected» y su botón **Move** la lleva al destino elegido con
+el mismo Undo (las permanentes se niegan con aviso, como al arrastrar). El comando **Keyboard
 shortcuts…** de la paleta lista todos los atajos en un panel.
 
 **Copia de ajustes y sincronización.** En Apariencia, **Export settings**
@@ -1217,9 +1223,11 @@ validadores del arranque (un fichero a mano no puede colar un tema inexistente
 ni notas sobre los topes) y *reemplazando* notas, colores y búsquedas. Y el
 botón **Sync settings** activa —pidiendo el permiso `storage` en ese clic, la
 instalación sigue sin aviso de permisos— la sincronización entre equipos de
-apariencia (sin la foto), preferencias, vista y colores, vía `chrome.storage.sync`:
-gana lo más reciente y aplicarlo no lo vuelve a subir. Las notas quedan fuera de
-la cuota de 100 KB a propósito: para ellas está la copia exportable.
+apariencia (sin la foto), preferencias, vista, colores y **notas**, vía
+`chrome.storage.sync`: las notas viajan troceadas en claves
+`ajustesSyncNotas0..N` de ≤ 6 KB (las más recientes primero; lo que no cabe
+en la cuota de 100 KB no se sincroniza y queda local/exportable), gana lo más
+reciente y aplicarlo no lo vuelve a subir.
 
 ## Versionado
 
@@ -1505,7 +1513,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **140 secciones y 1481 comprobaciones**, todas
+Al final imprime el total: hoy son **142 secciones y 1504 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1604,6 +1612,8 @@ reintroducir:
 | Guarda anti-deriva entre index.html y el arnés | Que un id nuevo exista solo en un sitio y los tests prueben un DOM que no es el real. |
 | Las secciones viven en scripts clásicos separados | Que `app.js` siga creciendo como monolito sin fronteras claras entre secciones. |
 | El cableado y la apertura de diálogos van por un helper común | Que cada modal reinvente foco/`Escape`/fondo con diferencias por descuido. |
+| `M` sobre una carpeta la mueve desde la barra de selección | Que mover carpetas sin ratón sea imposible pese a que los marcadores sí pueden. |
+| Las notas se sincronizan troceadas bajo la cuota por ítem | Que las notas queden fuera del sync o que un trozo supere los 8 KB y Chrome lo rechace. |
 | El anfitrión puede más que la página del vídeo | Que un `watch?v=` borrado siga apareciendo como "sano" porque la página da 200. |
 | Sin id concreto no hay punto de verificación | Que el 404 de un canal o una lista de reproducción borre algo que está bien. |
 | Los enlaces del árbol salen con su `id` y su ruta | Que un problema no se pudiera borrar: sin id no hay `bookmarks.remove`. |
