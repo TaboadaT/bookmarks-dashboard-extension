@@ -1,11 +1,11 @@
 /*
  * Papelera histórica de Bookmarks Dashboard (30 días).
  *
- * Script clásico compartido: se carga ANTES que app.js (como deshacer.js)
- * y usa en tiempo de ejecución los globales de app.js (restaurarMarcadores,
- * restaurarSubarbol, guardarColoresCarpetas, guardarMetadatosDeMarcadores,
- * metadatosMarcadores, coloresCarpetas y los helpers de IndexedDB). Su
- * propio estado (estadoPapelera, papeleraMemoria) vive aquí.
+ * Script clásico compartido: se carga EN DIFERIDO (lo trae app.js en idle o
+ * al primer borrado) y usa en tiempo de ejecución los globales de app.js
+ * (restaurarMarcadores, restaurarSubarbol, guardarColoresCarpetas,
+ * coloresCarpetas y los helpers de IndexedDB). Su propio estado
+ * (estadoPapelera, papeleraMemoria) vive aquí.
  */
 
 /* ------------------------------------------------------- Papelera histórica */
@@ -88,7 +88,11 @@ async function registrarEnPapelera(entrada) {
   entrada.fecha = entrada.fecha || Date.now();
 
   if (typeof indexedDB === 'undefined') {
-    papeleraMemoria.push(entrada);
+    // Upsert por id: re-registrar la misma entrada (p. ej. tras una
+    // restauración parcial) la actualiza en vez de duplicarla.
+    const existente = papeleraMemoria.findIndex((e) => e.id === entrada.id);
+    if (existente >= 0) papeleraMemoria[existente] = entrada;
+    else papeleraMemoria.push(entrada);
   } else {
     try {
       await escribirEnAlmacen(IMPORT_BD_PAPELERA, entrada.id, entrada);
@@ -128,22 +132,6 @@ async function vaciarPapelera() {
   }
 }
 
-/** Foto de las notas de unos ids (para devolverlas al restaurar desde aquí). */
-function copiarMetadatosDe(ids) {
-  const salida = {};
-  for (const id of ids || []) {
-    const meta = metadatosMarcadores.get(String(id));
-    if (meta) {
-      salida[String(id)] = {
-        etiquetas: (meta.etiquetas || []).slice(),
-        nota: meta.nota || '',
-        t: meta.t || 0,
-      };
-    }
-  }
-  return salida;
-}
-
 /** Foto de los colores de unas carpetas. */
 function copiarColoresDe(ids) {
   const salida = {};
@@ -159,7 +147,6 @@ async function registrarPapeleraDeMarcadores(descriptoresQuitados) {
   const lista = (descriptoresQuitados || []).filter((d) => d && d.parentId);
   if (lista.length === 0) return '';
 
-  const metadatos = copiarMetadatosDe(lista.map((d) => d.id));
   const titulos = lista.map((d) => d.title || d.url || '').filter(Boolean);
 
   return registrarEnPapelera({
@@ -179,7 +166,6 @@ async function registrarPapeleraDeMarcadores(descriptoresQuitados) {
       title: d.title || '',
       url: d.url || '',
     })),
-    metadatos: Object.keys(metadatos).length > 0 ? metadatos : undefined,
   });
 }
 
@@ -221,8 +207,8 @@ async function restaurarDesdePapelera(entrada) {
   if (!entrada) return false;
 
   if (entrada.tipo === 'carpeta') {
-    // Se resiembran foto de colores/notas: la limpieza diferida pudo retirar
-    // las claves vivas a los 12 s, y restaurarlas necesita las entradas viejas.
+    // Se resiembran los colores: la limpieza diferida pudo retirar las
+    // claves vivas a los 12 s, y restaurarlas necesita las entradas viejas.
     const coloresSembrados = [];
     if (entrada.colores) {
       for (const [viejo, color] of Object.entries(entrada.colores)) {
@@ -230,18 +216,6 @@ async function restaurarDesdePapelera(entrada) {
         coloresSembrados.push(viejo);
       }
     }
-    const metadatosSembrados = [];
-    if (entrada.metadatos) {
-      for (const [viejo, meta] of Object.entries(entrada.metadatos)) {
-        metadatosMarcadores.set(viejo, {
-          etiquetas: (meta.etiquetas || []).slice(),
-          nota: meta.nota || '',
-          t: meta.t || 0,
-        });
-        metadatosSembrados.push(viejo);
-      }
-    }
-
     const padreVivo =
       entrada.parentId && (await carpetaSigueViva(entrada.parentId));
     const parentIdFinal = padreVivo ? entrada.parentId : idCarpetaRaiz();
@@ -260,12 +234,8 @@ async function restaurarDesdePapelera(entrada) {
     for (const viejo of coloresSembrados) {
       if (coloresCarpetas.delete(viejo)) tocado = true;
     }
-    for (const viejo of metadatosSembrados) {
-      if (metadatosMarcadores.delete(viejo)) tocado = true;
-    }
     if (tocado) {
       guardarColoresCarpetas();
-      guardarMetadatosDeMarcadores();
     }
     return false;
   }
@@ -303,21 +273,21 @@ async function restaurarDesdePapelera(entrada) {
     return false;
   }
 
-  let aplicados = 0;
-  if (entrada.metadatos) {
-    for (const par of creados) {
-      const meta = entrada.metadatos[String(par.idViejo)];
-      if (meta) {
-        metadatosMarcadores.set(par.idNuevo, {
-          etiquetas: (meta.etiquetas || []).slice(),
-          nota: meta.nota || '',
-          t: meta.t || 0,
-        });
-        aplicados++;
-      }
-    }
+  // Lo que no volvió se queda en la entrada (mismo id) para reintentarlo
+  // otro día; lo restaurado sale de la papelera.
+  const restaurados = new Set(creados.map((c) => String(c.idViejo)));
+  const pendientes = efectivos.filter((d) => !restaurados.has(String(d.id)));
+  if (pendientes.length > 0) {
+    entrada.descriptores = pendientes.map((d) => ({
+      id: String(d.id),
+      parentId: d.parentId,
+      index: d.index === undefined ? null : d.index,
+      title: d.title || '',
+      url: d.url || '',
+    }));
+    await registrarEnPapelera(entrada);
+    return usoRaiz ? 'raiz' : 'ok';
   }
-  if (aplicados > 0) guardarMetadatosDeMarcadores();
 
   await borrarDePapelera(entrada.id);
   return usoRaiz ? 'raiz' : 'ok';

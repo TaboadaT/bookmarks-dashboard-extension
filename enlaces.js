@@ -1052,11 +1052,6 @@ async function borrarResultadosSeleccionados() {
     pintarAccionDeBorrado();
   }
 
-  // Sin Undo, las notas de estos marcadores se retiran pasado el margen.
-  programarLimpiezaDeMetadatos(
-    idsBorrados.filter((id) => metadatosMarcadores.has(id))
-  );
-
   const quitadosRotos = descriptores.filter(
     (d) => d && d.parentId && idsBorrados.includes(String(d.id))
   );

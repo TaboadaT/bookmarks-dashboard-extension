@@ -27,7 +27,7 @@ const PALETA_JS = path.join(__dirname, '..', 'paleta.js');
 const SALUD_JS = path.join(__dirname, '..', 'salud.js');
 const IMPORTACION_JS = path.join(__dirname, '..', 'importacion.js');
 const ENLACES_JS = path.join(__dirname, '..', 'enlaces.js');
-const NOTAS_JS = path.join(__dirname, '..', 'notas.js');
+const UTILIDADES_JS = path.join(__dirname, '..', 'utilidades.js');
 const IMPORT = path.join(__dirname, '..', 'bookmarks-import.js');
 const CHECK = path.join(__dirname, '..', 'link-check.js');
 const INDEX = path.join(__dirname, '..', 'index.html');
@@ -792,29 +792,6 @@ function buildDom(doc) {
   saludModal.appendChild(saludPie);
   doc.body.appendChild(saludModal);
 
-  // Nota y etiquetas de un marcador.
-  const notaModal = mk('div', 'ap-modal-backdrop is-hidden', 'nota-modal');
-  const notaHead = mk('div', 'ap-modal-head');
-  const notaTitulos = mk('div', 'ap-modal-titulos');
-  notaTitulos.appendChild(mk('h2', 'ap-modal-title', 'nota-modal-title'));
-  notaTitulos.appendChild(mk('p', 'ap-modal-sub', 'nota-modal-sub'));
-  notaHead.appendChild(notaTitulos);
-  notaHead.appendChild(mk('button', 'ap-modal-cerrar', 'nota-modal-cerrar'));
-  notaModal.appendChild(notaHead);
-  const notaBody = mk('div', 'ap-modal-body');
-  notaBody.appendChild(mk('p', 'nota-marcador', 'nota-marcador-titulo'));
-  notaBody.appendChild(mk('p', 'nota-url', 'nota-marcador-url'));
-  notaBody.appendChild(mk('input', 'nota-campo', 'nota-etiquetas'));
-  notaBody.appendChild(mk('textarea', 'nota-campo', 'nota-texto'));
-  const notaAviso = mk('p', 'ap-aviso is-hidden', 'nota-aviso');
-  notaBody.appendChild(notaAviso);
-  const notaAcciones = mk('div', 'ap-acciones');
-  notaAcciones.appendChild(mk('button', 'ext-accion', 'nota-borrar'));
-  notaAcciones.appendChild(mk('button', 'ext-accion', 'nota-cancelar'));
-  notaAcciones.appendChild(mk('button', 'ext-accion is-principal', 'nota-guardar'));
-  notaBody.appendChild(notaAcciones);
-  notaModal.appendChild(notaBody);
-  doc.body.appendChild(notaModal);
 
   // Atajos de teclado.
   const atajosModal = mk('div', 'ap-modal-backdrop is-hidden', 'atajos-modal');
@@ -1449,7 +1426,7 @@ async function cargar(opciones = {}) {
   vm.runInContext(fs.readFileSync(IMPORT, 'utf8'), ctx, { filename: 'bookmarks-import.js' });
   vm.runInContext(fs.readFileSync(CHECK, 'utf8'), ctx, { filename: 'link-check.js' });
   vm.runInContext(fs.readFileSync(DESHACER, 'utf8'), ctx, { filename: 'deshacer.js' });
-  vm.runInContext(fs.readFileSync(NOTAS_JS, 'utf8'), ctx, { filename: 'notas.js' });
+  vm.runInContext(fs.readFileSync(UTILIDADES_JS, 'utf8'), ctx, { filename: 'utilidades.js' });
   // Los módulos diferidos se precargan salvo que la prueba quiera ejercitar
   // los bootstrap de carga diferida (sinDiferidos: ni papelera ni paleta…).
   if (!opciones.sinDiferidos) {
@@ -7231,79 +7208,52 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     ok(!tras.includes('Search: Bm 1'), 'y desaparecen de la paleta');
   }
 
-  console.log('\n== 115. Notas y etiquetas por marcador ==');
+  console.log('\n== 115. La exportación ya no lleva notas ni etiquetas ==');
   {
-    const h125 = await cargar();
-    h125.doc.readyState = 'loading';
-    await vm.runInContext('init()', h125.ctx);
+    const h115 = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.notasMarcadores = JSON.stringify({
+          x: { etiquetas: ['docs'], nota: 'vieja', t: 5 },
+        });
+      },
+    });
+    h115.doc.readyState = 'loading';
+    await vm.runInContext('init()', h115.ctx);
     await esperar(40);
+    eq(h115.almacen.notasMarcadores, undefined,
+      'la clave antigua de notas se purga al cargar');
 
-    const grid = h125.doc.getElementById('main-content-grid');
-    const work = h125.arbol.children[0].children[0];
-    grid.querySelectorAll('.folder-card')
-      .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
+    const grid115 = h115.doc.getElementById('main-content-grid');
+    const work115 = h115.arbol.children[0].children[0];
+    grid115.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work115.id))
       .click();
     await esperar(50);
 
-    const tarjeta = grid.querySelectorAll('.bookmark-card')[0];
-    const boton = tarjeta.parentNode.querySelector('.bookmark-note-btn');
-    ok(!!boton, 'la tarjeta tiene botón de nota');
-    boton.click();
+    const tarjeta115 = grid115.querySelectorAll('.bookmark-card')[0];
+    ok(!tarjeta115.parentNode.querySelector('.bookmark-note-btn'),
+      'la tarjeta ya no tiene botón de nota');
+    eq(h115.doc.getElementById('nota-modal'), null, 'ni existe el editor de notas');
 
-    const modal = h125.doc.getElementById('nota-modal');
-    ok(!modal.classList.contains('is-hidden'), 'se abre el editor');
-    eq(h125.doc.getElementById('nota-marcador-titulo').textContent, 'Doc A',
-      'con el título del marcador');
-
-    h125.doc.getElementById('nota-etiquetas').value = 'trabajo, Leer, trabajo';
-    h125.doc.getElementById('nota-texto').value = 'Revisar el documento importante';
-    h125.doc.getElementById('nota-guardar').click();
-    await esperar(20);
-
-    const guardado = JSON.parse(h125.almacen.notasMarcadores);
-    const clave = Object.keys(guardado)[0];
-    eq(guardado[clave].etiquetas.join(','), 'trabajo,Leer', 'quita etiquetas repetidas');
-    eq(guardado[clave].nota, 'Revisar el documento importante', 'guarda la nota');
-    ok(modal.classList.contains('is-hidden'), 'se cierra al guardar');
-
-    const tarjetaNueva = grid.querySelectorAll('.bookmark-card')[0];
-    const chips = tarjetaNueva.querySelectorAll('.bookmark-tag').map((e) => e.textContent);
-    ok(chips.includes('trabajo') && chips.includes('Leer'), 'la tarjeta muestra las etiquetas');
-    ok(!!tarjetaNueva.querySelector('.bookmark-note-dot'), 'y la marca de nota');
-    ok(tarjetaNueva.parentNode.querySelector('.bookmark-note-btn').classList.contains('tiene-nota'),
-      'el botón de nota queda resaltado');
-
-    const ids = async (consulta) => {
-      await leer(h125.ctx, 'buscar(' + JSON.stringify(consulta) + ')');
-      await esperar(60);
-      return leer(h125.ctx, 'estado.resultados.map((r) => r.id)');
-    };
-
-    eq((await ids('tag:trabajo')).length, 1, 'tag: encuentra por etiqueta');
-    eq((await ids('note:importante')).length, 1, 'note: encuentra por el texto de la nota');
-    eq((await ids('site:example.com tag:leer')).length, 1,
-      'se combinan con los demás operadores');
-
-    const filas = await leer(h125.ctx, 'datosParaExportar()');
-    const fila = filas.find((f) => f.tags === 'trabajo Leer');
-    ok(!!fila && fila.note.includes('importante'),
-      'la exportación lleva etiquetas y nota');
+    const filas115 = await leer(h115.ctx, 'datosParaExportar()');
     ok(
-      (await leer(h125.ctx,
-        "exportarACSV([{ title:'A', url:'https://a.test/', folder:'', tags:'x y', note:'n' }])"))
-        .includes('"tags","note"'),
-      'el CSV añade columnas para etiquetas y nota'
+      filas115.length > 0 && !('tags' in filas115[0]) && !('note' in filas115[0]),
+      'las filas exportables no llevan tags ni note'
     );
 
-    tarjetaNueva.parentNode.querySelector('.bookmark-note-btn').click();
-    await esperar(10);
-    h125.doc.getElementById('nota-borrar').click();
-    await esperar(20);
+    const csv115 = await leer(
+      h115.ctx,
+      "exportarACSV([{ title:'A', url:'https://a.test/', folder:'f' }])"
+    );
+    eq(csv115.split('\r\n')[0], '\ufeff"title","url","folder"',
+      'la cabecera CSV es título, URL y carpeta');
 
-    eq(Object.keys(JSON.parse(h125.almacen.notasMarcadores)).length, 0,
-      'Remove note borra la entrada');
-    eq(grid.querySelectorAll('.bookmark-tag').length, 0,
-      'y desaparecen las etiquetas de la tarjeta');
+    const md115 = await leer(
+      h115.ctx,
+      "exportarAMarkdown([{ title:'A [x]', url:'https://a.test/', folder:'Carpeta' }])"
+    );
+    ok(md115.includes('[A \\[x\\]](https://a.test/) — Carpeta'),
+      'el Markdown exporta título y carpeta sin extras');
   }
 
   console.log('\n== 116. Arrastrar un marcador a otra carpeta (con Undo) ==');
@@ -7570,7 +7520,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     ok(h130.acciones.bookmarksCreados.every((c) => c.url), 'con su URL');
   }
 
-  console.log('\n== 121. Atajos por tarjeta: N, M y Delete ==');
+  console.log('\n== 121. Atajos por tarjeta: M, Delete y Espacio ==');
   {
     const h131 = await cargar();
     const work = h131.arbol.children[0].children[0];
@@ -7590,11 +7540,18 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(50);
 
     const tarjeta = grid.querySelectorAll('.bookmark-card')[0];
+    // Espacio en modo selección marca/desmarca (antes solo hacía scroll).
+    h131.doc.getElementById('seleccion-btn').click();
     tarjeta.focus();
-    tarjeta.dispatch('keydown', { key: 'n' });
-    ok(!h131.doc.getElementById('nota-modal').classList.contains('is-hidden'),
-      'N abre la nota del marcador');
-    h131.doc.getElementById('nota-cancelar').click();
+    tarjeta.dispatch('keydown', { key: ' ' });
+    await esperar(20);
+    eq(await leer(h131.ctx, 'estadoSeleccion.marcadores.has("' + String(work.children[0].id) + '")'),
+      true, 'Espacio marca la tarjeta en selección');
+    tarjeta.dispatch('keydown', { key: ' ' });
+    await esperar(20);
+    eq(await leer(h131.ctx, 'estadoSeleccion.marcadores.has("' + String(work.children[0].id) + '")'),
+      false, 'y Espacio la desmarca');
+    h131.doc.getElementById('seleccion-cancelar').click();
 
     tarjeta.focus();
     tarjeta.dispatch('keydown', { key: 'm' });
@@ -7777,15 +7734,12 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'el segundo Delete también respeta a la barra');
   }
 
-  console.log('\n== 124. El Undo de carpeta conserva color, nota y etiquetas ==');
+  console.log('\n== 124. El Undo de carpeta conserva su color ==');
   {
     const h134 = await cargar({
       antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
         const work = arbol.children[0].children[0];
         almacen.coloresCarpetas = JSON.stringify({ [String(work.id)]: 'teal' });
-        almacen.notasMarcadores = JSON.stringify({
-          [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
-        });
       },
     });
     const bar = h134.arbol.children[0];
@@ -7828,17 +7782,11 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const iDocA = creados.findIndex((c) => c.url === 'https://a.example.com/1');
     const idDocANuevo = 'creado' + (iDocA + 1);
 
-    // Chrome asigna ids nuevos al recrear: el color y la nota deben seguirlos.
+    // Chrome asigna ids nuevos al recrear: el color debe seguir al nuevo.
     eq(await leer(h134.ctx, 'colorDeCarpeta("' + idCarpetaNueva + '")'), 'teal',
       'la carpeta recuperada conserva su color');
     eq(await leer(h134.ctx, 'colorDeCarpeta("' + String(work.id) + '")'), '',
       'y la entrada del id viejo se retira');
-    eq(await leer(h134.ctx, 'metadatosDeMarcador("' + idDocANuevo + '").nota'), 'leer lunes',
-      'la nota del marcador viaja al id nuevo');
-    eq(await leer(h134.ctx, 'metadatosDeMarcador("' + idDocANuevo + '").etiquetas.length'), 1,
-      'también sus etiquetas');
-    eq(await leer(h134.ctx, 'metadatosDeMarcador("' + String(work.children[0].id) + '")'), null,
-      'el id viejo no deja metadatos huérfanos');
 
     const coloresGuardados = JSON.parse(h134.almacen.coloresCarpetas || '{}');
     eq(coloresGuardados[idCarpetaNueva], 'teal', 'el color migrado se persiste');
@@ -8263,185 +8211,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(h140.acciones.removidosArbol.length, 0, 'sin tocar ninguna carpeta');
   }
 
-  console.log('\n== 131. Notas: migran al deshacer y se limpian sin deshacer ==');
-  {
-    const capturarLimpiezas = (sandbox, doc, almacen, arbol) => {
-      const work = arbol.children[0].children[0];
-      almacen.notasMarcadores = JSON.stringify({
-        [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
-        [String(work.children[1].id)]: { etiquetas: [], nota: 'no tocar', t: 6 },
-      });
-      sandbox.__limpiezas = [];
-      sandbox.setTimeout = (fn, ms) => {
-        if (ms === 12000) { sandbox.__limpiezas.push(fn); return 0; }
-        return setTimeout(fn, ms);
-      };
-    };
-    const sembrarArbol = (h) => {
-      const bar = h.arbol.children[0];
-      const work = bar.children[0];
-      bar.children.forEach((c, i) => {
-        c.parentId = bar.id;
-        c.index = i;
-      });
-      work.children.forEach((b, i) => {
-        b.parentId = work.id;
-        b.index = i;
-      });
-      return { bar, work };
-    };
-    const entrarEnWork = async (h, bar, work) => {
-      h.doc.readyState = 'loading';
-      await vm.runInContext('init()', h.ctx);
-      await esperar(40);
-      h.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
-        .find((c) => c.getAttribute('data-carpeta-id') === String(bar.id))
-        .click();
-      await esperar(50);
-      h.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
-        .find((c) => c.getAttribute('data-carpeta-id') === String(work.id))
-        .click();
-      await esperar(50);
-    };
-
-    // A) Deshacer un marcador suelto: su nota viaja al id nuevo.
-    const h141a = await cargar({ antesDeThemeInit: capturarLimpiezas });
-    const { bar: barA, work: workA } = sembrarArbol(h141a);
-    await entrarEnWork(h141a, barA, workA);
-    const idDocA = String(workA.children[0].id);
-
-    const tarjetaA = h141a.doc.getElementById('main-content-grid')
-      .querySelectorAll('.bookmark-card')[0];
-    tarjetaA.focus();
-    tarjetaA.dispatch('keydown', { key: 'Delete' });
-    await esperar(80);
-
-    ok(h141a.acciones.bookmarksRemovidos.map(String).includes(idDocA),
-      'Delete borra el marcador');
-    eq(await leer(h141a.ctx, 'metadatosDeMarcador("' + idDocA + '").nota'), 'leer lunes',
-      'su nota espera durante la ventana de Undo');
-    eq(h141a.sandbox.__limpiezas.length, 1, 'y programa su limpieza diferida');
-
-    h141a.doc.getElementById('undo-boton').click();
-    await esperar(120);
-
-    const creadosA = h141a.acciones.bookmarksCreados;
-    const iA = creadosA.findIndex((c) => c.url === 'https://a.example.com/1');
-    ok(iA !== -1, 'el Undo recrea el marcador');
-    const idNuevoA = 'creado' + (iA + 1);
-    eq(await leer(h141a.ctx, '(metadatosDeMarcador("' + idNuevoA + '") || {}).nota'), 'leer lunes',
-      'y su nota viaja al id nuevo');
-    eq(await leer(h141a.ctx, '((metadatosDeMarcador("' + idNuevoA + '") || {}).etiquetas || []).length'), 1,
-      'con sus etiquetas');
-    eq(await leer(h141a.ctx, 'metadatosDeMarcador("' + idDocA + '")'), null,
-      'el id viejo no conserva la entrada');
-
-    const notasA = JSON.parse(h141a.almacen.notasMarcadores || '{}');
-    eq(notasA[idNuevoA] && notasA[idNuevoA].nota, 'leer lunes', 'la migración se persiste');
-    ok(!(idDocA in notasA), 'sin dejar duplicada la entrada vieja');
-
-    h141a.sandbox.__limpiezas.slice().forEach((fn) => fn());
-    eq(await leer(h141a.ctx, '(metadatosDeMarcador("' + idNuevoA + '") || {}).nota'), 'leer lunes',
-      'la limpieza aplazada no toca lo ya migrado');
-
-    // B) Sin deshacer: la nota del borrado se retira pasado el margen.
-    const h141b = await cargar({ antesDeThemeInit: capturarLimpiezas });
-    const { bar: barB, work: workB } = sembrarArbol(h141b);
-    await entrarEnWork(h141b, barB, workB);
-    const idDocB = String(workB.children[0].id);
-    const idOtroB = String(workB.children[1].id);
-
-    const tarjetaB = h141b.doc.getElementById('main-content-grid')
-      .querySelectorAll('.bookmark-card')[0];
-    tarjetaB.focus();
-    tarjetaB.dispatch('keydown', { key: 'Delete' });
-    await esperar(80);
-
-    eq(await leer(h141b.ctx, '(metadatosDeMarcador("' + idDocB + '") || {}).nota'), 'leer lunes',
-      'antes del margen, la nota sigue ahí');
-    eq(h141b.sandbox.__limpiezas.length, 1, 'con una limpieza programada');
-
-    h141b.sandbox.__limpiezas.slice().forEach((fn) => fn());
-    eq(await leer(h141b.ctx, 'metadatosDeMarcador("' + idDocB + '")'), null,
-      'pasado el margen sin Undo, la nota se retira');
-    ok(!(idDocB in JSON.parse(h141b.almacen.notasMarcadores || '{}')),
-      'y no queda persistida');
-    eq(await leer(h141b.ctx, '(metadatosDeMarcador("' + idOtroB + '") || {}).nota'), 'no tocar',
-      'la nota de otro marcador no se toca');
-    await vm.runInContext('ocultarDeshacer()', h141b.ctx);
-
-    // C) Borrar una carpeta sin deshacer: también se limpian las notas de dentro.
-    const h141c = await cargar({ antesDeThemeInit: capturarLimpiezas });
-    const { bar: barC, work: workC } = sembrarArbol(h141c);
-    const idDocC = String(workC.children[0].id);
-
-    h141c.doc.readyState = 'loading';
-    await vm.runInContext('init()', h141c.ctx);
-    await esperar(40);
-    h141c.doc.getElementById('main-content-grid').querySelectorAll('.folder-card')
-      .find((c) => c.getAttribute('data-carpeta-id') === String(barC.id))
-      .click();
-    await esperar(50);
-
-    const tarjetaWorkC = h141c.doc.getElementById('main-content-grid')
-      .querySelectorAll('.folder-card')
-      .find((c) => c.getAttribute('data-carpeta-id') === String(workC.id));
-    tarjetaWorkC.focus();
-    tarjetaWorkC.dispatch('keydown', { key: 'Delete' });
-    await esperar(80);
-
-    ok(h141c.acciones.removidosArbol.includes(workC.id), 'la carpeta se borró');
-    eq(h141c.sandbox.__limpiezas.length, 1,
-      'y programa la limpieza de las notas de su interior');
-
-    h141c.sandbox.__limpiezas.slice().forEach((fn) => fn());
-    eq(await leer(h141c.ctx, 'metadatosDeMarcador("' + idDocC + '")'), null,
-      'sin Undo, esas notas se retiran');
-    ok(!(idDocC in JSON.parse(h141c.almacen.notasMarcadores || '{}')),
-      'y no quedan persistidas');
-    await vm.runInContext('ocultarDeshacer()', h141c.ctx);
-
-    // D) Doble clic en Undo: la segunda llamada no entra en carrera.
-    const h141d = await cargar();
-    h141d.doc.readyState = 'loading';
-    await vm.runInContext('init()', h141d.ctx);
-    await esperar(40);
-
-    await vm.runInContext(
-      'globalThis.__llamadas = 0; globalThis.__resolverUno = null; globalThis.__resolverDos = null;' +
-      'ofrecerDeshacer("nivel uno", () => { globalThis.__llamadas += 1;' +
-      '  return new Promise((r) => { globalThis.__resolverUno = r; }); });' +
-      'ofrecerDeshacer("nivel dos", () => { globalThis.__llamadas += 10;' +
-      '  return new Promise((r) => { globalThis.__resolverDos = r; }); });',
-      h141d.ctx
-    );
-
-    const enVuelo = vm.runInContext('aplicarDeshacer()', h141d.ctx);
-    await esperar(20);
-    eq(h141d.sandbox.__llamadas, 10, 'el primer clic deshace el nivel de arriba');
-
-    vm.runInContext('aplicarDeshacer()', h141d.ctx);
-    await esperar(20);
-    eq(h141d.sandbox.__llamadas, 10, 'el segundo clic no entra mientras deshace');
-    eq(await leer(h141d.ctx, 'pilaDeshacer.length'), 1, 'el nivel de abajo sigue en la pila');
-
-    h141d.sandbox.__resolverDos();
-    await enVuelo;
-    await esperar(20);
-    const toast141 = h141d.doc.getElementById('undo-toast');
-    ok(!toast141.classList.contains('is-hidden'), 'al terminar, el aviso sigue a la vista');
-    eq(h141d.doc.getElementById('undo-mensaje').textContent, 'nivel uno',
-      'y enseña el siguiente nivel');
-
-    h141d.doc.getElementById('undo-boton').click();
-    await esperar(20);
-    eq(h141d.sandbox.__llamadas, 11, 'ahora sí deshace el nivel que quedaba');
-
-    h141d.sandbox.__resolverUno();
-    await esperar(20);
-    ok(toast141.classList.contains('is-hidden'), 'sin más niveles, el aviso se recoge');
-  }
-
   console.log('\n== 134. Reordenar dentro de la carpeta soltando sobre una tarjeta ==');
   {
     const h134 = await cargar();
@@ -8564,9 +8333,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       almacen.theme = 'sepia';
       almacen.themeAccent = 'teal';
       almacen.coloresCarpetas = JSON.stringify({ [String(work.id)]: 'teal' });
-      almacen.notasMarcadores = JSON.stringify({
-        [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
-      });
       almacen.busquedasGuardadas = JSON.stringify(['ejemplo']);
       almacen.vistaPreferencias = JSON.stringify({
         raiz: { orden: 'az', filtro: 'sin-titulo' },
@@ -8589,7 +8355,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(copia135.tipo, 'bookmarks-dashboard-ajustes', 'la copia lleva su tipo');
     eq(copia135.apariencia.tema, 'sepia', 'con el tema en uso');
     eq(copia135.colores[idWork135a], 'teal', 'con los colores de carpeta');
-    eq(copia135.notas[idDoc135a].nota, 'leer lunes', 'con las notas');
     eq(copia135.busquedasGuardadas.join(','), 'ejemplo', 'y con las búsquedas guardadas');
     eq(copia135.vista.raiz.orden, 'az', 'y las preferencias de vista');
     eq(copia135.preferenciasUi.densidad, 'compacta', 'y las de interfaz');
@@ -8608,8 +8373,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(importado135, true, 'la copia válida se importa');
     eq(await leer(h135b.ctx, 'colorDeCarpeta("' + idWork135a + '")'), 'teal',
       'y el color queda aplicado');
-    eq(await leer(h135b.ctx, 'metadatosDeMarcador("' + idDoc135a + '").nota'), 'leer lunes',
-      'y la nota también');
     eq(await leer(h135b.ctx, 'apariencia.tema'), 'sepia', 'el tema se aplica en vivo');
     eq(await leer(h135b.ctx, 'preferenciasUi.densidad'), 'compacta',
       'y la densidad también');
@@ -8631,10 +8394,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       version: 1,
       apariencia: { tema: 'no-existe', acento: 'teal', velo: 'basura' },
       colores: { x: 'rojo', y: 'blue', '': 'teal' },
-      notas: {
-        a: { etiquetas: [' Ok ', 'ok', ''], nota: '  hola  ', t: 'no-numero' },
-        b: { etiquetas: [], nota: '   ' },
-      },
       busquedasGuardadas: ['uno dos', 'x', 42],
       preferenciasUi: { densidad: 'media', rejilla: 'grande' },
     });
@@ -8644,12 +8403,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(typeof sucia135.ajustes.apariencia.velo, 'number', 'el velo basura cae a un número');
     eq(JSON.stringify(sucia135.ajustes.colores), JSON.stringify({ y: 'blue' }),
       'sólo quedan colores de verdad');
-    eq(Object.keys(sucia135.ajustes.notas).join(','), 'a',
-      'la nota vacía no entra');
-    eq(sucia135.ajustes.notas.a.nota, 'hola', 'la nota se recorta');
-    eq(sucia135.ajustes.notas.a.etiquetas.join(','), 'Ok',
-      'etiquetas limpias y sin duplicar mayúsculas');
-    eq(sucia135.ajustes.notas.a.t, 0, 'y el tiempo inválido a 0');
     eq(sucia135.ajustes.busquedasGuardadas.length, 1,
       'las búsquedas inútiles se filtran');
     eq(sucia135.ajustes.preferenciasUi.densidad, undefined,
@@ -8866,7 +8619,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       .map((m) => m[1]);
     eq(
       scriptsIndex.join(','),
-      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,notas.js,app.js',
+      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,utilidades.js,app.js',
       'los scripts inmediatos de index.html van en el orden esperado'
     );
 
@@ -9085,15 +8838,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       await esperar(50);
     };
 
-    // A) Un marcador con nota: pasa la limpieza diferida y aun así vuelve con su nota.
-    const h133a = await cargar({
-      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
-        const work = arbol.children[0].children[0];
-        almacen.notasMarcadores = JSON.stringify({
-          [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
-        });
-      },
-    });
+    // A) Un marcador borrado vuelve desde la papelera histórica.
+    const h133a = await cargar();
     const { bar: barA, work: workA } = sembrar133(h133a);
     await entrar133(h133a);
     await clicEnWork133(h133a, barA, workA);
@@ -9110,11 +8856,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(await leer(h133a.ctx, '(async () => (await listarPapelera())[0].tipo)()'), 'marcadores',
       'de tipo marcadores');
 
-    // Pasa el margen del Undo: la limpieza diferida retira la nota viva…
-    await vm.runInContext('limpiarMetadatosHuerfanos(["' + idDocA133 + '"])', h133a.ctx);
-    eq(await leer(h133a.ctx, 'metadatosDeMarcador("' + idDocA133 + '")'), null,
-      'y la entrada viva ya no está');
-
     await vm.runInContext('abrirPapelera()', h133a.ctx);
     await esperar(40);
     const modal133 = h133a.doc.getElementById('papelera-modal');
@@ -9128,9 +8869,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const creados133a = h133a.acciones.bookmarksCreados;
     const i133a = creados133a.findIndex((c) => c.url === 'https://a.example.com/1');
     ok(i133a !== -1, 'al restaurar, el marcador vuelve a crearse');
-    const idNuevo133a = 'creado' + (i133a + 1);
-    eq(await leer(h133a.ctx, '(metadatosDeMarcador("' + idNuevo133a + '") || {}).nota'),
-      'leer lunes', 'y su nota vuelve desde la foto de la papelera');
     eq(await leer(h133a.ctx, '(async () => (await listarPapelera()).length)()'), 0,
       'la entrada sale de la papelera al restaurarla');
 
@@ -9153,14 +8891,11 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(await leer(h133b.ctx, '(async () => (await listarPapelera()).length)()'), 0,
       'al deshacer con el aviso, la entrada se retira');
 
-    // C) Una carpeta con color y notas dentro: todo vuelve tras la limpieza.
+    // C) Una carpeta con color: vuelve tras la limpieza de colores.
     const h133c = await cargar({
       antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
         const work = arbol.children[0].children[0];
         almacen.coloresCarpetas = JSON.stringify({ [String(work.id)]: 'teal' });
-        almacen.notasMarcadores = JSON.stringify({
-          [String(work.children[0].id)]: { etiquetas: ['docs'], nota: 'leer lunes', t: 5 },
-        });
       },
     });
     const { bar: barC, work: workC } = sembrar133(h133c);
@@ -9183,8 +8918,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'de tipo carpeta');
 
     await vm.runInContext(
-      'limpiarColoresHuerfanos(["' + String(workC.id) + '"]);' +
-      'limpiarMetadatosHuerfanos(["' + String(workC.children[0].id) + '"])',
+      'limpiarColoresHuerfanos(["' + String(workC.id) + '"])',
       h133c.ctx
     );
     eq(await leer(h133c.ctx, 'colorDeCarpeta("' + String(workC.id) + '")'), '',
@@ -9201,9 +8935,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     ok(iWork133 !== -1 && iDoc133 !== -1, 'la carpeta y su marcador vuelven');
     eq(await leer(h133c.ctx, 'colorDeCarpeta("creado' + (iWork133 + 1) + '")'), 'teal',
       'y la carpeta recuperada conserva su color');
-    eq(await leer(h133c.ctx,
-      '(metadatosDeMarcador("creado' + (iDoc133 + 1) + '") || {}).nota'), 'leer lunes',
-      'y el marcador, su nota');
     eq(await leer(h133c.ctx, '(async () => (await listarPapelera()).length)()'), 0,
       'sin entradas al terminar');
 
@@ -9499,116 +9230,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'el traslado queda para elegir otro destino');
   }
 
-  console.log('\n== 142. Sincronización de notas por trozos ==');
-  {
-    const instalarStoreSync = (permiso, store) => (sandbox) => {
-      sandbox.__syncStore = store || {};
-      sandbox.__syncSets = [];
-      sandbox.__permisoSync = permiso;
-      sandbox.chrome.storage = {
-        sync: {
-          set: (obj, cb) => {
-            sandbox.__syncSets.push(obj);
-            Object.assign(sandbox.__syncStore, obj);
-            if (cb) cb();
-          },
-          get: (claves, cb) => {
-            if (cb) cb(claves === null ? { ...sandbox.__syncStore } : { ajustesSync: sandbox.__syncStore.ajustesSync || null });
-          },
-          remove: (keys, cb) => {
-            (Array.isArray(keys) ? keys : [keys]).forEach((k) => { delete sandbox.__syncStore[k]; });
-            if (cb) cb();
-          },
-        },
-      };
-      sandbox.chrome.permissions = {
-        contains: (q, cb) => cb(!!sandbox.__permisoSync),
-        request: (q, cb) => { sandbox.__permisoSync = true; cb(true); },
-        remove: (q, cb) => { sandbox.__permisoSync = false; cb(true); },
-      };
-    };
-
-    // A) Activar la sincronización sube las notas troceadas bajo ajustesSyncNotas0.
-    const h142a = await cargar({
-      antesDeThemeInit: (sandbox, doc, almacen) => {
-        almacen.notasMarcadores = JSON.stringify({
-          nota1: { etiquetas: ['docs'], nota: 'hola mundo', t: 5 },
-        });
-        instalarStoreSync(false, {})(sandbox);
-      },
-    });
-    h142a.doc.readyState = 'loading';
-    await vm.runInContext('init()', h142a.ctx);
-    await esperar(40);
-
-    h142a.doc.getElementById('sync-activar').click();
-    await esperar(120);
-
-    const storeA142 = h142a.sandbox.__syncStore;
-    ok(storeA142.ajustesSync && storeA142.ajustesSync.notasSync.trozos === 1,
-      'el pago principal anuncia 1 trozo de notas');
-    eq(
-      (storeA142.ajustesSyncNotas0 || []).find((t) => t[0] === 'nota1')[2],
-      'hola mundo',
-      'y el trozo lleva la nota (formato tupla)'
-    );
-
-    // B) Otro equipo con ese almacén aplicado al arrancar recupera la nota.
-    const h142b = await cargar({
-      antesDeThemeInit: (sandbox) =>
-        instalarStoreSync(true, { ...storeA142 })(sandbox),
-    });
-    h142b.doc.readyState = 'loading';
-    await vm.runInContext('init()', h142b.ctx);
-    await esperar(150);
-    eq(await leer(h142b.ctx, 'metadatosDeMarcador("nota1").nota'), 'hola mundo',
-      'el otro equipo recibe la nota al arrancar');
-    eq(h142b.sandbox.__syncSets.length, 0, 'sin volverla a subir al aplicarla');
-
-    // C) Muchas notas: varios trozos, cada uno bajo la cuota por ítem.
-    const muchas142 = {};
-    for (let i = 0; i < 60; i++) {
-      muchas142['n' + i] = { etiquetas: ['t' + i], nota: 'x'.repeat(200), t: i };
-    }
-    const h142c = await cargar({
-      antesDeThemeInit: (sandbox, doc, almacen) => {
-        almacen.notasMarcadores = JSON.stringify(muchas142);
-        instalarStoreSync(false, {})(sandbox);
-      },
-    });
-    h142c.doc.readyState = 'loading';
-    await vm.runInContext('init()', h142c.ctx);
-    await esperar(40);
-    h142c.doc.getElementById('sync-activar').click();
-    await esperar(150);
-
-    const claves142 = Object.keys(h142c.sandbox.__syncStore)
-      .filter((k) => k.startsWith('ajustesSyncNotas'));
-    ok(claves142.length >= 2, '60 notas largas se parten en varios trozos (' + claves142.length + ')');
-    ok(
-      claves142.every((k) =>
-        Buffer.byteLength(JSON.stringify(h142c.sandbox.__syncStore[k]), 'utf8') <= 8192
-      ),
-      'cada trozo cabe en la cuota por ítem (8 KB)'
-    );
-    eq(
-      claves142.reduce((n, k) => n + Object.keys(h142c.sandbox.__syncStore[k]).length, 0),
-      60,
-      'y entre todos llevan las 60 notas'
-    );
-
-    // D) Sin permiso, guardar una nota no escribe nada remoto.
-    const h142d = await cargar({
-      antesDeThemeInit: (sandbox) => instalarStoreSync(false, {})(sandbox),
-    });
-    h142d.doc.readyState = 'loading';
-    await vm.runInContext('init()', h142d.ctx);
-    await esperar(40);
-    await vm.runInContext('guardarMetadatosDeMarcador("zz", ["t"], "hola")', h142d.ctx);
-    await esperar(700);
-    eq(h142d.sandbox.__syncSets.length, 0, 'sin permiso la nota no se sincroniza');
-  }
-
   console.log('\n== 143. Carga diferida: los módulos llegan al primer uso ==');
   {
     // El mock no ejecuta <script src>: la prueba simula al navegador leyendo
@@ -9708,62 +9329,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'al llegar salud.js, el panel se abre');
   }
 
-  console.log('\n== 144. Cuota de sync: lo que no cabe se dice en el botón ==');
-  {
-    const muchas144 = {};
-    for (let i = 0; i < 500; i++) {
-      muchas144['n' + i] = { etiquetas: [], nota: 'x'.repeat(200), t: i };
-    }
-    const h144 = await cargar({
-      antesDeThemeInit: (sandbox, doc, almacen) => {
-        almacen.notasMarcadores = JSON.stringify(muchas144);
-        sandbox.__syncStore = {};
-        sandbox.__permisoSync = false;
-        sandbox.chrome.storage = {
-          sync: {
-            set: (obj, cb) => {
-              Object.assign(sandbox.__syncStore, obj);
-              if (cb) cb();
-            },
-            get: (claves, cb) => {
-              if (cb) cb(claves === null ? { ...sandbox.__syncStore } : { ajustesSync: sandbox.__syncStore.ajustesSync || null });
-            },
-            remove: (keys, cb) => {
-              (Array.isArray(keys) ? keys : [keys]).forEach((k) => { delete sandbox.__syncStore[k]; });
-              if (cb) cb();
-            },
-          },
-        };
-        sandbox.chrome.permissions = {
-          contains: (q, cb) => cb(!!sandbox.__permisoSync),
-          request: (q, cb) => { sandbox.__permisoSync = true; cb(true); },
-          remove: (q, cb) => { sandbox.__permisoSync = false; cb(true); },
-        };
-      },
-    });
-    h144.doc.readyState = 'loading';
-    await vm.runInContext('init()', h144.ctx);
-    await esperar(40);
-
-    h144.doc.getElementById('sync-activar').click();
-    await esperar(150);
-
-    const store144 = h144.sandbox.__syncStore;
-    eq(store144.ajustesSync.notasSync.trozos, 12, 'se llega al tope de 12 trozos');
-    const claves144 = Object.keys(store144).filter((k) => k.startsWith('ajustesSyncNotas'));
-    const sincronizadas144 = claves144.reduce(
-      (n, k) => n + Object.keys(store144[k]).length,
-      0
-    );
-    ok(sincronizadas144 < 500 && sincronizadas144 > 0,
-      'no caben las 500: viajan las ' + sincronizadas144 + ' más recientes');
-    const boton144 = h144.doc.getElementById('sync-activar');
-    ok(/notes not synced/.test(boton144.textContent),
-      'y el botón lo dice: ' + boton144.textContent);
-    ok(boton144.title.includes('only on this device'),
-      'con el motivo en el title');
-  }
-
   console.log('\n== 145. El motor de enlaces también llega al primer uso ==');
   {
     const simular145 = (h, nombre, ruta) => {
@@ -9815,56 +9380,6 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
 
   console.log('\n== 146. Auditoría: trozos parciales y despertar sin ayudante ==');
   {
-    // A) Si falta un trozo de notas declarado, no se aplican (no se borran las locales).
-    const store146 = {
-      ajustesSync: {
-        version: 1,
-        guardadoEn: 9999999999999,
-        apariencia: { tema: 'sepia', acento: 'teal', fondo: 'ninguno', velo: 0.5 },
-        preferenciasUi: { densidad: 'compacta', rejilla: 'normal', enlaces: 'nueva' },
-        colores: {},
-        notasSync: { trozos: 2 },
-      },
-      ajustesSyncNotas0: { remoto1: { etiquetas: [], nota: 'remota', t: 9 } },
-      // Falta ajustesSyncNotas1 a propósito.
-    };
-    const h146a = await cargar({
-      antesDeThemeInit: (sandbox, doc, almacen) => {
-        almacen.notasMarcadores = JSON.stringify({
-          local1: { etiquetas: [], nota: 'mi nota local', t: 1 },
-        });
-        sandbox.__syncStore = store146;
-        sandbox.__permisoSync = true;
-        sandbox.chrome.storage = {
-          sync: {
-            set: (obj, cb) => {
-              Object.assign(sandbox.__syncStore, obj);
-              if (cb) cb();
-            },
-            get: (claves, cb) => {
-              if (cb) cb(claves === null ? { ...sandbox.__syncStore } : { ajustesSync: sandbox.__syncStore.ajustesSync || null });
-            },
-            remove: (keys, cb) => {
-              (Array.isArray(keys) ? keys : [keys]).forEach((k) => { delete sandbox.__syncStore[k]; });
-              if (cb) cb();
-            },
-          },
-        };
-        sandbox.chrome.permissions = {
-          contains: (q, cb) => cb(true),
-          request: (q, cb) => cb(true),
-          remove: (q, cb) => cb(true),
-        };
-      },
-    });
-    h146a.doc.readyState = 'loading';
-    await vm.runInContext('init()', h146a.ctx);
-    await esperar(120);
-    eq(await leer(h146a.ctx, 'metadatosDeMarcador("local1").nota'), 'mi nota local',
-      'con un trozo ausente, las notas locales no se reemplazan');
-    eq(await leer(h146a.ctx, 'metadatosDeMarcador("remoto1")'), null,
-      'y el trozo suelto no se aplica a medias');
-
     // B) despertarImportacion sin el ayudante cargado: no rompe ni se consume.
     const h146b = await cargar({ sinDiferidos: true });
     h146b.doc.readyState = 'loading';
@@ -9918,15 +9433,16 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
         title: '=HYPERLINK("http://malicioso.example","clic")',
         url: 'https://a.example.com/',
         folder: '+Carpeta',
-        tags: '@etiqueta',
-        note: '-2+2+cmd',
+      },
+      {
+        title: '@etiqueta',
+        url: '-2+2+cmd',
+        folder: '\t=con-tab',
       },
       {
         title: 'Normal',
         url: 'https://b.example.com/',
         folder: 'f',
-        tags: '',
-        note: '\t=con-tab',
       },
     ]);
 
@@ -10117,6 +9633,69 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
         fs.rmSync(tmp148, { recursive: true, force: true });
       }
     }
+  }
+
+  console.log('\n== 150. Papelera: una restauración parcial conserva lo pendiente ==');
+  {
+    const h150 = await cargar();
+    const bar150 = h150.arbol.children[0];
+    const work150 = bar150.children[0];
+    bar150.children.forEach((c, i) => {
+      c.parentId = bar150.id;
+      c.index = i;
+    });
+    work150.children.forEach((b, i) => {
+      b.parentId = work150.id;
+      b.index = i;
+    });
+    h150.doc.readyState = 'loading';
+    await vm.runInContext('init()', h150.ctx);
+    await esperar(40);
+
+    const desc150 = work150.children.slice(0, 2).map((b) => ({
+      id: String(b.id),
+      parentId: work150.id,
+      index: b.index,
+      title: b.title || '',
+      url: b.url || '',
+    }));
+    const id150 = await vm.runInContext('registrarEnPapelera', h150.ctx)({
+      tipo: 'marcadores',
+      titulo: 'Doc A, Doc B',
+      descriptores: desc150,
+    });
+    eq(await leer(h150.ctx, '(async () => (await listarPapelera()).length)()'), 1,
+      'la entrada de papelera existe antes de restaurar');
+
+    // Uno de los dos falla al recrearse (p. ej. la carpeta dejó de aceptar).
+    const crear150 = h150.chrome.bookmarks.create;
+    h150.chrome.bookmarks.create = (opts) =>
+      opts && opts.url === 'https://b.example.com/2'
+        ? Promise.reject(new Error('fallo simulado'))
+        : crear150(opts);
+
+    const entrada150 = await leer(h150.ctx, '(async () => (await listarPapelera())[0])()');
+    const resultado150 = await vm.runInContext('restaurarDesdePapelera', h150.ctx)(entrada150);
+    await esperar(60);
+    eq(resultado150, 'ok', 'con éxito parcial devuelve ok igualmente');
+    eq(h150.acciones.bookmarksCreados.length, 1, 'solo se crea el marcador que no falla');
+    eq(h150.acciones.bookmarksCreados[0].url, 'https://a.example.com/1',
+      'el restaurado es el primero');
+
+    const restantes150 = await leer(h150.ctx, '(async () => await listarPapelera())()');
+    eq(restantes150.length, 1, 'la entrada se conserva con lo no restaurado (sin duplicar)');
+    eq(restantes150[0].id, id150, 'y con el mismo id');
+    eq(restantes150[0].descriptores.length, 1, 'solo queda el descriptor pendiente');
+    eq(restantes150[0].descriptores[0].url, 'https://b.example.com/2',
+      'que es precisamente el que falló');
+
+    // Al reintentarlo sin el fallo, se restaura y la papelera queda vacía.
+    h150.chrome.bookmarks.create = crear150;
+    const resultado150b = await vm.runInContext('restaurarDesdePapelera', h150.ctx)(restantes150[0]);
+    await esperar(60);
+    eq(resultado150b, 'ok', 'el reintento también devuelve ok');
+    eq(await leer(h150.ctx, '(async () => (await listarPapelera()).length)()'), 0,
+      'al completarse, la entrada sale de la papelera');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

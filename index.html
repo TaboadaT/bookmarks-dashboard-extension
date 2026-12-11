@@ -41,7 +41,7 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="search-icon" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
                 <input type="text" id="search-input" class="header-search-input"
                        placeholder="Search bookmarks..." autocomplete="off" list="search-recientes"
-                       title="Operators: site:example.com · folder:name · is:untitled · has:broken · tag:name · note:text"
+                       title="Operators: site:example.com · folder:name · is:untitled · has:broken"
                        role="combobox" aria-expanded="false" aria-controls="search-results"
                        aria-haspopup="listbox" aria-autocomplete="list" aria-label="Search bookmarks">
                 <button type="button" id="search-save" class="search-save"
@@ -560,45 +560,6 @@
     </div>
 
     <!--
-      Nota y etiquetas de un marcador. Todo se guarda en este equipo
-      (localStorage) y no se envía a ningún sitio.
-    -->
-    <div class="ap-modal-backdrop is-hidden" id="nota-modal" role="dialog" aria-modal="true"
-         aria-labelledby="nota-modal-title">
-        <div class="ap-modal">
-            <div class="ap-modal-head">
-                <div class="ap-modal-titulos">
-                    <h2 class="ap-modal-title" id="nota-modal-title">Note and tags</h2>
-                    <p class="ap-modal-sub" id="nota-modal-sub">Only on this computer</p>
-                </div>
-                <button type="button" class="ap-modal-cerrar" id="nota-modal-cerrar" aria-label="Close">×</button>
-            </div>
-            <div class="ap-modal-body">
-                <p class="nota-marcador" id="nota-marcador-titulo"></p>
-                <p class="nota-url" id="nota-marcador-url"></p>
-
-                <label class="ap-etiqueta" for="nota-etiquetas">Tags</label>
-                <input type="text" id="nota-etiquetas" class="nota-campo" autocomplete="off"
-                       placeholder="trabajo, recetas, leer" aria-label="Tags, separated by commas">
-
-                <label class="ap-etiqueta" for="nota-texto">Note</label>
-                <textarea id="nota-texto" class="nota-campo" rows="4"
-                          placeholder="Why you saved it, what to do with it…"
-                          aria-label="Note for this bookmark"></textarea>
-
-                <p class="ap-ayuda">Kept on this computer only. It never leaves the extension.</p>
-                <p class="ap-aviso is-hidden" id="nota-aviso" role="status" aria-live="polite"></p>
-
-                <div class="ap-acciones">
-                    <button type="button" class="ext-accion" id="nota-borrar">Remove note</button>
-                    <button type="button" class="ext-accion" id="nota-cancelar">Cancel</button>
-                    <button type="button" class="ext-accion is-principal" id="nota-guardar">Save</button>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!--
       Atajos de teclado: la lista se rellena desde app.js (ATAJOS), que es
       donde viven los manejadores. Abrir con el comando "Keyboard shortcuts"
       de la paleta (Ctrl/Cmd+K).
@@ -791,7 +752,7 @@
     <script src="bookmarks-import.js"></script>
     <script src="link-check.js"></script>
     <script src="deshacer.js"></script>
-    <script src="notas.js"></script>
+    <script src="utilidades.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

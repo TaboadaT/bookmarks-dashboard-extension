@@ -686,7 +686,7 @@ apuntando a la carpeta anterior.
 - **Scripts clásicos por sección** (orden fijo en `index.html` y en el arnés):
   `theme-init.js` (arranque de apariencia, bloqueante), `bookmarks-import.js`
   (parsers puros), `link-check.js` (comprobación de enlaces), `deshacer.js`
-  (pila de Undo) y `notas.js` (notas, exportación, búsquedas guardadas,
+  (pila de Undo) y `utilidades.js` (exportación, búsquedas guardadas,
   títulos y colores —se usa al pintar, por eso va en cabeza—) se cargan como
   `<script>` fijo antes de `app.js`;
   `papelera.js` (historial de borrados), `ayudante.js` (protocolo nativo),
@@ -1074,7 +1074,7 @@ cosas y recupera las dos), con el aviso pasando al siguiente pendiente. Un
 doble clic no deshace dos niveles a la vez: mientras una restauración está en
 vuelo, el botón no acepta otra. Si la ventana de Undo caduca, nada se pierde
 tampoco: todo lo borrado queda **30 días en la papelera** (botón **Trash** de la
-cabecera o comando de la paleta), con sus notas y colores fotografiados, y se
+cabecera o comando de la paleta), con los colores fotografiados, y se
 puede restaurar desde ahí o borrar para siempre —y si la carpeta original ya
 no existe, restaura en la raíz avisándolo—. No hay permiso nuevo:
 `bookmarks` ya estaba concedido.
@@ -1130,8 +1130,8 @@ grupos de duplicados y enlaces rotos de la última comprobación. Incluye atajos
 cada 1.000 nodos, como el explorador de duplicados.
 
 **Búsqueda con operadores.** Además del texto libre, el buscador entiende
-`site:ejemplo.com`, `folder:nombre`, `is:untitled`, `has:broken`, `tag:etiqueta`
-y `note:texto`; se pueden combinar (`react site:github.com`). Un operador
+`site:ejemplo.com`, `folder:nombre`, `is:untitled` y `has:broken`; se pueden
+combinar (`react site:github.com`). Un operador
 desconocido se busca como texto. Las consultas lanzadas con Enter quedan en un
 `datalist` de recientes (máximo 8) y se ofrecen al enfocar el cuadro. Con sólo
 operadores, se recorre el árbol de marcadores en vez de pedirle a Chrome un texto
@@ -1155,16 +1155,6 @@ título el dominio (sin `www.`) de cada marcador sin nombre, en tandas de 8 y co
 **Búsquedas guardadas.** La **☆** junto al buscador guarda la consulta actual
 (hasta 10, sin duplicados). Aparecen en la paleta como `Search: …` y hay un
 comando para borrarlas. Se combinan con los operadores (`site:`, `folder:`…).
-
-**Notas y etiquetas.** Cada tarjeta tiene un botón **✎** que abre un editor de
-etiquetas (separadas por comas) y nota libre. Todo se guarda en `localStorage`
-(`notasMarcadores`, máximo 2.000 marcadores; 10 etiquetas y 1.000 caracteres por
-nota) y se muestra en la tarjeta: hasta 3 etiquetas y una marca ✎. No sale del
-equipo. Los operadores `tag:algo` y `note:texto` buscan en esos metadatos, y la
-exportación CSV/Markdown los incluye. Al **deshacer un borrado** (de un
-marcador suelto, de la selección, de enlaces rotos o duplicados, o de una
-carpeta entera) la nota sigue al marcador recreado a su id nuevo; y si no se
-deshace, se retira pasada la ventana de Undo, igual que los colores.
 
 **Mover arrastrando.** Arrastra una **tarjeta de marcador** a una carpeta de la
 rejilla o a un nodo del árbol para moverla con `chrome.bookmarks.move`. El
@@ -1199,12 +1189,14 @@ la tecla `Delete` sobre una tarjeta enfocada borra esa; ambos con aviso y
 **papelera histórica** (30 días, en IndexedDB) conserva lo borrado —marcadores
 sueltos, de la selección, de enlaces rotos y duplicados, y carpetas enteras con
 su subárbol— para restaurarlo desde el botón **Trash** de la cabecera o desde la
-paleta, devolviendo también notas y colores desde la foto guardada al borrar.
+paleta, devolviendo también los colores desde la foto guardada al borrar. Si
+al restaurarla una parte no puede recrearse, lo pendiente se queda en la
+misma entrada de la papelera, listo para reintentarlo otro día.
 Vaciarla pide dos clics. Sobre una **carpeta** (tarjeta o
 nodo del árbol), `Delete` borra con `removeTree` la carpeta entera —subcarpetas
 y marcadores— y el aviso dice cuántos marcadores se llevó; **Undo** vuelve a
 crear el subárbol en su carpeta e índice originales **y conserva el color de la
-carpeta y las notas/etiquetas de sus marcadores**: Chrome asigna ids nuevos al
+carpeta**: Chrome asigna ids nuevos al
 recrear, así que el panel los migra del id viejo al nuevo en vez de perderlos
 (sin migrar, además, las entradas viejas quedarían huérfanas en
 `localStorage`). Si la carpeta contenedora desapareció entretanto (borrada en
@@ -1216,9 +1208,10 @@ panel avisa y no llama a la API) ni se mueven arrastrándolas. El aviso y su
 salvo (un solo golpe de tecla no borra las dos cosas a la vez); un doble
 `Delete` rápido tampoco lanza dos borrados en carrera. Con una tarjeta
 enfocada:
-`N` abre su nota, `M` entra en selección con esa tarjeta y lleva el foco al
+`M` entra en selección con esa tarjeta y lleva el foco al
 desplegable de destino, `Delete` borra con Undo y `Alt+↑/↓` lo reordena en su
-carpeta (el foco sigue a la tarjeta recolocada). Sobre una **carpeta**
+carpeta (el foco sigue a la tarjeta recolocada). En **modo selección**,
+`Espacio` marca o desmarca la tarjeta enfocada. Sobre una **carpeta**
 enfocada (tarjeta o nodo del árbol), `M` hace lo mismo con la carpeta: la barra
 anuncia «1 folder selected» y su botón **Move** la lleva al destino elegido con
 el mismo Undo (las permanentes se niegan con aviso, como al arrastrar). El comando **Keyboard
@@ -1226,19 +1219,15 @@ shortcuts…** de la paleta lista todos los atajos en un panel.
 
 **Copia de ajustes y sincronización.** En Apariencia, **Export settings**
 descarga un JSON con apariencia (incluida tu foto), densidad, preferencias de
-vista, colores de carpeta, notas/etiquetas y búsquedas guardadas; **Import
+vista, colores de carpeta y búsquedas guardadas; **Import
 settings…** lo restaura en otro equipo *saneando cada campo* con los mismos
-validadores del arranque (un fichero a mano no puede colar un tema inexistente
-ni notas sobre los topes) y *reemplazando* notas, colores y búsquedas. Y el
+validadores del arranque (un fichero a mano no puede colar un tema inexistente)
+y *reemplazando* colores y búsquedas; el campo de notas de una copia antigua
+se ignora al importar. Y el
 botón **Sync settings** activa —pidiendo el permiso `storage` en ese clic, la
 instalación sigue sin aviso de permisos— la sincronización entre equipos de
-apariencia (sin la foto), preferencias, vista, colores y **notas**, vía
-`chrome.storage.sync`: las notas viajan troceadas en claves
-`ajustesSyncNotas0..N` de ≤ 6 KB en formato tupla denso (las más recientes
-primero; lo que no cabe
-en la cuota de 100 KB no se sincroniza y queda local/exportable —y el propio
-botón lo dice, «212 notes not synced»—), gana lo más
-reciente y aplicarlo no lo vuelve a subir.
+apariencia (sin la foto), preferencias, vista y colores, vía
+`chrome.storage.sync`: gana lo más reciente y aplicarlo no lo vuelve a subir.
 
 ## Versionado
 
@@ -1524,7 +1513,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **149 secciones y 1568 comprobaciones**, todas
+Al final imprime el total: hoy son **147 secciones y 1517 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1545,7 +1534,7 @@ reintroducir:
 | Las carpetas permanentes de Chrome no se intentan borrar | Que `Delete` en *Bookmarks bar* acabe en un error de la API. |
 | La papelera de la cabecera acepta marcadores y carpetas | Que soltar fuera de una carpeta no haga nada. |
 | En modo selección, `Delete` no borra carpetas | Que una sola tecla borre la carpeta enfocada **y** toda la selección de golpe. |
-| El Undo de carpeta migra color y notas al id nuevo | Que la carpeta recuperada salga sin color y sus marcadores sin nota, con entradas huérfanas en `localStorage`. |
+| El Undo de carpeta migra su color al id nuevo | Que la carpeta recuperada salga sin color, con la entrada vieja huérfana en `localStorage`. |
 | El respaldo sin `getSubTree` también captura y deshace | Que el camino de respaldo (`getTree` + recorrido) reviente sin haberse probado nunca. |
 | Undo con el padre desaparecido avisa y no crea nada | Que el subárbol se pierda en silencio porque la carpeta contenedora ya no existe. |
 | Una carpeta permanente no se intenta mover | Que arrastrar *Bookmarks bar* acabe en el error genérico de `bookmarks.move`. |
@@ -1556,9 +1545,8 @@ reintroducir:
 | Al arrancar se barren los colores de ids muertos | Que lo que dejó una página cerrada viva en `localStorage` para siempre. |
 | Una carpeta permanente ni siquiera arrastran | Que el arrastre empiece y acabe en el rechazo (o el error) de `bookmarks.move`. |
 | La papelera explica el camino de teclado | Que un elemento `role="button"` no diga nada al activarse, o que en selección `Delete` no mande la barra. |
-| El Undo de un marcador suelto migra su nota | Que deshacer el borrado devuelva el marcador sin nota, en los tres caminos (`borrar`, rotos y duplicados). |
-| La limpieza de notas espera a la ventana de Undo | Que la nota se retire antes de poder migrarla, o que sin deshacer quede huérfana hasta el tope de 2.000. |
-| La limpieza de notas no pisa lo ya migrado | Que deshacer y limpiar compitan por la misma entrada y la nota migrada desaparezca. |
+| Las notas y etiquetas ya no existen, ni su clave | Que vuelva un editor sin uso, o que la clave `notasMarcadores` quede ocupando `localStorage` para siempre. |
+| Espacio marca en modo selección | Que sobre la tarjeta enfocada el espacio solo haga scroll en vez de marcar, como Enter dispara el clic en un `<a>`. |
 | Un doble clic en Undo no deshace dos veces a la vez | Que dos niveles se restauren entrelazados con el botón aceptando otra llamada en vuelo. |
 | `foldersMap` poblado en modo demo | Subcarpetas con `?` en lugar de su recuento. |
 | Apertura con Ctrl+clic / clic medio / Enter | Pestañas `about:blank` en marcadores `chrome://`. |
@@ -1607,12 +1595,13 @@ reintroducir:
 | Sin ayudante, el botón enseña la instalación única | Que abra un selector de carpetas o falle en silencio. |
 | Con la marca de «ya funcionó», la detección se reanuda sola al abrir | Que haya que tocar la sección para que se reescanee tras la caché. |
 | Un host con versión vieja se anuncia y enseña a actualizarlo | Que un protocolo desfasado se enseñe como «active» sin más. |
-| La papelera conserva 30 días y restaura notas y colores | Que pasado el Undo de 10 s un borrado sea imposible de recuperar. |
+| La papelera conserva 30 días y restaura colores | Que pasado el Undo de 10 s un borrado sea imposible de recuperar. |
+| Una restauración parcial conserva lo pendiente | Que lo que falló al recrearse se pierda, o que la entrada se duplique al reintentarlo. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |
-| La copia de ajustes se sana campo a campo al importar | Que un fichero a mano cuele un tema inexistente o notas sin tope. |
-| La copia importada reemplaza notas/colores y se persiste | Que restaurar un respaldo fusione duplicados en vez de dejar el equipo como estaba. |
+| La copia de ajustes se sana campo a campo al importar | Que un fichero a mano cuele un tema inexistente. |
+| La copia importada reemplaza colores/búsquedas y se persiste | Que restaurar un respaldo fusione duplicados en vez de dejar el equipo como estaba. |
 | La sincronización es opcional y sin bucle | Que se pida `storage` al instalar, o que aplicar lo remoto lo vuelva a subir. |
 | La búsqueda local exige cada token y ordena por título | Que «doc a» no encuentre nada o que el orden sea arbitrario. |
 | El resaltado no distingue acentos y conserva el texto | Que «configuracion» no marque «Configuración» o que el texto se altere. |
@@ -1624,15 +1613,13 @@ reintroducir:
 | Las secciones viven en scripts clásicos separados | Que `app.js` siga creciendo como monolito sin fronteras claras entre secciones. |
 | El cableado y la apertura de diálogos van por un helper común | Que cada modal reinvente foco/`Escape`/fondo con diferencias por descuido. |
 | `M` sobre una carpeta la mueve desde la barra de selección | Que mover carpetas sin ratón sea imposible pese a que los marcadores sí pueden. |
-| Las notas se sincronizan troceadas bajo la cuota por ítem | Que las notas queden fuera del sync o que un trozo supere los 8 KB y Chrome lo rechace. |
-| El botón de sync dice cuántas notas no caben | Que la cuota se trague notas en silencio. |
+
 | Alt+↑/↓ reordena la tarjeta enfocada y el foco la sigue | Que reordenar sea solo de ratón, y que cada salto pierda el foco. |
 | La papelera cae a la raíz si el padre ya no existe | Que restaurar falle en seco pudiendo aterrizar en Bookmarks bar. |
 | El instalador escribe en una ruta estable fuera del repo | Que mover la carpeta de la extensión rompa el registro del ayudante. |
 | El empaquetado excluye suite y artefactos generados | Que el zip lleve tests o el manifiesto de este equipo a otra máquina. |
 | El CSV neutraliza fórmulas al inicio de celda | Que un título importado ejecute una fórmula al abrir la exportación en una hoja de cálculo. |
 | El motor de enlaces llega al primer uso y la búsqueda lo reclama si falta | Que buscar por operadores rompa sin el módulo cargado, o que el arranque pague su parseo. |
-| Un trozo de notas ausente no se aplica a medias | Que un sync parcial reemplace las notas locales por un subconjunto. |
 | Despertar sin ayudante no se consume ni rompe | Que el primer gesto antes de cargar el ayudante pierda el despertar para siempre. |
 | Si un módulo diferido falla al cargar, su bootstrap no explota | Que un `<script>` fallido deje un ReferenceError sin dueño en vez de un no-op. |
 | Los módulos llegan al primer uso (Ctrl+K, botones, borrado) | Que un módulo diferido se use antes de cargar y rompa con ReferenceError, o que su oyente bootstrap duplique la acción. |

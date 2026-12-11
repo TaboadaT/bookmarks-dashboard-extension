@@ -977,7 +977,6 @@ function init() {
     ['multiselección', initSeleccion],
     ['colores de carpeta', initColoresDeCarpeta],
     ['salud y duplicados (diferido)', initSaludBootstrap],
-    ['notas y etiquetas', initNotas],
     ['atajos (diferido)', initAtajosBootstrap],
     ['ajustes (diferido)', initAjustesBootstrap],
     ['papelera', initPapelera],
@@ -3365,7 +3364,6 @@ function crearTarjetaBookmark(item) {
   info.appendChild(crearElemento('div', 'bookmark-card-title', tituloLegible(url, item.title)));
   info.appendChild(crearElemento('div', 'bookmark-card-url', url));
   a.appendChild(info);
-  rellenarMetadatosDeTarjeta(a, item.id);
 
   /*
    * El botón de copiar va AL LADO del enlace, no dentro: un <button> dentro de
@@ -3390,18 +3388,6 @@ function crearTarjetaBookmark(item) {
     }, 1200);
   });
   wrap.appendChild(copiar);
-
-  const nota = crearElemento('button', 'bookmark-note-btn', '✎');
-  nota.type = 'button';
-  nota.setAttribute('aria-label', 'Note and tags');
-  nota.title = 'Note and tags';
-  if (metadatosDeMarcador(item.id)) nota.classList.add('tiene-nota');
-  nota.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    abrirNotaDeMarcador(item);
-  });
-  wrap.appendChild(nota);
 
   /*
    * Arrastrar la tarjeta a una carpeta la mueve. En modo selección no se
@@ -3455,9 +3441,9 @@ function crearTarjetaBookmark(item) {
   prepararDestinoDeReorden(a, item);
 
   /*
-   * Atajos de la tarjeta enfocada: N nota, M mover (abre el desplegable de la
+   * Atajos de la tarjeta enfocada: M mover (abre el desplegable de la
    * barra de selección), Delete borrar con Undo y Alt+↑/↓ reordenar en su
-   * carpeta. No se activan en modo selección: allí manda la barra.
+   * carpeta. En modo selección, Espacio marca/desmarca; el resto manda la barra.
    */
   a.addEventListener('keydown', (e) => {
     if (e.altKey && !e.ctrlKey && !e.metaKey &&
@@ -3468,15 +3454,17 @@ function crearTarjetaBookmark(item) {
       return;
     }
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    if (estadoSeleccion.activo) return;
-
-    const tecla = String(e.key || '').toLowerCase();
-
-    if (tecla === 'n') {
-      e.preventDefault();
-      abrirNotaDeMarcador(item);
+    if (estadoSeleccion.activo) {
+      // Espacio marca/desmarca como un botón (en un <a> el Enter ya dispara
+      // el clic; el espacio, sin esto, solo haría scroll de página).
+      if (e.key === ' ') {
+        e.preventDefault();
+        alternarSeleccionDeMarcador(item);
+      }
       return;
     }
+
+    const tecla = String(e.key || '').toLowerCase();
 
     if (tecla === 'm') {
       e.preventDefault();
@@ -3660,8 +3648,6 @@ function interpretarConsulta(bruta) {
     texto: '',
     site: '',
     folder: '',
-    etiqueta: '',
-    nota: '',
     sinTitulo: false,
     rotos: false,
   };
@@ -3672,7 +3658,7 @@ function interpretarConsulta(bruta) {
     .split(/\s+/)
     .filter(Boolean)
     .forEach((parte) => {
-      const m = /^(site|dominio|folder|carpeta|tag|etiqueta|note|nota|is|has):(.*)$/i.exec(parte);
+      const m = /^(site|dominio|folder|carpeta|is|has):(.*)$/i.exec(parte);
       if (!m) {
         libres.push(parte);
         return;
@@ -3689,10 +3675,6 @@ function interpretarConsulta(bruta) {
         filtros.site = valor.toLowerCase().replace(/^www\./, '');
       } else if (clave === 'folder' || clave === 'carpeta') {
         filtros.folder = valor.toLowerCase();
-      } else if (clave === 'tag' || clave === 'etiqueta') {
-        filtros.etiqueta = valor.toLowerCase();
-      } else if (clave === 'note' || clave === 'nota') {
-        filtros.nota = valor.toLowerCase();
       } else if (clave === 'is' && valor.toLowerCase() === 'untitled') {
         filtros.sinTitulo = true;
       } else if (clave === 'has' && valor.toLowerCase() === 'broken') {
@@ -3748,19 +3730,6 @@ function aplicarFiltrosDeBusqueda(resultados, filtros) {
     lista = lista.filter((bm) =>
       rutaDeCarpetaDelMarcador(bm).toLowerCase().includes(f.folder)
     );
-  }
-
-  if (f.etiqueta || f.nota) {
-    lista = lista.filter((bm) => {
-      const meta = metadatosDeMarcador(bm.id);
-      if (!meta) return false;
-      if (f.etiqueta) {
-        const coincide = meta.etiquetas.some((e) => e.toLowerCase().includes(f.etiqueta));
-        if (!coincide) return false;
-      }
-      if (f.nota && !meta.nota.toLowerCase().includes(f.nota)) return false;
-      return true;
-    });
   }
 
   return lista;
@@ -4259,7 +4228,7 @@ function cerrarDialogo(modal, estado) {
 }
 
 /* Diálogos que tapan la página entera; el resto del body es «fondo». */
-const MODALES_CON_FONDO = ['appearance-modal', 'ext-modal', 'import-modal', 'link-modal', 'palette-modal', 'dup-modal', 'salud-modal', 'nota-modal', 'atajos-modal', 'papelera-modal'];
+const MODALES_CON_FONDO = ['appearance-modal', 'ext-modal', 'import-modal', 'link-modal', 'palette-modal', 'dup-modal', 'salud-modal', 'atajos-modal', 'papelera-modal'];
 
 /**
  * Aparta el fondo mientras hay un diálogo abierto.
@@ -6427,11 +6396,6 @@ async function borrarMarcadoresConUndo(ids) {
     return false;
   }
 
-  // Sin Undo, las notas de estos marcadores se retiran pasado el margen.
-  programarLimpiezaDeMetadatos(
-    idsBorrados.filter((id) => metadatosMarcadores.has(id))
-  );
-
   const quitados = descriptores.filter(
     (d) => d && d.parentId && idsBorrados.includes(String(d.id))
   );
@@ -6503,17 +6467,6 @@ function idsDeCarpetasEnSubarbol(nodo, salida = []) {
   return salida;
 }
 
-/** ids de los marcadores de un subárbol (para limpiar sus notas si no se deshace). */
-function idsDeMarcadoresEnSubarbol(nodo, salida = []) {
-  if (!nodo) return salida;
-  if (nodo.url) {
-    if (nodo.id !== undefined && nodo.id !== null) salida.push(String(nodo.id));
-    return salida;
-  }
-  (nodo.children || []).forEach((hijo) => idsDeMarcadoresEnSubarbol(hijo, salida));
-  return salida;
-}
-
 /*
  * Un Delete rápido y repetido lanzaría dos borrados en carrera: el segundo
  * removeTree fallaría ("ya no existe") y avisaría de un fallo que no lo es.
@@ -6560,17 +6513,14 @@ async function borrarCarpetaConUndo(id) {
     }
 
     /*
-     * Los colores de las carpetas borradas y las notas de sus marcadores se
-     * limpian pasados el margen del Undo (mejoras 1 y 1.30.1): antes no,
-     * porque la restauración necesita las entradas viejas para migrarlas al
-     * id nuevo. Sólo entra lo que de verdad tiene entrada guardada.
+     * Los colores de las carpetas borradas se limpian pasados el margen del
+     * Undo (mejora 1): antes no, porque la restauración necesita la entrada
+     * vieja para migrarla al id nuevo. Sólo entra lo que de verdad tiene
+     * entrada guardada.
      */
     if (subarbol) {
       programarLimpiezaDeColores(
         idsDeCarpetasEnSubarbol(subarbol).filter((id) => coloresCarpetas.has(id))
-      );
-      programarLimpiezaDeMetadatos(
-        idsDeMarcadoresEnSubarbol(subarbol).filter((id) => metadatosMarcadores.has(id))
       );
     }
 
@@ -6588,7 +6538,6 @@ async function borrarCarpetaConUndo(id) {
         subarbol,
         parentId: nodo.parentId,
         index: Number.isFinite(nodo.index) ? nodo.index : null,
-        metadatos: copiarMetadatosDe(idsDeMarcadoresEnSubarbol(subarbol)),
         colores: copiarColoresDe(idsDeCarpetasEnSubarbol(subarbol)),
       });
     }
@@ -6630,10 +6579,10 @@ async function restaurarSubarbol(raiz, parentId, index) {
         const creado = await comoPromesa(() => chrome.bookmarks.create(datos));
 
         /*
-         * Chrome asigna ids NUEVOS al recrear, y colores y notas viven en
+         * Chrome asigna ids NUEVOS al recrear, y los colores viven en
          * localStorage keyed por id: sin migrarlos al id nuevo, el Undo
-         * devolvería carpetas sin su color y marcadores sin su nota (y la
-         * entrada vieja quedaría huérfana para siempre).
+         * devolvería carpetas sin su color (y la entrada vieja quedaría
+         * huérfana para siempre).
          */
         const idViejo = nodo.id === undefined || nodo.id === null ? '' : String(nodo.id);
         const idNuevo = creado && creado.id !== undefined && creado.id !== null
@@ -6645,8 +6594,6 @@ async function restaurarSubarbol(raiz, parentId, index) {
             coloresCarpetas.delete(idViejo);
             coloresCarpetas.set(idNuevo, colorViejo);
           }
-
-          migrarMetadatosDeMarcador(idViejo, idNuevo);
         }
 
         if (!nodo.url) {
@@ -6667,7 +6614,6 @@ async function restaurarSubarbol(raiz, parentId, index) {
     if (raizCreada) {
       // Sólo se persiste si hubo migración que guardar.
       guardarColoresCarpetas();
-      guardarMetadatosDeMarcadores();
     } else {
       /*
        * La carpeta original pudo desaparecer entre el borrado y el Undo
@@ -6804,7 +6750,7 @@ async function restaurarMovimientos(descriptores) {
   refrescarVistaActual();
 }
 
-/* Notas/exportar/colores: ver notas.js. */
+/* Exportar/colores: ver utilidades.js. */
 
 /* ------------------------------------------------ Preferencias de interfaz */
 
@@ -7135,8 +7081,8 @@ function actualizarTarjetasSeleccionables() {
     }
   }
 
-  // Los botones de copiar y nota estorban cuando la tarjeta se selecciona.
-  const acciones = grid.querySelectorAll('.bookmark-copy, .bookmark-note-btn');
+  // El botón de copiar estorba cuando la tarjeta se selecciona.
+  const acciones = grid.querySelectorAll('.bookmark-copy');
   for (const accion of acciones) accion.classList.toggle('is-hidden', estadoSeleccion.activo);
 }
 
@@ -7604,14 +7550,13 @@ async function describirMarcadores(ids) {
 }
 
 async function restaurarMarcadores(descriptores) {
-  // Le dice a las limpiezas aplazadas que esperen (colores y metadatos).
+  // Le dice a la limpieza aplazada de colores que espere (mejora 1).
   restaurandoSubarbolEnCurso = true;
   try {
     const ordenados = [...(descriptores || [])].sort(
       (a, b) => (a.index === null ? 0 : a.index) - (b.index === null ? 0 : b.index)
     );
 
-    let migrados = false;
     const creados = [];
     for (const d of ordenados) {
       try {
@@ -7619,8 +7564,6 @@ async function restaurarMarcadores(descriptores) {
         if (d.index !== null) datos.index = d.index;
         const creado = await comoPromesa(() => chrome.bookmarks.create(datos));
 
-        // Igual que en el subárbol: la nota sigue al id nuevo, no se pierde.
-        if (creado && migrarMetadatosDeMarcador(d.id, creado.id)) migrados = true;
         if (creado) {
           creados.push({
             idViejo: d.id === undefined || d.id === null ? '' : String(d.id),
@@ -7632,8 +7575,6 @@ async function restaurarMarcadores(descriptores) {
         // La carpeta original pudo desaparecer; no se puede hacer más.
       }
     }
-
-    if (migrados) guardarMetadatosDeMarcadores();
 
     refrescarVistaActual();
     return creados;

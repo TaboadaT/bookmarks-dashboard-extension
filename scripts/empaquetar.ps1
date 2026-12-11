@@ -44,7 +44,7 @@ try {
     $archivos = @(
         'manifest.json', 'index.html', 'styles.css', 'background.js',
         'theme-init.js', 'bookmarks-import.js', 'link-check.js', 'deshacer.js',
-        'notas.js', 'papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js',
+        'utilidades.js', 'papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js',
         'paleta.js', 'importacion.js', 'enlaces.js', 'app.js', 'README.md'
     )
     foreach ($nombre in $archivos) {

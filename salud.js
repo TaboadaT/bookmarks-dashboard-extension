@@ -424,10 +424,6 @@ async function borrarDuplicadosSeleccionados() {
   refrescarVistaActual();
 
   if (borrados > 0) {
-    // Sin Undo, las notas de estos marcadores se retiran pasado el margen.
-    programarLimpiezaDeMetadatos(
-      idsBorrados.filter((id) => metadatosMarcadores.has(id))
-    );
     const quitadosDup = descriptores.filter(
       (d) => d && d.parentId && idsBorrados.includes(String(d.id))
     );

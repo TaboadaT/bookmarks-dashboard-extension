@@ -3,19 +3,18 @@
  *
  * Script clásico compartido: se carga ANTES que app.js y usa en tiempo de
  * ejecución sus globales (validadores de apariencia, guardar*, estado de
- * colores/notas/preferencias y descargarArchivo). La sincronización pide el
+ * colores/preferencias y descargarArchivo). La sincronización pide el
  * permiso storage sólo en el clic del botón; sin él no se lee ni se escribe.
  */
 
 /* ------------------------------------------------- Copia de ajustes */
 
 /*
- * Respaldo completo de lo local (apariencia, preferencias, colores, notas y
- * búsquedas guardadas) en un JSON. Importar_REEMPLAZA notas/colores/búsquedas
+ * Respaldo completo de lo local (apariencia, preferencias, colores y
+ * búsquedas guardadas) en un JSON. Importar_REEMPLAZA colores/búsquedas
  * (no fusiona: un respaldo debe dejar el equipo como estaba) y sana cada campo
  * con los mismos validadores que el arranque, así que un fichero a mano no
- * puede colar un tema inexistente, una imagen fuera de la lista blanca ni
- * notas por encima de los topes.
+ * puede colar un tema inexistente ni una imagen fuera de la lista blanca.
  */
 const AJUSTES_TIPO = 'bookmarks-dashboard-ajustes';
 const AJUSTES_VERSION = 1;
@@ -24,15 +23,6 @@ function construirCopiaAjustes() {
   const colores = {};
   coloresCarpetas.forEach((color, id) => {
     colores[id] = color;
-  });
-
-  const notas = {};
-  metadatosMarcadores.forEach((dato, id) => {
-    notas[id] = {
-      etiquetas: (dato.etiquetas || []).slice(),
-      nota: dato.nota || '',
-      t: dato.t || 0,
-    };
   });
 
   return {
@@ -52,7 +42,6 @@ function construirCopiaAjustes() {
       carpeta: { ...estadoVista.carpeta },
     },
     colores,
-    notas,
     busquedasGuardadas: leerBusquedasGuardadas().slice(),
   };
 }
@@ -130,47 +119,6 @@ function sanearCopiaAjustes(crudo) {
     ajustes.colores = saneados;
   }
 
-  if (crudo.notas && typeof crudo.notas === 'object' && !Array.isArray(crudo.notas)) {
-    const candidatas = [];
-    for (const id of Object.keys(crudo.notas)) {
-      if (!id || id.length > 64) continue;
-      const dato = crudo.notas[id];
-      if (!dato || typeof dato !== 'object') continue;
-
-      const etiquetas = [];
-      const vistos = new Set();
-      if (Array.isArray(dato.etiquetas)) {
-        for (const etiqueta of dato.etiquetas) {
-          const limpia = String(etiqueta || '').trim().slice(0, MAX_ETIQUETA_LARGO);
-          if (!limpia || vistos.has(limpia.toLowerCase())) continue;
-          vistos.add(limpia.toLowerCase());
-          etiquetas.push(limpia);
-          if (etiquetas.length >= MAX_ETIQUETAS) break;
-        }
-      }
-
-      const nota = String(dato.nota || '').slice(0, MAX_NOTA).trim();
-      if (etiquetas.length === 0 && !nota) continue;
-
-      candidatas.push({
-        id: String(id),
-        etiquetas,
-        nota,
-        t: Number.isFinite(Number(dato.t)) ? Number(dato.t) : 0,
-      });
-    }
-    candidatas.sort((a, b) => b.t - a.t);
-    const saneadas = {};
-    for (const candidata of candidatas.slice(0, MAX_METADATOS)) {
-      saneadas[candidata.id] = {
-        etiquetas: candidata.etiquetas,
-        nota: candidata.nota,
-        t: candidata.t,
-      };
-    }
-    ajustes.notas = saneadas;
-  }
-
   if (Array.isArray(crudo.busquedasGuardadas)) {
     ajustes.busquedasGuardadas = crudo.busquedasGuardadas
       .filter((q) => typeof q === 'string' && q.trim().length >= BUSQUEDA_MIN_CARACTERES)
@@ -214,18 +162,6 @@ function aplicarAjustesNormalizados(ajustes) {
     guardarColoresCarpetas();
     pintarArbolCarpetas();
     actualizarColoresDeTarjetas();
-    tocado = true;
-  }
-
-  if (ajustes.notas) {
-    metadatosMarcadores = new Map(
-      Object.entries(ajustes.notas).map(([id, dato]) => [
-        id,
-        { etiquetas: dato.etiquetas, nota: dato.nota, t: dato.t },
-      ])
-    );
-    guardarMetadatosDeMarcadores();
-    actualizarMetadatosDeTarjetas();
     tocado = true;
   }
 
@@ -303,8 +239,7 @@ function initAjustes() {
  * El permiso `storage` es OPCIONAL: la extensión se instala sin él (sin
  * aviso en la ficha) y sólo se pide con el botón Sync, en el gesto del clic.
  * Se sincroniza lo pequeño —apariencia sin foto, preferencias, vista y
- * colores— porque la cuota es de 100 KB totales; las notas viajan troceadas
- * en claves aparte (ajustesSyncNotas0..N, ver trocearNotasSync). Gana lo más
+ * colores— porque la cuota es de 100 KB totales. Gana lo más
  * reciente (guardadoEn): cada equipo recuerda la marca que ya aplicó o subió
  * y no reaplica lo mismo ni entra en bucle al aplicar.
  */
@@ -312,8 +247,6 @@ const CLAVE_SYNC_TS = 'ajustesSyncLocalTs';
 let sincronizacionActiva = false;
 let sincronizandoAplicando = false;
 let temporizadorSync = null;
-/* Notas que la última subida dejó fuera por cuota (para que se vea, no se calle). */
-let ultimasNotasSinSincronizar = 0;
 
 function storageSyncDisponible() {
   try {
@@ -398,91 +331,28 @@ function leerAjustesRemotos() {
       resolver(null);
       return;
     }
-    const alLeer = (datos) => {
-      if (!datos || !datos.ajustesSync) {
-        resolver(null);
-        return;
-      }
-      const payload = datos.ajustesSync;
-      const n = payload.notasSync ? Number(payload.notasSync.trozos) || 0 : 0;
-      if (n > 0) {
-        // Solo se adjuntan si están TODOS los trozos declarados: aplicar un
-        // subconjunto reemplazaría las notas locales por la parte que llegó.
-        // Cada trozo puede venir en formato denso (array de tuplas
-        // [id, etiquetas, nota, t]) o en el formato objeto anterior.
-        const notas = {};
-        let encontrados = 0;
-        for (let i = 0; i < n; i++) {
-          const trozo = datos['ajustesSyncNotas' + i];
-          if (!trozo || typeof trozo !== 'object') continue;
-          encontrados++;
-          if (Array.isArray(trozo)) {
-            for (const tupla of trozo) {
-              if (Array.isArray(tupla) && tupla.length >= 4) {
-                notas[String(tupla[0])] = {
-                  etiquetas: Array.isArray(tupla[1]) ? tupla[1] : [],
-                  nota: String(tupla[2] || ''),
-                  t: Number(tupla[3]) || 0,
-                };
-              }
-            }
-          } else {
-            Object.assign(notas, trozo);
-          }
-        }
-        if (encontrados === n) payload.notas = notas;
-      }
-      resolver(payload);
-    };
     try {
-      const r = chrome.storage.sync.get(null, alLeer);
-      if (r && typeof r.then === 'function') r.then(alLeer, () => resolver(null));
+      const r = chrome.storage.sync.get({ ajustesSync: null }, (datos) =>
+        resolver(datos && datos.ajustesSync ? datos.ajustesSync : null)
+      );
+      if (r && typeof r.then === 'function') {
+        r.then((d) => resolver(d && d.ajustesSync ? d.ajustesSync : null), () => resolver(null));
+      }
     } catch (_) {
       resolver(null);
     }
   });
 }
 
-function escribirAjustesRemotos(datos, trozos, anterior) {
+function escribirAjustesRemotos(datos) {
   return new Promise((resolver) => {
     if (!storageSyncDisponible()) {
       resolver(false);
       return;
     }
-
-    const objeto = { ajustesSync: datos };
-    (trozos || []).forEach((trozo, i) => {
-      objeto['ajustesSyncNotas' + i] = trozo;
-    });
-
-    const acabar = (ok) => {
-      if (!ok) {
-        resolver(false);
-        return;
-      }
-      // Trozo que sobren de una subida anterior: se retiran tras escribir.
-      const viejos =
-        anterior && anterior.notasSync ? Number(anterior.notasSync.trozos) || 0 : 0;
-      const nuevos = (trozos || []).length;
-      if (viejos > nuevos && typeof chrome.storage.sync.remove === 'function') {
-        const sobrantes = [];
-        for (let i = nuevos; i < viejos; i++) sobrantes.push('ajustesSyncNotas' + i);
-        try {
-          const r = chrome.storage.sync.remove(sobrantes, () => resolver(true));
-          if (r && typeof r.then === 'function') {
-            r.then(() => resolver(true), () => resolver(true));
-          }
-        } catch (_) {
-          resolver(true);
-        }
-        return;
-      }
-      resolver(true);
-    };
-
     try {
-      const r = chrome.storage.sync.set(objeto, () => acabar(true));
-      if (r && typeof r.then === 'function') r.then(() => acabar(true), () => acabar(false));
+      const r = chrome.storage.sync.set({ ajustesSync: datos }, () => resolver(true));
+      if (r && typeof r.then === 'function') r.then(() => resolver(true), () => resolver(false));
     } catch (_) {
       resolver(false);
     }
@@ -503,69 +373,6 @@ function guardarMarcaSync(ts) {
   } catch (_) {
     // Sin almacenamiento la marca vale sólo para esta pestaña.
   }
-}
-
-/*
- * Notas sincronizadas por trozos: la cuota es de 8 KB por ítem y 100 KB en
- * total, así que el mapa de notas viaja partido en claves
- * ajustesSyncNotas0..N (cada una <= 6000 bytes) y el pago principal solo
- * lleva el manifiesto { trozos }. Van las más recientes primero; lo que no
- * cabe no se sincroniza (sigue local y en la copia exportable).
- */
-const SYNC_NOTAS_MAX_TROZOS = 12;
-const SYNC_NOTAS_MAX_BYTES_TROZO = 6000;
-const SYNC_NOTAS_MAX_BYTES_TOTAL = 90000;
-
-function longitudEnBytes(texto) {
-  try {
-    return unescape(encodeURIComponent(String(texto))).length;
-  } catch (_) {
-    return String(texto).length;
-  }
-}
-
-function trocearNotasSync() {
-  const ordenadas = [...metadatosMarcadores.entries()].sort(
-    (a, b) => (b[1].t || 0) - (a[1].t || 0)
-  );
-
-  // Formato denso: cada nota es [id, etiquetas, nota, t] en vez de un objeto
-  // {"id":{"etiquetas":…,"nota":…,"t":…}} — ahorra ~30-40 % por nota y caben
-  // más en la misma cuota. Al leer se acepta también el formato objeto viejo.
-  const trozosTodos = [];
-  let actual = [];
-  for (const [id, dato] of ordenadas) {
-    const tupla = [
-      String(id),
-      (dato.etiquetas || []).slice(),
-      dato.nota || '',
-      dato.t || 0,
-    ];
-    const prueba = actual.concat([tupla]);
-    if (longitudEnBytes(JSON.stringify(prueba)) > SYNC_NOTAS_MAX_BYTES_TROZO) {
-      if (actual.length > 0) trozosTodos.push(actual);
-      actual = [];
-      if (longitudEnBytes(JSON.stringify([tupla])) > SYNC_NOTAS_MAX_BYTES_TROZO) {
-        continue;
-      }
-    }
-    actual.push(tupla);
-  }
-  if (actual.length > 0) trozosTodos.push(actual);
-
-  const trozos = [];
-  let total = 0;
-  for (const trozo of trozosTodos) {
-    if (trozos.length >= SYNC_NOTAS_MAX_TROZOS) break;
-    const bytes = longitudEnBytes(JSON.stringify(trozo));
-    if (total + bytes > SYNC_NOTAS_MAX_BYTES_TOTAL) break;
-    trozos.push(trozo);
-    total += bytes;
-  }
-
-  const incluidos = trozos.reduce((n, trozo) => n + trozo.length, 0);
-  ultimasNotasSinSincronizar = Math.max(0, ordenadas.length - incluidos);
-  return trozos;
 }
 
 function construirPayloadSync() {
@@ -591,15 +398,12 @@ function construirPayloadSync() {
     colores,
   };
 
-  const trozos = trocearNotasSync();
-  if (trozos.length > 0) payload.notasSync = { trozos: trozos.length };
-
   try {
     if (JSON.stringify(payload).length > 90000) return null;
   } catch (_) {
     return null;
   }
-  return { payload, trozos };
+  return payload;
 }
 
 function programarSyncAjustes() {
@@ -612,12 +416,10 @@ function programarSyncAjustes() {
 
 async function sincronizarAjustesAhora() {
   if (!sincronizacionActiva) return false;
-  const paquete = construirPayloadSync();
-  if (!paquete || !paquete.payload) return false;
-  const anterior = await leerAjustesRemotos();
-  const ok = await escribirAjustesRemotos(paquete.payload, paquete.trozos, anterior);
-  if (ok) guardarMarcaSync(paquete.payload.guardadoEn);
-  pintarBotonSync();
+  const payload = construirPayloadSync();
+  if (!payload) return false;
+  const ok = await escribirAjustesRemotos(payload);
+  if (ok) guardarMarcaSync(payload.guardadoEn);
   return ok;
 }
 
@@ -633,7 +435,6 @@ async function aplicarAjustesRemotos(payload) {
     preferenciasUi: payload.preferenciasUi,
     vista: payload.vista,
     colores: payload.colores,
-    notas: payload.notas,
   };
   const resultado = sanearCopiaAjustes(copia);
   if (!resultado.ok) return false;
@@ -651,18 +452,8 @@ async function aplicarAjustesRemotos(payload) {
 function pintarBotonSync() {
   const boton = document.getElementById('sync-activar');
   if (!boton) return;
-  const fuera = sincronizacionActiva ? ultimasNotasSinSincronizar : 0;
-  boton.textContent = sincronizacionActiva
-    ? 'Sync settings: On' +
-      (fuera > 0 ? ` (${fuera} ${fuera === 1 ? 'note' : 'notes'} not synced)` : '')
-    : 'Sync settings: Off';
+  boton.textContent = sincronizacionActiva ? 'Sync settings: On' : 'Sync settings: Off';
   boton.setAttribute('aria-pressed', sincronizacionActiva ? 'true' : 'false');
-  boton.title =
-    fuera > 0
-      ? fuera +
-        (fuera === 1 ? ' note does' : ' notes do') +
-        ' not fit the sync quota and stays only on this device'
-      : '';
 }
 
 async function alternarSincronizacion() {
@@ -708,4 +499,3 @@ async function initSincronizacion() {
   const remoto = await leerAjustesRemotos();
   await aplicarAjustesRemotos(remoto);
 }
-

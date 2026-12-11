@@ -3614,8 +3614,7 @@ html[data-fondo] {
     height: 100%;
 }
 
-.bookmark-copy,
-.bookmark-note-btn {
+.bookmark-copy {
     position: absolute;
     top: 6px;
     z-index: 1;
@@ -3637,21 +3636,13 @@ html[data-fondo] {
     right: 6px;
 }
 
-.bookmark-note-btn {
-    right: 32px;
-}
-
 .bookmark-card-wrap:hover .bookmark-copy,
-.bookmark-card-wrap:hover .bookmark-note-btn,
 .bookmark-card-wrap:focus-within .bookmark-copy,
-.bookmark-card-wrap:focus-within .bookmark-note-btn,
-.bookmark-copy:focus,
-.bookmark-note-btn:focus {
+.bookmark-copy:focus {
     opacity: 1;
 }
 
-.bookmark-copy:hover,
-.bookmark-note-btn:hover {
+.bookmark-copy:hover {
     background-color: var(--bg-chip);
     color: var(--text-primary);
 }
@@ -3659,33 +3650,6 @@ html[data-fondo] {
 .bookmark-copy.is-copiado {
     color: var(--accent-primary-light);
     border-color: var(--accent-primary);
-}
-
-.bookmark-note-btn.tiene-nota {
-    border-color: var(--accent-primary);
-    color: var(--accent-primary-light);
-    opacity: 1;
-}
-
-.bookmark-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 3px;
-    margin-top: 4px;
-}
-
-.bookmark-tag {
-    padding: 1px 6px;
-    border-radius: 999px;
-    background-color: var(--bg-chip);
-    color: var(--text-secondary);
-    font-size: 9px;
-}
-
-.bookmark-note-dot {
-    margin-left: 4px;
-    color: var(--accent-primary-light);
-    font-size: 11px;
 }
 
 .bookmark-card.is-arrastrando {
@@ -3711,39 +3675,6 @@ html[data-fondo] {
     background-color: var(--bg-base);
     color: var(--text-primary);
     font-size: 11px;
-}
-
-/* ------------------------------------------------- Notas y etiquetas */
-
-.nota-marcador {
-    margin: 0;
-    color: var(--text-primary);
-    font-size: 13px;
-    font-weight: 600;
-}
-
-.nota-url {
-    margin: 0 0 10px;
-    color: var(--text-secondary);
-    font-size: 10px;
-    word-break: break-all;
-}
-
-.nota-campo {
-    width: 100%;
-    margin: 0 0 10px;
-    padding: 7px 9px;
-    border: 1px solid var(--border-color);
-    border-radius: 5px;
-    background-color: var(--bg-base);
-    color: var(--text-primary);
-    font-family: inherit;
-    font-size: 12px;
-}
-
-textarea.nota-campo {
-    min-height: 70px;
-    resize: vertical;
 }
 
 /* ------------------------------------------------- Colores de carpeta */
