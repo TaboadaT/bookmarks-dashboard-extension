@@ -9697,6 +9697,62 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'al llegar salud.js, el panel se abre');
   }
 
+  console.log('\n== 144. Cuota de sync: lo que no cabe se dice en el botón ==');
+  {
+    const muchas144 = {};
+    for (let i = 0; i < 500; i++) {
+      muchas144['n' + i] = { etiquetas: [], nota: 'x'.repeat(200), t: i };
+    }
+    const h144 = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.notasMarcadores = JSON.stringify(muchas144);
+        sandbox.__syncStore = {};
+        sandbox.__permisoSync = false;
+        sandbox.chrome.storage = {
+          sync: {
+            set: (obj, cb) => {
+              Object.assign(sandbox.__syncStore, obj);
+              if (cb) cb();
+            },
+            get: (claves, cb) => {
+              if (cb) cb(claves === null ? { ...sandbox.__syncStore } : { ajustesSync: sandbox.__syncStore.ajustesSync || null });
+            },
+            remove: (keys, cb) => {
+              (Array.isArray(keys) ? keys : [keys]).forEach((k) => { delete sandbox.__syncStore[k]; });
+              if (cb) cb();
+            },
+          },
+        };
+        sandbox.chrome.permissions = {
+          contains: (q, cb) => cb(!!sandbox.__permisoSync),
+          request: (q, cb) => { sandbox.__permisoSync = true; cb(true); },
+          remove: (q, cb) => { sandbox.__permisoSync = false; cb(true); },
+        };
+      },
+    });
+    h144.doc.readyState = 'loading';
+    await vm.runInContext('init()', h144.ctx);
+    await esperar(40);
+
+    h144.doc.getElementById('sync-activar').click();
+    await esperar(150);
+
+    const store144 = h144.sandbox.__syncStore;
+    eq(store144.ajustesSync.notasSync.trozos, 12, 'se llega al tope de 12 trozos');
+    const claves144 = Object.keys(store144).filter((k) => k.startsWith('ajustesSyncNotas'));
+    const sincronizadas144 = claves144.reduce(
+      (n, k) => n + Object.keys(store144[k]).length,
+      0
+    );
+    ok(sincronizadas144 < 500 && sincronizadas144 > 0,
+      'no caben las 500: viajan las ' + sincronizadas144 + ' más recientes');
+    const boton144 = h144.doc.getElementById('sync-activar');
+    ok(/notes not synced/.test(boton144.textContent),
+      'y el botón lo dice: ' + boton144.textContent);
+    ok(boton144.title.includes('only on this device'),
+      'con el motivo en el title');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

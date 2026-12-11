@@ -5582,35 +5582,28 @@ function initEscuchaExtensiones() {
   if (m.onDisabled) m.onDisabled.addListener(recargar);
 }
 
-/** Quién tenía el foco al abrir el modal de una extensión. */
-let focoModalExtensiones = null;
+/** Estado del modal de detalle de extensión (lo usa el helper de diálogos). */
+const estadoExtModal = { abierto: false, focoOrigen: null };
 
 /** Abre el modal con el detalle de una extensión. */
 function abrirDetalleExtension(id) {
   const ext = estadoExtensiones.lista.find((e) => e.id === id);
   if (!ext) return;
 
-  focoModalExtensiones = document.activeElement || null;
-
   estadoExtensiones.seleccionada = ext;
   pintarDetalleExtension(ext);
 
-  const modal = document.getElementById('ext-modal');
-  if (modal) modal.classList.remove('is-hidden');
-  aislarFondo();
-
-  const cerrar = document.getElementById('ext-modal-cerrar');
-  if (cerrar && typeof cerrar.focus === 'function') cerrar.focus({ preventScroll: true });
+  abrirDialogo(
+    document.getElementById('ext-modal'),
+    estadoExtModal,
+    document.getElementById('ext-modal-cerrar')
+  );
 
   cargarAvisosPermiso(ext);
 }
 
 /** Cierra el modal de detalle. */
 function cerrarDetalleExtension() {
-  const modal = document.getElementById('ext-modal');
-  const estabaAbierto = !!modal && !modal.classList.contains('is-hidden');
-  if (modal) modal.classList.add('is-hidden');
-  aislarFondo();
   estadoExtensiones.seleccionada = null;
 
   const cuerpo = document.getElementById('ext-modal-body');
@@ -5619,11 +5612,7 @@ function cerrarDetalleExtension() {
   if (acciones) acciones.replaceChildren();
 
   // El botón de cerrar acaba de desaparecer: el foco vuelve a la ficha.
-  const origen = focoModalExtensiones;
-  focoModalExtensiones = null;
-  if (estabaAbierto && origen && typeof origen.focus === 'function' && document.contains(origen)) {
-    origen.focus({ preventScroll: true });
-  }
+  cerrarDialogo(document.getElementById('ext-modal'), estadoExtModal);
 }
 
 /** Rellena el modal con los datos de la extensión. */

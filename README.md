@@ -702,8 +702,10 @@ apuntando a la carpeta anterior.
   de scripts es el mismo en ambos sitios. El cableado común de diálogos
   (trampa de foco, botones de cierre, clic en el fondo, `Escape`, aislamiento
   y restauración de foco) vive en `cablearDialogo`/`abrirDialogo`/
-  `cerrarDialogo` de `app.js` y lo usan nueve de los once modales; la paleta
-  conserva su cableado propio porque su `Escape` vive dentro de su input.
+  `cerrarDialogo` de `app.js` y lo usan nueve de los once modales para el
+  cableado y ocho para la apertura/cierre; la paleta conserva su cableado
+  propio porque su `Escape` vive dentro de su input, y el cuerpo de
+  apariencia conserva el suyo (devuelve el foco siempre a su botón).
 - El conjunto de URLs de Chrome (`estado.urlsChrome`) **no se construye al
   arrancar**: en la misma pasada que cuenta los marcadores (`recorrerNodo`) sólo
   se guardan las URLs **crudas**, que es un `push` por marcador. El conjunto
@@ -1229,7 +1231,8 @@ instalación sigue sin aviso de permisos— la sincronización entre equipos de
 apariencia (sin la foto), preferencias, vista, colores y **notas**, vía
 `chrome.storage.sync`: las notas viajan troceadas en claves
 `ajustesSyncNotas0..N` de ≤ 6 KB (las más recientes primero; lo que no cabe
-en la cuota de 100 KB no se sincroniza y queda local/exportable), gana lo más
+en la cuota de 100 KB no se sincroniza y queda local/exportable —y el propio
+botón lo dice, «212 notes not synced»—), gana lo más
 reciente y aplicarlo no lo vuelve a subir.
 
 ## Versionado
@@ -1516,7 +1519,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **143 secciones y 1529 comprobaciones**, todas
+Al final imprime el total: hoy son **144 secciones y 1533 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1617,6 +1620,7 @@ reintroducir:
 | El cableado y la apertura de diálogos van por un helper común | Que cada modal reinvente foco/`Escape`/fondo con diferencias por descuido. |
 | `M` sobre una carpeta la mueve desde la barra de selección | Que mover carpetas sin ratón sea imposible pese a que los marcadores sí pueden. |
 | Las notas se sincronizan troceadas bajo la cuota por ítem | Que las notas queden fuera del sync o que un trozo supere los 8 KB y Chrome lo rechace. |
+| El botón de sync dice cuántas notas no caben | Que la cuota se trague notas en silencio. |
 | Los módulos llegan al primer uso (Ctrl+K, botones, borrado) | Que un módulo diferido se use antes de cargar y rompa con ReferenceError, o que su oyente bootstrap duplique la acción. |
 | El motor de enlaces vive en el núcleo, no diferido | Que arrancar la pestaña falle por pedir el árbol antes de cargar la importación. |
 | El anfitrión puede más que la página del vídeo | Que un `watch?v=` borrado siga apareciendo como "sano" porque la página da 200. |

@@ -1153,12 +1153,28 @@ function inicialesFuente(fuente) {
   return (palabras[0][0] + palabras[1][0]).toUpperCase();
 }
 
+/*
+ * Adaptador del explorador al molde común de diálogos: «abierto» es que haya
+ * fuente activa (no hay un flag propio) y el foco de origen se comparte con
+ * estadoImportacion para no duplicar el dato.
+ */
+const estadoExploradorImportacion = {
+  get abierto() {
+    return !!estadoImportacion.fuenteActiva;
+  },
+  set abierto(valor) {
+    if (!valor) estadoImportacion.fuenteActiva = null;
+  },
+  focoOrigen: null,
+};
+
 /** Abre el explorador de una fuente. */
 function abrirExploradorImportacion(fuente) {
   if (!fuente || !fuente.arbol) return;
 
   // Para devolver el foco al cerrar: quien abrió el modal fue una fila.
-  estadoImportacion.focoOrigen = document.activeElement || null;
+  estadoExploradorImportacion.focoOrigen = document.activeElement || null;
+  estadoImportacion.focoOrigen = estadoExploradorImportacion.focoOrigen;
 
   estadoImportacion.fuenteActiva = fuente;
   estadoImportacion.seleccion = new Set();
@@ -1184,22 +1200,15 @@ function abrirExploradorImportacion(fuente) {
   pintarArbolImportacion();
   actualizarResumenImportacion();
 
-  const modal = document.getElementById('import-modal');
-  if (modal) modal.classList.remove('is-hidden');
-  aislarFondo();
-
-  const cerrar = document.getElementById('import-modal-cerrar');
-  if (cerrar && typeof cerrar.focus === 'function') cerrar.focus({ preventScroll: true });
+  abrirDialogo(
+    document.getElementById('import-modal'),
+    estadoExploradorImportacion,
+    document.getElementById('import-modal-cerrar')
+  );
 }
 
 /** Cierra el explorador. */
 function cerrarExploradorImportacion() {
-  const modal = document.getElementById('import-modal');
-  const estabaAbierto = !!modal && !modal.classList.contains('is-hidden');
-  if (modal) modal.classList.add('is-hidden');
-  aislarFondo();
-
-  estadoImportacion.fuenteActiva = null;
   estadoImportacion.seleccion = new Set();
   estadoImportacion.expandidos = new Set();
   estadoImportacion.marcadosPorNodo = new Map();
@@ -1210,13 +1219,11 @@ function cerrarExploradorImportacion() {
   /*
    * Al ocultar el modal, el elemento enfocado desaparece y el foco se cae al
    * <body>: quien navega con el teclado vuelve al principio de la página. Se
-   * devuelve a la fila del navegador que abrió el explorador.
+   * devuelve a la fila del navegador que abrió el explorador (lo hace el
+   * helper, que también pone fuenteActiva a null vía el adaptador).
    */
-  const origen = estadoImportacion.focoOrigen;
+  cerrarDialogo(document.getElementById('import-modal'), estadoExploradorImportacion);
   estadoImportacion.focoOrigen = null;
-  if (estabaAbierto && origen && typeof origen.focus === 'function' && document.contains(origen)) {
-    origen.focus({ preventScroll: true });
-  }
 }
 
 /**

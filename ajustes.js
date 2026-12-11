@@ -312,6 +312,8 @@ const CLAVE_SYNC_TS = 'ajustesSyncLocalTs';
 let sincronizacionActiva = false;
 let sincronizandoAplicando = false;
 let temporizadorSync = null;
+/* Notas que la última subida dejó fuera por cuota (para que se vea, no se calle). */
+let ultimasNotasSinSincronizar = 0;
 
 function storageSyncDisponible() {
   try {
@@ -537,6 +539,9 @@ function trocearNotasSync() {
     trozos.push(trozo);
     total += bytes;
   }
+
+  const incluidos = trozos.reduce((n, trozo) => n + Object.keys(trozo).length, 0);
+  ultimasNotasSinSincronizar = Math.max(0, ordenadas.length - incluidos);
   return trozos;
 }
 
@@ -589,6 +594,7 @@ async function sincronizarAjustesAhora() {
   const anterior = await leerAjustesRemotos();
   const ok = await escribirAjustesRemotos(paquete.payload, paquete.trozos, anterior);
   if (ok) guardarMarcaSync(paquete.payload.guardadoEn);
+  pintarBotonSync();
   return ok;
 }
 
@@ -622,8 +628,18 @@ async function aplicarAjustesRemotos(payload) {
 function pintarBotonSync() {
   const boton = document.getElementById('sync-activar');
   if (!boton) return;
-  boton.textContent = sincronizacionActiva ? 'Sync settings: On' : 'Sync settings: Off';
+  const fuera = sincronizacionActiva ? ultimasNotasSinSincronizar : 0;
+  boton.textContent = sincronizacionActiva
+    ? 'Sync settings: On' +
+      (fuera > 0 ? ` (${fuera} ${fuera === 1 ? 'note' : 'notes'} not synced)` : '')
+    : 'Sync settings: Off';
   boton.setAttribute('aria-pressed', sincronizacionActiva ? 'true' : 'false');
+  boton.title =
+    fuera > 0
+      ? fuera +
+        (fuera === 1 ? ' note does' : ' notes do') +
+        ' not fit the sync quota and stays only on this device'
+      : '';
 }
 
 async function alternarSincronizacion() {
