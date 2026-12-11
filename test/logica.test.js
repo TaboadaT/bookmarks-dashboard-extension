@@ -985,7 +985,7 @@ function makeChrome(arbol, opciones = {}) {
           }
 
           if (msg.cmd === 'ping') {
-            responder({ evento: 'pong', version: config.version || '1.0.0' });
+            responder({ evento: 'pong', version: config.version || '1.1.0' });
             return;
           }
 
@@ -996,7 +996,7 @@ function makeChrome(arbol, opciones = {}) {
             return;
           }
 
-          responder({ evento: 'inicio', version: config.version || '1.0.0' });
+          responder({ evento: 'inicio', version: config.version || '1.1.0' });
 
           const trozo = Number(config.trozo) > 0 ? Number(config.trozo) : 0;
           (config.fuentes || []).forEach((f) => {
@@ -2651,7 +2651,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'ya no hay ninguna carpeta autorizada en el estado');
 
     await vm.runInContext(
-      'estadoImportacion.ayudante = { estado: "ok", version: "1.0.0", motivo: "" };' +
+      'estadoImportacion.ayudante = { estado: "ok", version: "1.1.0", motivo: "" };' +
       'estadoImportacion.fuentes = [{ etiqueta: "Microsoft Edge",' +
       '  navegador: "Microsoft Edge", cuentas: { enlaces: 3, carpetas: 1 } }];' +
       'estadoImportacion.momentoEscaneo = Date.now();' +
@@ -3128,7 +3128,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
 
     const h65 = await cargar({
       ayudante: {
-        version: '1.0.0',
+        version: '1.1.0',
         trozo: 20,
         fuentes: [
           {
@@ -3419,7 +3419,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
 
     const h74 = await cargar({
       ayudante: {
-        version: '1.0.0',
+        version: '1.1.0',
         trozo: 40,
         trozoPerdido: 1,
         fuentes: [
@@ -5367,7 +5367,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
      */
     const h96 = await cargar({
       ayudante: {
-        version: '1.0.0',
+        version: '1.1.0',
         avisos: [{ navegador: 'Firefox', mensaje: 'places.sqlite no se puede leer' }],
         avisosSinEvento: true,
       },
@@ -6156,7 +6156,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
   {
     /* 105d. El ayudante no se arranca al abrir la pestaña: esta página ES la
        pestaña nueva y antes cada una lanzaba un proceso nativo. */
-    const h105d = await cargar({ ayudante: { version: '1.0.0', fuentes: [], buscados: [] } });
+    const h105d = await cargar({ ayudante: { version: '1.1.0', fuentes: [], buscados: [] } });
     h105d.doc.readyState = 'loading';
     await vm.runInContext('init()', h105d.ctx);
     await esperar(40);
@@ -9021,7 +9021,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
 
     // A) Con la marca de "ya funcionó", init() detecta solo, sin ningún gesto.
     const h132a = await cargar({
-      ...configAyudante('1.0.0'),
+      ...configAyudante('1.1.0'),
       antesDeThemeInit: (sandbox, doc, almacen) => {
         almacen.ayudanteDetectadoOk = '1';
       },
@@ -9035,7 +9035,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'y los navegadores ya están listados sin tocar nada');
 
     // B) Sin la marca no se despierta nada hasta el primer gesto.
-    const h132b = await cargar(configAyudante('1.0.0'));
+    const h132b = await cargar(configAyudante('1.1.0'));
     h132b.doc.readyState = 'loading';
     await vm.runInContext('init()', h132b.ctx);
     await esperar(80);
@@ -9912,6 +9912,33 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(50);
     ok(h152b.acciones.bookmarksCreados.some((c) => c.url === 'https://muerto152.example.com/x'),
       'con la comprobación caducada (8 días), el enlace ya no se excluye por muerto');
+  }
+
+  console.log('\n== 153. El ayudante detecta Helium y su versión va en pareja ==');
+  {
+    /*
+     * Helium no salía en la lista porque el host sólo sondea una lista FIJA
+     * de rutas y Helium no estaba. Su perfil (Chromium) vive en
+     * imput\Helium\User Data en Windows, net.imput.helium en macOS y
+     * ~/.config/helium en Linux. Y la versión del host sube con el cambio:
+     * si no, un host ya instalado seguiría sin verlo y nadie sabría que
+     * hay que reinstalarlo (el aviso de desactualizado compara contra
+     * AYUDANTE_VERSION_ESPERADA).
+     */
+    const hostCs153 = fs.readFileSync(HOST_CS, 'utf8');
+    ok(hostCs153.includes('imput\\Helium\\User Data'),
+      'en Windows, Helium se busca en imput\\Helium\\User Data');
+    ok(hostCs153.includes('"net.imput.helium"'),
+      'en macOS, en net.imput.helium');
+    ok(hostCs153.includes('Path.Combine(config, "helium")'),
+      'en Linux, en ~/.config/helium');
+
+    const versionHost153 = (hostCs153.match(/const string Version = "([^"]+)"/) || [])[1] || '';
+    const ayudanteJs153 = fs.readFileSync(path.join(__dirname, '..', 'ayudante.js'), 'utf8');
+    const versionEsperada153 =
+      (ayudanteJs153.match(/AYUDANTE_VERSION_ESPERADA = '([^']+)'/) || [])[1] || '';
+    ok(!!versionHost153 && versionHost153 === versionEsperada153,
+      'la versión del host y la esperada por la extensión coinciden (' + versionHost153 + ')');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

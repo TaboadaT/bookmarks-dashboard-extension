@@ -14,9 +14,9 @@ detección sea automática.
 ## Qué hace y qué no hace
 
 - **Hace**: mira las rutas habituales de Chrome, Edge, Brave, Opera, Vivaldi,
-  Yandex, Chromium, Firefox, Waterfox y LibreWolf (estable, Beta, Dev y
-  Canary), y devuelve el `Bookmarks` de cada perfil y la copia más reciente de
-  Firefox (`.jsonlz4`).
+  Yandex, Chromium, Helium, Firefox, Waterfox y LibreWolf (estable, Beta,
+  Dev y Canary), y devuelve el `Bookmarks` de cada perfil y la copia más
+  reciente de Firefox (`.jsonlz4`).
 - **No hace**: no escribe nada, no borra nada, no lanza otros programas y no
   acepta rutas del exterior. Sólo responde a `ping` y `detect`, y busca en su
   propia lista fija de carpetas del usuario actual.

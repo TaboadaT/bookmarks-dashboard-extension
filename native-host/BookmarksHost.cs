@@ -38,7 +38,7 @@ using System.Web.Script.Serialization;
 internal static class BookmarksHost
 {
     // Versión del protocolo. La extensión la muestra en el panel.
-    private const string Version = "1.0.0";
+    private const string Version = "1.1.0";
 
     // Tamaño de cada trozo de base64. Chrome corta los mensajes del host a
     // 1 MB, así que 384 KB de base64 por mensaje deja margen de sobra.
@@ -571,6 +571,7 @@ internal static class BookmarksHost
             ChromiumWin(lista, local, "Vivaldi Snapshot", "vivaldi", @"Vivaldi Snapshot\User Data");
             ChromiumWin(lista, local, "Yandex Browser", "yandex", @"Yandex\YandexBrowser\User Data");
             ChromiumWin(lista, local, "Chromium", "chromium", @"Chromium\User Data");
+            ChromiumWin(lista, local, "Helium", "helium", @"imput\Helium\User Data");
 
             // Opera guarda sus datos en Roaming y su Bookmarks en la raíz.
             ChromiumWin(lista, roaming, "Opera", "opera", @"Opera Software\Opera Stable");
@@ -595,6 +596,7 @@ internal static class BookmarksHost
             lista.Add(new Ubicacion("Brave", "brave", "chromium", Path.Combine(soporte, "BraveSoftware", "Brave-Browser")));
             lista.Add(new Ubicacion("Vivaldi", "vivaldi", "chromium", Path.Combine(soporte, "Vivaldi")));
             lista.Add(new Ubicacion("Chromium", "chromium", "chromium", Path.Combine(soporte, "Chromium")));
+            lista.Add(new Ubicacion("Helium", "helium", "chromium", Path.Combine(soporte, "net.imput.helium")));
             lista.Add(new Ubicacion("Opera", "opera", "chromium", Path.Combine(soporte, "com.operasoftware.Opera")));
 
             lista.Add(new Ubicacion("Firefox", "firefox", "firefox", Path.Combine(soporte, "Firefox", "Profiles")));
@@ -614,6 +616,7 @@ internal static class BookmarksHost
             lista.Add(new Ubicacion("Vivaldi", "vivaldi", "chromium", Path.Combine(config, "vivaldi")));
             lista.Add(new Ubicacion("Yandex Browser", "yandex", "chromium", Path.Combine(config, "yandex-browser")));
             lista.Add(new Ubicacion("Opera", "opera", "chromium", Path.Combine(config, "opera")));
+            lista.Add(new Ubicacion("Helium", "helium", "chromium", Path.Combine(config, "helium")));
 
             lista.Add(new Ubicacion("Firefox", "firefox", "firefox", Path.Combine(home, ".mozilla", "firefox")));
             lista.Add(new Ubicacion("Waterfox", "waterfox", "firefox", Path.Combine(home, ".waterfox")));

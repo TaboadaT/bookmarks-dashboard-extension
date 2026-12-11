@@ -464,7 +464,8 @@ miró el ayudante. Es lo que distingue «este navegador no se ha detectado» de
 **No sólo la versión estable.** La misma detección cubre los canales y las
 variantes que la gente tiene instalados de verdad: Chrome Beta / Dev / Canary
 (`Chrome SxS`), Edge Beta / Dev / Canary (`Edge SxS`), Brave Beta / Nightly,
-Vivaldi Snapshot, Chromium, Yandex, Opera GX, y Waterfox / LibreWolf en la
+Vivaldi Snapshot, Chromium, Helium (`imput\Helium\User Data`), Yandex,
+Opera GX, y Waterfox / LibreWolf en la
 familia de Firefox. También las rutas de Linux (`~/.config/...`, `~/.mozilla`,
 `~/.waterfox`, `~/.librewolf`) y las de macOS.
 
@@ -1530,7 +1531,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **149 secciones y 1542 comprobaciones**, todas
+Al final imprime el total: hoy son **150 secciones y 1546 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con

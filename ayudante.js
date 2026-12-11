@@ -25,7 +25,7 @@
  * que un fichero arrastrado.
  */
 const AYUDANTE_ID = 'com.auga.bookmarks_detector';
-const AYUDANTE_VERSION_ESPERADA = '1.0.0';
+const AYUDANTE_VERSION_ESPERADA = '1.1.0';
 const AYUDANTE_TIMEOUT_MS = 30000;
 const AYUDANTE_PING_MS = 4000;
 const AYUDANTE_TROZO_MAX = 4 * 1024 * 1024;
