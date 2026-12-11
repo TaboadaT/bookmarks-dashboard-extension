@@ -9321,6 +9321,60 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     ok(modal132.classList.contains('is-hidden'), 'y el botón × también');
   }
 
+  console.log('\n== 140. Helper de diálogo: cableado común de los modales ==');
+  {
+    const h140 = await cargar();
+    h140.doc.readyState = 'loading';
+    await vm.runInContext('init()', h140.ctx);
+    await esperar(30);
+
+    const res140 = await leer(h140.ctx, `(function () {
+      const modal = document.createElement('div');
+      modal.className = 'ap-modal-backdrop is-hidden';
+      const btn = document.createElement('button');
+      btn.id = 'fake-cerrar';
+      modal.appendChild(btn);
+      document.body.appendChild(modal);
+
+      let abierto = true;
+      let cierres = 0;
+      cablearDialogo(modal, {
+        alCerrar: () => { cierres++; },
+        cerrarIds: ['fake-cerrar'],
+        estaAbierto: () => abierto,
+      });
+
+      btn.click();
+      const trasBoton = cierres;
+      abierto = false;
+      document.dispatch('keydown', { key: 'Escape' });
+      const trasEscapeCerrado = cierres;
+      abierto = true;
+      document.dispatch('keydown', { key: 'Escape' });
+      const trasEscapeAbierto = cierres;
+      modal.dispatch('click', {});
+      const trasFondo = cierres;
+
+      const est = { abierto: false, focoOrigen: null };
+      btn.focus();
+      abrirDialogo(modal, est, btn);
+      const trasAbrir = !modal.classList.contains('is-hidden') &&
+        est.abierto && document.activeElement === btn;
+      cerrarDialogo(modal, est);
+      const trasCerrar = modal.classList.contains('is-hidden') && !est.abierto &&
+        document.activeElement === btn;
+
+      return { trasBoton, trasEscapeCerrado, trasEscapeAbierto, trasFondo, trasAbrir, trasCerrar };
+    })()`);
+
+    eq(res140.trasBoton, 1, 'el botón de cierre llama a alCerrar');
+    eq(res140.trasEscapeCerrado, 1, 'Escape sin estar abierto no cierra');
+    eq(res140.trasEscapeAbierto, 2, 'Escape abierto sí cierra');
+    eq(res140.trasFondo, 3, 'y el clic en el fondo también');
+    eq(res140.trasAbrir, true, 'abrirDialogo muestra, marca y enfoca');
+    eq(res140.trasCerrar, true, 'cerrarDialogo oculta y devuelve el foco');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

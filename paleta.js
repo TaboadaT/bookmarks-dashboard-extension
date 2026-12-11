@@ -398,9 +398,6 @@ function abrirAtajos() {
   const lista = document.getElementById('atajos-lista');
   if (!modal || !lista) return;
 
-  estadoAtajos.abierto = true;
-  estadoAtajos.focoOrigen = document.activeElement || null;
-
   lista.replaceChildren();
   for (const atajo of ATAJOS) {
     const fila = crearElemento('div', 'atajos-fila');
@@ -409,44 +406,23 @@ function abrirAtajos() {
     lista.appendChild(fila);
   }
 
-  modal.classList.remove('is-hidden');
-  aislarFondo();
-  const cerrar = document.getElementById('atajos-cerrar');
-  if (cerrar && typeof cerrar.focus === 'function') cerrar.focus();
+  abrirDialogo(modal, estadoAtajos, document.getElementById('atajos-cerrar'));
 }
 
 function cerrarAtajos() {
   const modal = document.getElementById('atajos-modal');
-  if (!modal || !estadoAtajos.abierto) return;
-
-  estadoAtajos.abierto = false;
-  modal.classList.add('is-hidden');
-  aislarFondo();
-
-  const origen = estadoAtajos.focoOrigen;
-  estadoAtajos.focoOrigen = null;
-  if (origen && typeof origen.focus === 'function' && document.contains(origen)) {
-    origen.focus({ preventScroll: true });
-  }
+  if (!modal) return;
+  cerrarDialogo(modal, estadoAtajos);
 }
 
 function initAtajos() {
   const modal = document.getElementById('atajos-modal');
   if (!modal) return;
 
-  trampaDeFoco(modal);
-
-  const cerrar = document.getElementById('atajos-cerrar');
-  if (cerrar) cerrar.addEventListener('click', cerrarAtajos);
-
-  modal.addEventListener('click', (e) => {
-    if (e.target === modal) cerrarAtajos();
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || !estadoAtajos.abierto) return;
-    e.preventDefault();
-    cerrarAtajos();
+  cablearDialogo(modal, {
+    alCerrar: cerrarAtajos,
+    cerrarIds: ['atajos-cerrar'],
+    estaAbierto: () => estadoAtajos.abierto,
   });
 }
 

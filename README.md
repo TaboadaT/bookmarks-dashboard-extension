@@ -693,7 +693,11 @@ apuntando a la carpeta anterior.
   usa todo lo demás en tiempo de ejecución. Ninguna extracción cambia
   nombres: la suite pasó intacta tras cada una, y una guarda final comprueba
   que los `id` de `index.html` y los del DOM simulado coinciden y que el orden
-  de scripts es el mismo en ambos sitios.
+  de scripts es el mismo en ambos sitios. El cableado común de diálogos
+  (trampa de foco, botones de cierre, clic en el fondo, `Escape`, aislamiento
+  y restauración de foco) vive en `cablearDialogo`/`abrirDialogo`/
+  `cerrarDialogo` de `app.js` y lo usan nueve de los once modales; la paleta
+  conserva su cableado propio porque su `Escape` vive dentro de su input.
 - El conjunto de URLs de Chrome (`estado.urlsChrome`) **no se construye al
   arrancar**: en la misma pasada que cuenta los marcadores (`recorrerNodo`) sólo
   se guardan las URLs **crudas**, que es un `push` por marcador. El conjunto
@@ -1501,7 +1505,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **139 secciones y 1475 comprobaciones**, todas
+Al final imprime el total: hoy son **140 secciones y 1481 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1599,6 +1603,7 @@ reintroducir:
 | `onMoved` dirigido en árboles grandes, sin `getTree` | Que mover un marcador en otra ventana relea 20.000 nodos para pintar dos recuentos. |
 | Guarda anti-deriva entre index.html y el arnés | Que un id nuevo exista solo en un sitio y los tests prueben un DOM que no es el real. |
 | Las secciones viven en scripts clásicos separados | Que `app.js` siga creciendo como monolito sin fronteras claras entre secciones. |
+| El cableado y la apertura de diálogos van por un helper común | Que cada modal reinvente foco/`Escape`/fondo con diferencias por descuido. |
 | El anfitrión puede más que la página del vídeo | Que un `watch?v=` borrado siga apareciendo como "sano" porque la página da 200. |
 | Sin id concreto no hay punto de verificación | Que el 404 de un canal o una lista de reproducción borre algo que está bien. |
 | Los enlaces del árbol salen con su `id` y su ruta | Que un problema no se pudiera borrar: sin id no hay `bookmarks.remove`. |

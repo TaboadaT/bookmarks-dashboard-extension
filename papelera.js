@@ -332,43 +332,29 @@ async function abrirPapelera() {
   const modal = document.getElementById('papelera-modal');
   if (!modal) return;
 
-  estadoPapelera.abierto = true;
-  estadoPapelera.focoOrigen = document.activeElement || null;
-  modal.classList.remove('is-hidden');
-  aislarFondo();
-
-  const cerrar = document.getElementById('papelera-cerrar');
-  if (cerrar && typeof cerrar.focus === 'function') cerrar.focus();
+  abrirDialogo(modal, estadoPapelera, document.getElementById('papelera-cerrar'));
 
   await refrescarPapeleraModal();
 }
 
 function cerrarPapelera() {
   const modal = document.getElementById('papelera-modal');
-  if (!modal || !estadoPapelera.abierto) return;
-
-  estadoPapelera.abierto = false;
-  modal.classList.add('is-hidden');
-  aislarFondo();
-
-  const origen = estadoPapelera.focoOrigen;
-  estadoPapelera.focoOrigen = null;
-  if (origen && typeof origen.focus === 'function' && document.contains(origen)) {
-    origen.focus({ preventScroll: true });
-  }
+  if (!modal) return;
+  cerrarDialogo(modal, estadoPapelera);
 }
 
 function initPapeleraHistorial() {
   const modal = document.getElementById('papelera-modal');
   if (!modal) return;
 
-  trampaDeFoco(modal);
+  cablearDialogo(modal, {
+    alCerrar: cerrarPapelera,
+    cerrarIds: ['papelera-cerrar'],
+    estaAbierto: () => estadoPapelera.abierto,
+  });
 
   const abrir = document.getElementById('papelera-abrir');
   if (abrir) abrir.addEventListener('click', () => void abrirPapelera());
-
-  const cerrar = document.getElementById('papelera-cerrar');
-  if (cerrar) cerrar.addEventListener('click', cerrarPapelera);
 
   // Vaciar en dos clics: es borrar para siempre, y un clic accidental no debe bastar.
   const vaciar = document.getElementById('papelera-vaciar');
@@ -393,16 +379,6 @@ function initPapeleraHistorial() {
       await refrescarPapeleraModal();
     });
   }
-
-  modal.addEventListener('click', (e) => {
-    if (e.target === modal) cerrarPapelera();
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || !estadoPapelera.abierto) return;
-    e.preventDefault();
-    cerrarPapelera();
-  });
 
   // Purga silenciosa de lo caducado nada más arrancar.
   void listarPapelera();

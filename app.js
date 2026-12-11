@@ -1595,21 +1595,12 @@ function initApariencia() {
     else abrirPanelDeApariencia();
   });
 
-  const cerrar = document.getElementById('appearance-modal-cerrar');
-  if (cerrar) cerrar.addEventListener('click', cerrarPanelDeApariencia);
-
-  const cancelarPulsacion = (e) => {
-    // Escape dentro del diálogo: lo cierra y devuelve el foco al botón.
-    if (e.key !== 'Escape' || !panelDeAparienciaAbierto()) return;
-    e.preventDefault();
-    cerrarPanelDeApariencia();
-  };
-  document.addEventListener('keydown', cancelarPulsacion);
-
-  // `aria-modal="true"` obliga a que el Tab no se escape a la página de detrás.
-  // Sin esta trampa, Tab desde el último control del panel aterrizaba en el
-  // interruptor de tema de la cabecera (comprobado en Chrome real).
-  trampaDeFoco(modal);
+  cablearDialogo(modal, {
+    alCerrar: cerrarPanelDeApariencia,
+    cerrarIds: ['appearance-modal-cerrar'],
+    estaAbierto: panelDeAparienciaAbierto,
+    fondoCierra: false,
+  });
 
   const mandoDeVelo = document.getElementById('appearance-vela');
   if (mandoDeVelo) {
@@ -3808,6 +3799,79 @@ function trampaDeFoco(modal) {
   });
 }
 
+/**
+ * Cableado común de un diálogo: trampa de foco, botones de cierre, clic en el
+ * fondo y Escape. Antes cada modal repetía este bloque a mano (con pequeñas
+ * diferencias de memoria: a alguno le faltaba el clic en el fondo o el
+ * preventDefault). Las opciones:
+ *  - alCerrar:      función de cierre del modal.
+ *  - cerrarIds:     ids de botones que cierran (la × y, si lo hay, Cancelar).
+ *  - estaAbierto:   predicado para el Escape (por defecto, siempre true: el
+ *                   cierre de cada modal ya guarda si estaba abierto).
+ *  - fondoCierra:   false para diálogos sin cierre por clic fuera (defecto true).
+ */
+function cablearDialogo(modal, opciones) {
+  if (!modal || typeof modal.addEventListener !== 'function') return;
+  const opts = opciones || {};
+  const alCerrar = typeof opts.alCerrar === 'function' ? opts.alCerrar : () => {};
+
+  trampaDeFoco(modal);
+
+  (opts.cerrarIds || []).forEach((id) => {
+    const boton = document.getElementById(id);
+    if (boton) boton.addEventListener('click', alCerrar);
+  });
+
+  if (opts.fondoCierra !== false) {
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) alCerrar();
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (typeof opts.estaAbierto === 'function' && !opts.estaAbierto()) return;
+    e.preventDefault();
+    alCerrar();
+  });
+}
+
+/**
+ * Apertura común para diálogos con estado { abierto, focoOrigen }: marca,
+ * muestra, aísla el fondo y enfoca lo indicado.
+ */
+function abrirDialogo(modal, estado, elementoFoco) {
+  if (!modal) return;
+  if (estado) {
+    estado.abierto = true;
+    estado.focoOrigen = document.activeElement || null;
+  }
+  modal.classList.remove('is-hidden');
+  aislarFondo();
+  if (elementoFoco && typeof elementoFoco.focus === 'function') {
+    elementoFoco.focus();
+  }
+}
+
+/**
+ * Cierre común: oculta, desaisla y devuelve el foco a quien abrió. Sin
+ * estado (o sin abrir) simplemente oculta si hacía falta; con estado,
+ * respeta su guarda de «ya estaba abierto».
+ */
+function cerrarDialogo(modal, estado) {
+  if (!modal) return;
+  if (estado && !estado.abierto) return;
+  if (estado) estado.abierto = false;
+  modal.classList.add('is-hidden');
+  aislarFondo();
+
+  const origen = estado ? estado.focoOrigen : null;
+  if (estado) estado.focoOrigen = null;
+  if (origen && typeof origen.focus === 'function' && document.contains(origen)) {
+    origen.focus({ preventScroll: true });
+  }
+}
+
 /* Diálogos que tapan la página entera; el resto del body es «fondo». */
 const MODALES_CON_FONDO = ['appearance-modal', 'ext-modal', 'import-modal', 'link-modal', 'palette-modal', 'dup-modal', 'salud-modal', 'nota-modal', 'atajos-modal', 'papelera-modal'];
 
@@ -4868,21 +4932,10 @@ function initExtensiones() {
   if (refrescar) refrescar.addEventListener('click', () => comprobarPermisoExtension());
 
   const modal = document.getElementById('ext-modal');
-  const cerrar = document.getElementById('ext-modal-cerrar');
-  if (cerrar) cerrar.addEventListener('click', () => cerrarDetalleExtension());
-
-  if (modal) {
-    trampaDeFoco(modal);
-
-    // Clic en el fondo (fuera de la caja) cierra el modal.
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) cerrarDetalleExtension();
-    });
-  }
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (modal && !modal.classList.contains('is-hidden')) cerrarDetalleExtension();
+  cablearDialogo(modal, {
+    alCerrar: cerrarDetalleExtension,
+    cerrarIds: ['ext-modal-cerrar'],
+    estaAbierto: () => !!modal && !modal.classList.contains('is-hidden'),
   });
 
   const pagina = document.getElementById('extensions-page');
@@ -6102,11 +6155,11 @@ function initImportacion() {
   }
 
   const modal = document.getElementById('import-modal');
-  const cerrar = document.getElementById('import-modal-cerrar');
-  if (cerrar) cerrar.addEventListener('click', () => cerrarExploradorImportacion());
-
-  const cancelar = document.getElementById('import-cancelar');
-  if (cancelar) cancelar.addEventListener('click', () => cerrarExploradorImportacion());
+  cablearDialogo(modal, {
+    alCerrar: cerrarExploradorImportacion,
+    cerrarIds: ['import-modal-cerrar', 'import-cancelar'],
+    estaAbierto: () => !!modal && !modal.classList.contains('is-hidden'),
+  });
 
   const ejecutar = document.getElementById('import-ejecutar');
   if (ejecutar) ejecutar.addEventListener('click', () => ejecutarImportacion());
@@ -6121,18 +6174,6 @@ function initImportacion() {
       estadoImportacion.destinoId = destino.value || null;
     });
   }
-
-  if (modal) {
-    trampaDeFoco(modal);
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) cerrarExploradorImportacion();
-    });
-  }
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (modal && !modal.classList.contains('is-hidden')) cerrarExploradorImportacion();
-  });
 
   /*
    * Arrastrar y soltar un fichero sobre la sección.
@@ -8390,8 +8431,6 @@ function abrirExploradorDeEnlaces() {
   if (!modal) return;
 
   // Para devolver el foco al cerrar: quien abrió el modal fue una fila.
-  estadoComprobacion.focoOrigen = document.activeElement || null;
-  estadoComprobacion.abierto = true;
   estadoComprobacion.seleccion = new Set();
   estadoComprobacion.expandidos = new Set();
 
@@ -8403,32 +8442,17 @@ function abrirExploradorDeEnlaces() {
   pintarExploradorDeEnlaces();
   pintarAccionDeBorrado();
 
-  modal.classList.remove('is-hidden');
-  aislarFondo();
-
-  const cerrar = document.getElementById('link-modal-cerrar');
-  if (cerrar && typeof cerrar.focus === 'function') cerrar.focus({ preventScroll: true });
+  abrirDialogo(modal, estadoComprobacion, document.getElementById('link-modal-cerrar'));
 }
 
 function cerrarExploradorDeEnlaces() {
   const modal = document.getElementById('link-modal');
-  const estabaAbierto = !!modal && !modal.classList.contains('is-hidden');
-  if (modal) modal.classList.add('is-hidden');
-  aislarFondo();
+  if (!modal) return;
 
-  estadoComprobacion.abierto = false;
   estadoComprobacion.seleccion = new Set();
   estadoComprobacion.expandidos = new Set();
 
-  /*
-   * Al ocultar el modal el elemento enfocado desaparece y el foco se cae al
-   * <body>: se devuelve a la fila de la columna que abrió el diálogo.
-   */
-  const origen = estadoComprobacion.focoOrigen;
-  estadoComprobacion.focoOrigen = null;
-  if (estabaAbierto && origen && typeof origen.focus === 'function' && document.contains(origen)) {
-    origen.focus({ preventScroll: true });
-  }
+  cerrarDialogo(modal, estadoComprobacion);
 }
 
 /* -------------------------------------------------------------------- Borrado */
@@ -8591,11 +8615,11 @@ function initComprobacionEnlaces() {
   }
 
   const modal = document.getElementById('link-modal');
-  const cerrar = document.getElementById('link-modal-cerrar');
-  if (cerrar) cerrar.addEventListener('click', () => cerrarExploradorDeEnlaces());
-
-  const cancelar = document.getElementById('link-cancelar');
-  if (cancelar) cancelar.addEventListener('click', () => cerrarExploradorDeEnlaces());
+  cablearDialogo(modal, {
+    alCerrar: cerrarExploradorDeEnlaces,
+    cerrarIds: ['link-modal-cerrar', 'link-cancelar'],
+    estaAbierto: () => !!modal && !modal.classList.contains('is-hidden'),
+  });
 
   const borrar = document.getElementById('link-borrar');
   if (borrar) {
@@ -8620,18 +8644,6 @@ function initComprobacionEnlaces() {
       pintarExploradorDeEnlaces();
     });
   }
-
-  if (modal) {
-    trampaDeFoco(modal);
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) cerrarExploradorDeEnlaces();
-    });
-  }
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (modal && !modal.classList.contains('is-hidden')) cerrarExploradorDeEnlaces();
-  });
 
   // Estado y resultados guardados: la pestaña nueva se recarga entera.
   comprobarPermisoDeRed()
@@ -9609,11 +9621,9 @@ function abrirNotaDeMarcador(item) {
   const modal = document.getElementById('nota-modal');
   if (!modal || !item || item.id === undefined || item.id === null) return;
 
-  estadoNota.abierto = true;
   estadoNota.id = String(item.id);
   estadoNota.url = urlSegura(item.url) || '';
   estadoNota.titulo = item.title || '';
-  estadoNota.focoOrigen = document.activeElement || null;
 
   const meta = metadatosDeMarcador(estadoNota.id);
   const titulo = document.getElementById('nota-marcador-titulo');
@@ -9631,24 +9641,13 @@ function abrirNotaDeMarcador(item) {
     aviso.textContent = '';
   }
 
-  modal.classList.remove('is-hidden');
-  aislarFondo();
-  if (etiquetas && typeof etiquetas.focus === 'function') etiquetas.focus();
+  abrirDialogo(modal, estadoNota, etiquetas);
 }
 
 function cerrarNota() {
   const modal = document.getElementById('nota-modal');
-  if (!modal || !estadoNota.abierto) return;
-
-  estadoNota.abierto = false;
-  modal.classList.add('is-hidden');
-  aislarFondo();
-
-  const origen = estadoNota.focoOrigen;
-  estadoNota.focoOrigen = null;
-  if (origen && typeof origen.focus === 'function' && document.contains(origen)) {
-    origen.focus({ preventScroll: true });
-  }
+  if (!modal) return;
+  cerrarDialogo(modal, estadoNota);
 }
 
 function guardarNotaDesdeElEditor() {
@@ -9680,29 +9679,17 @@ function initNotas() {
   const modal = document.getElementById('nota-modal');
   if (!modal) return;
 
-  trampaDeFoco(modal);
-
-  const cerrar = document.getElementById('nota-modal-cerrar');
-  if (cerrar) cerrar.addEventListener('click', cerrarNota);
-
-  const cancelar = document.getElementById('nota-cancelar');
-  if (cancelar) cancelar.addEventListener('click', cerrarNota);
+  cablearDialogo(modal, {
+    alCerrar: cerrarNota,
+    cerrarIds: ['nota-modal-cerrar', 'nota-cancelar'],
+    estaAbierto: () => estadoNota.abierto,
+  });
 
   const guardar = document.getElementById('nota-guardar');
   if (guardar) guardar.addEventListener('click', guardarNotaDesdeElEditor);
 
   const borrar = document.getElementById('nota-borrar');
   if (borrar) borrar.addEventListener('click', borrarNotaDelEditor);
-
-  modal.addEventListener('click', (e) => {
-    if (e.target === modal) cerrarNota();
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || !estadoNota.abierto) return;
-    e.preventDefault();
-    cerrarNota();
-  });
 }
 
 /* Atajos de teclado: ver paleta.js (al final). */
@@ -10263,14 +10250,11 @@ async function abrirSalud() {
   const modal = document.getElementById('salud-modal');
   if (!modal || estadoSalud.abierto) return;
 
-  estadoSalud.abierto = true;
   estadoSalud.escaneando = true;
   estadoSalud.datos = null;
-  estadoSalud.focoOrigen = document.activeElement || null;
 
   pintarSalud();
-  modal.classList.remove('is-hidden');
-  aislarFondo();
+  abrirDialogo(modal, estadoSalud, null);
 
   const cerrar = document.getElementById('salud-modal-cerrar');
   if (cerrar && typeof cerrar.focus === 'function') cerrar.focus({ preventScroll: true });
@@ -10385,18 +10369,10 @@ function pintarSalud() {
 
 function cerrarSalud() {
   const modal = document.getElementById('salud-modal');
-  if (!modal || !estadoSalud.abierto) return;
+  if (!modal) return;
 
-  estadoSalud.abierto = false;
   estadoSalud.escaneando = false;
-  modal.classList.add('is-hidden');
-  aislarFondo();
-
-  const origen = estadoSalud.focoOrigen;
-  estadoSalud.focoOrigen = null;
-  if (origen && typeof origen.focus === 'function' && document.contains(origen)) {
-    origen.focus({ preventScroll: true });
-  }
+  cerrarDialogo(modal, estadoSalud);
 }
 
 function initSalud() {
@@ -10404,11 +10380,11 @@ function initSalud() {
   if (abrir) abrir.addEventListener('click', () => void abrirSalud());
 
   const modal = document.getElementById('salud-modal');
-  const cerrar = document.getElementById('salud-modal-cerrar');
-  if (cerrar) cerrar.addEventListener('click', cerrarSalud);
-
-  const cancelar = document.getElementById('salud-cancelar');
-  if (cancelar) cancelar.addEventListener('click', cerrarSalud);
+  cablearDialogo(modal, {
+    alCerrar: cerrarSalud,
+    cerrarIds: ['salud-modal-cerrar', 'salud-cancelar'],
+    estaAbierto: () => estadoSalud.abierto,
+  });
 
   const duplicados = document.getElementById('salud-duplicados');
   if (duplicados) {
@@ -10429,16 +10405,6 @@ function initSalud() {
       cerrarSalud();
       const boton = document.getElementById('link-check-start');
       if (boton) boton.click();
-    });
-  }
-
-  if (modal) {
-    trampaDeFoco(modal);
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) cerrarSalud();
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && estadoSalud.abierto) cerrarSalud();
     });
   }
 }
@@ -11312,15 +11278,12 @@ async function abrirDuplicados() {
   const modal = document.getElementById('dup-modal');
   if (!modal || estadoDuplicados.abierto) return;
 
-  estadoDuplicados.abierto = true;
   estadoDuplicados.escaneando = true;
-  estadoDuplicados.focoOrigen = document.activeElement || null;
   estadoDuplicados.grupos = [];
   estadoDuplicados.seleccion = new Set();
 
   pintarDuplicados();
-  modal.classList.remove('is-hidden');
-  aislarFondo();
+  abrirDialogo(modal, estadoDuplicados, null);
 
   const cerrar = document.getElementById('dup-modal-cerrar');
   if (cerrar && typeof cerrar.focus === 'function') cerrar.focus({ preventScroll: true });
@@ -11478,18 +11441,10 @@ async function borrarDuplicadosSeleccionados() {
 
 function cerrarDuplicados() {
   const modal = document.getElementById('dup-modal');
-  if (!modal || !estadoDuplicados.abierto) return;
+  if (!modal) return;
 
-  estadoDuplicados.abierto = false;
   estadoDuplicados.escaneando = false;
-  modal.classList.add('is-hidden');
-  aislarFondo();
-
-  const origen = estadoDuplicados.focoOrigen;
-  estadoDuplicados.focoOrigen = null;
-  if (origen && typeof origen.focus === 'function' && document.contains(origen)) {
-    origen.focus({ preventScroll: true });
-  }
+  cerrarDialogo(modal, estadoDuplicados);
 
   estadoDuplicados.grupos = [];
   estadoDuplicados.seleccion = new Set();
@@ -11500,24 +11455,14 @@ function initDuplicados() {
   if (abrir) abrir.addEventListener('click', () => void abrirDuplicados());
 
   const modal = document.getElementById('dup-modal');
-  const cerrar = document.getElementById('dup-modal-cerrar');
-  if (cerrar) cerrar.addEventListener('click', cerrarDuplicados);
-
-  const cancelar = document.getElementById('dup-cancelar');
-  if (cancelar) cancelar.addEventListener('click', cerrarDuplicados);
+  cablearDialogo(modal, {
+    alCerrar: cerrarDuplicados,
+    cerrarIds: ['dup-modal-cerrar', 'dup-cancelar'],
+    estaAbierto: () => estadoDuplicados.abierto,
+  });
 
   const borrar = document.getElementById('dup-borrar');
   if (borrar) borrar.addEventListener('click', () => void borrarDuplicadosSeleccionados());
-
-  if (modal) {
-    trampaDeFoco(modal);
-    modal.addEventListener('click', (e) => {
-      if (e.target === modal) cerrarDuplicados();
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && estadoDuplicados.abierto) cerrarDuplicados();
-    });
-  }
 }
 
 // ------------------------------------------------------- Datos de ejemplo
