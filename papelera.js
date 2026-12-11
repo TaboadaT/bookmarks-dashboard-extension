@@ -43,7 +43,13 @@ async function leerEntradasCrudas() {
   if (typeof indexedDB === 'undefined') return papeleraMemoria.slice();
   try {
     const todas = await leerTodasDeAlmacen(IMPORT_BD_PAPELERA);
-    return Array.isArray(todas) ? todas : [];
+    const deIdb = Array.isArray(todas) ? todas : [];
+    // Respaldo en memoria (escrituras que fallaron en IDB a mitad): se fusiona
+    // por id para que una entrada recién guardada no quede invisible.
+    const idsIdb = new Set(deIdb.map((e) => e && e.id));
+    return deIdb.concat(
+      papeleraMemoria.filter((e) => e && !idsIdb.has(e.id))
+    );
   } catch (_) {
     return papeleraMemoria.slice();
   }

@@ -406,12 +406,18 @@ function leerAjustesRemotos() {
       const payload = datos.ajustesSync;
       const n = payload.notasSync ? Number(payload.notasSync.trozos) || 0 : 0;
       if (n > 0) {
+        // Solo se adjuntan si están TODOS los trozos declarados: aplicar un
+        // subconjunto reemplazaría las notas locales por la parte que llegó.
         const notas = {};
+        let encontrados = 0;
         for (let i = 0; i < n; i++) {
           const trozo = datos['ajustesSyncNotas' + i];
-          if (trozo && typeof trozo === 'object') Object.assign(notas, trozo);
+          if (trozo && typeof trozo === 'object') {
+            Object.assign(notas, trozo);
+            encontrados++;
+          }
         }
-        payload.notas = notas;
+        if (encontrados === n) payload.notas = notas;
       }
       resolver(payload);
     };

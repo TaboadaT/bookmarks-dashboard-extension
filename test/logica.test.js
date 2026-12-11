@@ -9807,6 +9807,98 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'y los pinta en el desplegable');
   }
 
+  console.log('\n== 146. Auditoría: trozos parciales y despertar sin ayudante ==');
+  {
+    // A) Si falta un trozo de notas declarado, no se aplican (no se borran las locales).
+    const store146 = {
+      ajustesSync: {
+        version: 1,
+        guardadoEn: 9999999999999,
+        apariencia: { tema: 'sepia', acento: 'teal', fondo: 'ninguno', velo: 0.5 },
+        preferenciasUi: { densidad: 'compacta', rejilla: 'normal', enlaces: 'nueva' },
+        colores: {},
+        notasSync: { trozos: 2 },
+      },
+      ajustesSyncNotas0: { remoto1: { etiquetas: [], nota: 'remota', t: 9 } },
+      // Falta ajustesSyncNotas1 a propósito.
+    };
+    const h146a = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.notasMarcadores = JSON.stringify({
+          local1: { etiquetas: [], nota: 'mi nota local', t: 1 },
+        });
+        sandbox.__syncStore = store146;
+        sandbox.__permisoSync = true;
+        sandbox.chrome.storage = {
+          sync: {
+            set: (obj, cb) => {
+              Object.assign(sandbox.__syncStore, obj);
+              if (cb) cb();
+            },
+            get: (claves, cb) => {
+              if (cb) cb(claves === null ? { ...sandbox.__syncStore } : { ajustesSync: sandbox.__syncStore.ajustesSync || null });
+            },
+            remove: (keys, cb) => {
+              (Array.isArray(keys) ? keys : [keys]).forEach((k) => { delete sandbox.__syncStore[k]; });
+              if (cb) cb();
+            },
+          },
+        };
+        sandbox.chrome.permissions = {
+          contains: (q, cb) => cb(true),
+          request: (q, cb) => cb(true),
+          remove: (q, cb) => cb(true),
+        };
+      },
+    });
+    h146a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h146a.ctx);
+    await esperar(120);
+    eq(await leer(h146a.ctx, 'metadatosDeMarcador("local1").nota'), 'mi nota local',
+      'con un trozo ausente, las notas locales no se reemplazan');
+    eq(await leer(h146a.ctx, 'metadatosDeMarcador("remoto1")'), null,
+      'y el trozo suelto no se aplica a medias');
+
+    // B) despertarImportacion sin el ayudante cargado: no rompe ni se consume.
+    const h146b = await cargar({ sinDiferidos: true });
+    h146b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h146b.ctx);
+    await esperar(40);
+    vm.runInContext(fs.readFileSync(IMPORTACION_JS, 'utf8'), h146b.ctx, {
+      filename: 'importacion.js',
+    });
+    await vm.runInContext('despertarImportacion()', h146b.ctx);
+    eq(await leer(h146b.ctx, 'importacionDespertada'), false,
+      'sin ayudante cargado no se marca despertada (reintenta al siguiente gesto)');
+    vm.runInContext(fs.readFileSync(AYUDANTE_JS, 'utf8'), h146b.ctx, {
+      filename: 'ayudante.js',
+    });
+    await vm.runInContext('despertarImportacion()', h146b.ctx);
+    await esperar(60);
+    eq(await leer(h146b.ctx, 'importacionDespertada'), true,
+      'con el ayudante ya cargado, sí despierta');
+
+    // C) El comando Trash de la paleta pide papelera.js antes de abrir.
+    const h146c = await cargar({ sinDiferidos: true });
+    h146c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h146c.ctx);
+    await esperar(40);
+    vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), h146c.ctx, { filename: 'paleta.js' });
+    await vm.runInContext(
+      'comandosDeLaPaleta().find((c) => c.etiqueta === "Trash…").ejecutar()',
+      h146c.ctx
+    );
+    await esperar(30);
+    const script146c = h146c.doc.querySelectorAll('script')
+      .find((s) => s.src === 'papelera.js');
+    ok(!!script146c, 'ejecutar Trash inyecta papelera.js en vez de fallar');
+    vm.runInContext(fs.readFileSync(PAPELERA_JS, 'utf8'), h146c.ctx, { filename: 'papelera.js' });
+    if (script146c && typeof script146c.onload === 'function') script146c.onload();
+    await esperar(80);
+    ok(!h146c.doc.getElementById('papelera-modal').classList.contains('is-hidden'),
+      'y al llegar, la papelera se abre');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

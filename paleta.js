@@ -101,7 +101,10 @@ function comandosDeLaPaleta() {
       tipo: 'Command',
       etiqueta: 'Trash…',
       palabras: 'papelera borrar eliminados recuperar deshacer historial',
-      ejecutar: () => void abrirPapelera(),
+      ejecutar: () =>
+        void cargarModuloPapelera().then(() => {
+          if (typeof abrirPapelera === 'function') void abrirPapelera();
+        }),
     },
     {
       tipo: 'Command',

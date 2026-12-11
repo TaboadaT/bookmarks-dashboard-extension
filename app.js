@@ -727,7 +727,8 @@ function despertarPaleta(e) {
   void cargarModuloPaleta();
 }
 
-function alCargarPaleta() {
+function alCargarPaleta(ok) {
+  if (ok === false || typeof initPaleta !== 'function') return;
   document.removeEventListener('keydown', despertarPaleta);
   iniciarModuloUnaVez('paleta', initPaleta);
   if (paletaSolicitada && typeof abrirPaleta === 'function') abrirPaleta();
@@ -754,7 +755,8 @@ function initPaletaBootstrap() {
 }
 
 /* --- Bootstrap de ajustes/sync: los botones esperan a que cargue ajustes.js. */
-function alCargarAjustes() {
+function alCargarAjustes(ok) {
+  if (ok === false || typeof initAjustes !== 'function') return;
   quitarOyentesBootstrap('ajustes');
   iniciarModuloUnaVez('ajustes', initAjustes);
   if (typeof initSincronizacion === 'function') void initSincronizacion();
@@ -778,7 +780,8 @@ function initAjustesBootstrap() {
 }
 
 /* --- Bootstrap de salud/duplicados: los botones de la columna esperan. */
-function alCargarSalud() {
+function alCargarSalud(ok) {
+  if (ok === false || typeof initSalud !== 'function') return;
   quitarOyentesBootstrap('salud');
   iniciarModuloUnaVez('salud', initSalud);
   iniciarModuloUnaVez('duplicados', initDuplicados);
@@ -808,7 +811,8 @@ function cargarModuloEnlaces() {
 }
 
 /* --- Bootstrap del motor de enlaces: su botón espera a enlaces.js. */
-function alCargarEnlaces() {
+function alCargarEnlaces(ok) {
+  if (ok === false || typeof initComprobacionEnlaces !== 'function') return;
   quitarOyentesBootstrap('enlaces');
   iniciarModuloUnaVez('enlaces', initComprobacionEnlaces);
 }
@@ -835,7 +839,8 @@ function initComprobacionBootstrap() {
 }
 
 /* --- Bootstrap de la papelera histórica: su botón espera a papelera.js. */
-function alCargarPapelera() {
+function alCargarPapelera(ok) {
+  if (ok === false || typeof initPapeleraHistorial !== 'function') return;
   quitarOyentesBootstrap('papelera');
   iniciarModuloUnaVez('papelera-historica', initPapeleraHistorial);
 }
@@ -856,8 +861,12 @@ function initPapeleraBootstrap() {
 }
 
 /* --- Bootstrap de la importación: botones, soltar y primer gesto esperan. */
-function alCargarImportacion() {
+async function alCargarImportacion(ok) {
+  if (ok === false || typeof initImportacion !== 'function') return;
   quitarOyentesBootstrap('importacion');
+  // El ayudante puede ir por detrás en la carga en paralelo (idle): la
+  // importación lo usa en cuanto se despierta, así que se espera primero.
+  await cargarModuloAyudante();
   iniciarModuloUnaVez('importacion', initImportacion);
 }
 

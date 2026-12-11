@@ -702,6 +702,9 @@ function initImportacion() {
 let importacionDespertada = false;
 function despertarImportacion() {
   if (importacionDespertada) return;
+  // ayudante.js puede no haber llegado aún (carga diferida en carrera con el
+  // gesto): sin él no se marca despertada, que el siguiente gesto reintenta.
+  if (typeof comprobarAyudante !== 'function') return;
   importacionDespertada = true;
   comprobarAyudante()
     .then(() => reanudarEscaneo())
