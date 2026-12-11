@@ -13,3 +13,6 @@ Desktop.ini
 
 # Dependencias futuras (hoy el proyecto no tiene ninguna)
 node_modules/
+
+# Salida de scripts/empaquetar.ps1
+dist/

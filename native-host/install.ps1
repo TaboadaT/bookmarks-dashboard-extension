@@ -22,6 +22,7 @@
 param(
     [string]$ExtensionId = '',
     [string]$ExtensionPath = '',
+    [string]$Destino = '',
     [switch]$NoBuild,
     [switch]$NoRegistry
 )
@@ -31,9 +32,19 @@ $ErrorActionPreference = 'Stop'
 $HostName = 'com.auga.bookmarks_detector'
 $Raiz = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Origen = Join-Path $Raiz 'BookmarksHost.cs'
-$CarpetaBin = Join-Path $Raiz 'bin'
-$Ejecutable = Join-Path $CarpetaBin 'BookmarksHost.exe'
-$Manifiesto = Join-Path $Raiz 'host-manifest.json'
+
+# Destino estable fuera del repo: mover o renombrar la carpeta de la extensión
+# ya no rompe el registro (el .exe y el manifiesto viven aquí, no en bin/).
+# -Destino lo sobreescribe (lo usa la prueba automática con una carpeta tmp).
+if ([string]::IsNullOrWhiteSpace($Destino)) {
+    $baseLocal = $env:LOCALAPPDATA
+    if ([string]::IsNullOrWhiteSpace($baseLocal)) {
+        $baseLocal = Join-Path $HOME 'AppData\Local'
+    }
+    $Destino = Join-Path $baseLocal 'BookmarksDashboardHelper'
+}
+$Ejecutable = Join-Path $Destino 'BookmarksHost.exe'
+$Manifiesto = Join-Path $Destino 'host-manifest.json'
 
 function Escribir([string]$Texto) { Write-Host $Texto }
 
@@ -64,8 +75,8 @@ function Compilar {
         throw "No encuentro BookmarksHost.cs en $Raiz"
     }
 
-    if (-not (Test-Path $CarpetaBin)) {
-        New-Item -ItemType Directory -Path $CarpetaBin | Out-Null
+    if (-not (Test-Path $Destino)) {
+        New-Item -ItemType Directory -Path $Destino | Out-Null
     }
 
     $recompilar = $true

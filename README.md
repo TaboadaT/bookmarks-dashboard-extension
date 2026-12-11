@@ -686,7 +686,9 @@ apuntando a la carpeta anterior.
 - **Scripts clásicos por sección** (orden fijo en `index.html` y en el arnés):
   `theme-init.js` (arranque de apariencia, bloqueante), `bookmarks-import.js`
   (parsers puros), `link-check.js` (comprobación de enlaces), `deshacer.js`
-  (pila de Undo) se cargan como `<script>` fijo antes de `app.js`;
+  (pila de Undo) y `notas.js` (notas, exportación, búsquedas guardadas,
+  títulos y colores —se usa al pintar, por eso va en cabeza—) se cargan como
+  `<script>` fijo antes de `app.js`;
   `papelera.js` (historial de borrados), `ayudante.js` (protocolo nativo),
   `ajustes.js` (copia y sincronización), `salud.js` (salud de la biblioteca y
   duplicados), `paleta.js` (paleta de comandos y atajos), `importacion.js`
@@ -1073,7 +1075,8 @@ doble clic no deshace dos niveles a la vez: mientras una restauración está en
 vuelo, el botón no acepta otra. Si la ventana de Undo caduca, nada se pierde
 tampoco: todo lo borrado queda **30 días en la papelera** (botón **Trash** de la
 cabecera o comando de la paleta), con sus notas y colores fotografiados, y se
-puede restaurar desde ahí o borrar para siempre. No hay permiso nuevo:
+puede restaurar desde ahí o borrar para siempre —y si la carpeta original ya
+no existe, restaura en la raíz avisándolo—. No hay permiso nuevo:
 `bookmarks` ya estaba concedido.
 
 **Privacidad.** El histórico de accesos y el estado de la UI viven en
@@ -1214,7 +1217,8 @@ salvo (un solo golpe de tecla no borra las dos cosas a la vez); un doble
 `Delete` rápido tampoco lanza dos borrados en carrera. Con una tarjeta
 enfocada:
 `N` abre su nota, `M` entra en selección con esa tarjeta y lleva el foco al
-desplegable de destino, y `Delete` borra con Undo. Sobre una **carpeta**
+desplegable de destino, `Delete` borra con Undo y `Alt+↑/↓` lo reordena en su
+carpeta (el foco sigue a la tarjeta recolocada). Sobre una **carpeta**
 enfocada (tarjeta o nodo del árbol), `M` hace lo mismo con la carpeta: la barra
 anuncia «1 folder selected» y su botón **Move** la lleva al destino elegido con
 el mismo Undo (las permanentes se niegan con aviso, como al arrastrar). El comando **Keyboard
@@ -1230,7 +1234,8 @@ botón **Sync settings** activa —pidiendo el permiso `storage` en ese clic, la
 instalación sigue sin aviso de permisos— la sincronización entre equipos de
 apariencia (sin la foto), preferencias, vista, colores y **notas**, vía
 `chrome.storage.sync`: las notas viajan troceadas en claves
-`ajustesSyncNotas0..N` de ≤ 6 KB (las más recientes primero; lo que no cabe
+`ajustesSyncNotas0..N` de ≤ 6 KB en formato tupla denso (las más recientes
+primero; lo que no cabe
 en la cuota de 100 KB no se sincroniza y queda local/exportable —y el propio
 botón lo dice, «212 notes not synced»—), gana lo más
 reciente y aplicarlo no lo vuelve a subir.
@@ -1519,7 +1524,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **147 secciones y 1554 comprobaciones**, todas
+Al final imprime el total: hoy son **149 secciones y 1568 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1621,6 +1626,10 @@ reintroducir:
 | `M` sobre una carpeta la mueve desde la barra de selección | Que mover carpetas sin ratón sea imposible pese a que los marcadores sí pueden. |
 | Las notas se sincronizan troceadas bajo la cuota por ítem | Que las notas queden fuera del sync o que un trozo supere los 8 KB y Chrome lo rechace. |
 | El botón de sync dice cuántas notas no caben | Que la cuota se trague notas en silencio. |
+| Alt+↑/↓ reordena la tarjeta enfocada y el foco la sigue | Que reordenar sea solo de ratón, y que cada salto pierda el foco. |
+| La papelera cae a la raíz si el padre ya no existe | Que restaurar falle en seco pudiendo aterrizar en Bookmarks bar. |
+| El instalador escribe en una ruta estable fuera del repo | Que mover la carpeta de la extensión rompa el registro del ayudante. |
+| El empaquetado excluye suite y artefactos generados | Que el zip lleve tests o el manifiesto de este equipo a otra máquina. |
 | El CSV neutraliza fórmulas al inicio de celda | Que un título importado ejecute una fórmula al abrir la exportación en una hoja de cálculo. |
 | El motor de enlaces llega al primer uso y la búsqueda lo reclama si falta | Que buscar por operadores rompa sin el módulo cargado, o que el arranque pague su parseo. |
 | Un trozo de notas ausente no se aplica a medias | Que un sync parcial reemplace las notas locales por un subconjunto. |

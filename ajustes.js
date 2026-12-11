@@ -408,13 +408,26 @@ function leerAjustesRemotos() {
       if (n > 0) {
         // Solo se adjuntan si están TODOS los trozos declarados: aplicar un
         // subconjunto reemplazaría las notas locales por la parte que llegó.
+        // Cada trozo puede venir en formato denso (array de tuplas
+        // [id, etiquetas, nota, t]) o en el formato objeto anterior.
         const notas = {};
         let encontrados = 0;
         for (let i = 0; i < n; i++) {
           const trozo = datos['ajustesSyncNotas' + i];
-          if (trozo && typeof trozo === 'object') {
+          if (!trozo || typeof trozo !== 'object') continue;
+          encontrados++;
+          if (Array.isArray(trozo)) {
+            for (const tupla of trozo) {
+              if (Array.isArray(tupla) && tupla.length >= 4) {
+                notas[String(tupla[0])] = {
+                  etiquetas: Array.isArray(tupla[1]) ? tupla[1] : [],
+                  nota: String(tupla[2] || ''),
+                  t: Number(tupla[3]) || 0,
+                };
+              }
+            }
+          } else {
             Object.assign(notas, trozo);
-            encontrados++;
           }
         }
         if (encontrados === n) payload.notas = notas;
@@ -516,25 +529,29 @@ function trocearNotasSync() {
     (a, b) => (b[1].t || 0) - (a[1].t || 0)
   );
 
+  // Formato denso: cada nota es [id, etiquetas, nota, t] en vez de un objeto
+  // {"id":{"etiquetas":…,"nota":…,"t":…}} — ahorra ~30-40 % por nota y caben
+  // más en la misma cuota. Al leer se acepta también el formato objeto viejo.
   const trozosTodos = [];
-  let actual = {};
+  let actual = [];
   for (const [id, dato] of ordenadas) {
-    const entrada = {
-      etiquetas: (dato.etiquetas || []).slice(),
-      nota: dato.nota || '',
-      t: dato.t || 0,
-    };
-    const prueba = { ...actual, [id]: entrada };
+    const tupla = [
+      String(id),
+      (dato.etiquetas || []).slice(),
+      dato.nota || '',
+      dato.t || 0,
+    ];
+    const prueba = actual.concat([tupla]);
     if (longitudEnBytes(JSON.stringify(prueba)) > SYNC_NOTAS_MAX_BYTES_TROZO) {
-      if (Object.keys(actual).length > 0) trozosTodos.push(actual);
-      actual = {};
-      if (longitudEnBytes(JSON.stringify({ [id]: entrada })) > SYNC_NOTAS_MAX_BYTES_TROZO) {
+      if (actual.length > 0) trozosTodos.push(actual);
+      actual = [];
+      if (longitudEnBytes(JSON.stringify([tupla])) > SYNC_NOTAS_MAX_BYTES_TROZO) {
         continue;
       }
     }
-    actual[id] = entrada;
+    actual.push(tupla);
   }
-  if (Object.keys(actual).length > 0) trozosTodos.push(actual);
+  if (actual.length > 0) trozosTodos.push(actual);
 
   const trozos = [];
   let total = 0;
@@ -546,7 +563,7 @@ function trocearNotasSync() {
     total += bytes;
   }
 
-  const incluidos = trozos.reduce((n, trozo) => n + Object.keys(trozo).length, 0);
+  const incluidos = trozos.reduce((n, trozo) => n + trozo.length, 0);
   ultimasNotasSinSincronizar = Math.max(0, ordenadas.length - incluidos);
   return trozos;
 }

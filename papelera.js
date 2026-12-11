@@ -193,7 +193,30 @@ function accionDeshacerConPapelera(idEntrada, descriptores) {
   };
 }
 
-/** Restaura una entrada de la papelera. Devuelve true si algo volvió. */
+/** ¿Sigue viva una carpeta (para decidir si restaurar ahí o en la raíz)? */
+async function carpetaSigueViva(id) {
+  try {
+    const crudo = await comoPromesa(() => chrome.bookmarks.get(id));
+    const nodo = Array.isArray(crudo) ? crudo[0] : crudo;
+    return !!nodo && !nodo.url;
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Id de una carpeta de primer nivel (Bookmarks bar en Chrome). */
+function idCarpetaRaiz() {
+  const raiz = (estado.foldersList || []).find((c) => !c.padreId);
+  return raiz ? String(raiz.id) : null;
+}
+
+/**
+ * Restaura una entrada de la papelera.
+ *
+ * Si la carpeta original ya no existe, cae a la carpeta raíz en vez de
+ * fallar: se devuelve 'raiz' para avisar de dónde aterrizó; 'ok' si volvió
+ * a su sitio; false si no volvió nada (la entrada se conserva).
+ */
 async function restaurarDesdePapelera(entrada) {
   if (!entrada) return false;
 
@@ -219,10 +242,18 @@ async function restaurarDesdePapelera(entrada) {
       }
     }
 
-    const ok = await restaurarSubarbol(entrada.subarbol, entrada.parentId, entrada.index);
+    const padreVivo =
+      entrada.parentId && (await carpetaSigueViva(entrada.parentId));
+    const parentIdFinal = padreVivo ? entrada.parentId : idCarpetaRaiz();
+    const indiceFinal = padreVivo ? entrada.index : null;
+
+    let ok = false;
+    if (parentIdFinal) {
+      ok = await restaurarSubarbol(entrada.subarbol, parentIdFinal, indiceFinal);
+    }
     if (ok) {
       await borrarDePapelera(entrada.id);
-      return true;
+      return padreVivo ? 'ok' : 'raiz';
     }
 
     let tocado = false;
@@ -239,7 +270,34 @@ async function restaurarDesdePapelera(entrada) {
     return false;
   }
 
-  const creados = await restaurarMarcadores(entrada.descriptores || []);
+  const descriptores = entrada.descriptores || [];
+  const raizId = idCarpetaRaiz();
+  const vivosCache = new Map();
+  const efectivos = [];
+  let usoRaiz = false;
+
+  for (const d of descriptores) {
+    let destino = d.parentId;
+    if (destino) {
+      const clave = String(destino);
+      if (!vivosCache.has(clave)) vivosCache.set(clave, await carpetaSigueViva(clave));
+      if (!vivosCache.get(clave)) destino = raizId;
+    } else {
+      destino = raizId;
+    }
+    if (!destino) continue;
+    if (String(destino) !== String(d.parentId)) usoRaiz = true;
+    efectivos.push(
+      String(destino) === String(d.parentId) ? d : { ...d, parentId: destino, index: null }
+    );
+  }
+
+  if (efectivos.length === 0) {
+    anunciar('copiar-live', 'Could not restore: the original folder no longer exists');
+    return false;
+  }
+
+  const creados = await restaurarMarcadores(efectivos);
   if (!creados || creados.length === 0) {
     anunciar('copiar-live', 'Could not restore: the original folder no longer exists');
     return false;
@@ -262,7 +320,7 @@ async function restaurarDesdePapelera(entrada) {
   if (aplicados > 0) guardarMetadatosDeMarcadores();
 
   await borrarDePapelera(entrada.id);
-  return true;
+  return usoRaiz ? 'raiz' : 'ok';
 }
 
 function renderPapelera(entradas) {
@@ -310,8 +368,13 @@ function renderPapelera(entradas) {
     restaurar.type = 'button';
     restaurar.addEventListener('click', async () => {
       restaurar.disabled = true;
-      const ok = await restaurarDesdePapelera(entrada);
-      if (ok) anunciar('copiar-live', 'Restored');
+      const resultado = await restaurarDesdePapelera(entrada);
+      if (resultado) {
+        anunciar(
+          'copiar-live',
+          resultado === 'raiz' ? 'Restored to the bookmarks bar' : 'Restored'
+        );
+      }
       await refrescarPapeleraModal();
     });
     fila.appendChild(restaurar);

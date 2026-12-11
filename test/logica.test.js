@@ -27,6 +27,7 @@ const PALETA_JS = path.join(__dirname, '..', 'paleta.js');
 const SALUD_JS = path.join(__dirname, '..', 'salud.js');
 const IMPORTACION_JS = path.join(__dirname, '..', 'importacion.js');
 const ENLACES_JS = path.join(__dirname, '..', 'enlaces.js');
+const NOTAS_JS = path.join(__dirname, '..', 'notas.js');
 const IMPORT = path.join(__dirname, '..', 'bookmarks-import.js');
 const CHECK = path.join(__dirname, '..', 'link-check.js');
 const INDEX = path.join(__dirname, '..', 'index.html');
@@ -1116,7 +1117,7 @@ function makeChrome(arbol, opciones = {}) {
       onImportEnded: evento('onImportEnded'),
 
       getTree: (cb) => cb(JSON.parse(JSON.stringify([arbol]))),
-      getRecent: (n, cb) => cb(JSON.parse(JSON.stringify(arbol.children[1].children.filter((x) => x.url))).slice(0, n)),
+      getRecent: (n, cb) => cb(JSON.parse(JSON.stringify(((arbol.children[1] || {}).children || []).filter((x) => x.url))).slice(0, n)),
       getChildren: (id, cb) => {
         const nodo = (function buscar(n) {
           if (n.id === id) return n;
@@ -1448,6 +1449,7 @@ async function cargar(opciones = {}) {
   vm.runInContext(fs.readFileSync(IMPORT, 'utf8'), ctx, { filename: 'bookmarks-import.js' });
   vm.runInContext(fs.readFileSync(CHECK, 'utf8'), ctx, { filename: 'link-check.js' });
   vm.runInContext(fs.readFileSync(DESHACER, 'utf8'), ctx, { filename: 'deshacer.js' });
+  vm.runInContext(fs.readFileSync(NOTAS_JS, 'utf8'), ctx, { filename: 'notas.js' });
   // Los módulos diferidos se precargan salvo que la prueba quiera ejercitar
   // los bootstrap de carga diferida (sinDiferidos: ni papelera ni paleta…).
   if (!opciones.sinDiferidos) {
@@ -5424,7 +5426,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
         try {
           const salida = execFileSync(
             'powershell',
-            ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(tmp, 'install.ps1')].concat(args),
+            ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(tmp, 'install.ps1'),
+              '-Destino', path.join(tmp, 'helper')].concat(args),
             { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
           );
           return { ok: true, salida: String(salida) };
@@ -5446,16 +5449,16 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
           'y el mensaje dice que falta el ejecutable, sin compilar nada');
 
         // 2) -NoBuild con ejecutable: lo usa y no compila.
-        fs.mkdirSync(path.join(tmp, 'bin'));
-        fs.writeFileSync(path.join(tmp, 'bin', 'BookmarksHost.exe'), 'no es un exe real');
+        fs.mkdirSync(path.join(tmp, 'helper'));
+        fs.writeFileSync(path.join(tmp, 'helper', 'BookmarksHost.exe'), 'no es un exe real');
         const conExe = correr(['-NoBuild', '-NoRegistry', '-ExtensionId', ID_OK]);
         ok(conExe.ok, 'con ejecutable, -NoBuild termina bien');
         ok(/no se compila/i.test(conExe.salida),
           'y dice que no compila: el interruptor hace algo');
         ok(!/compilando/i.test(conExe.salida), 'y de verdad no invoca al compilador');
-        ok(fs.existsSync(path.join(tmp, 'host-manifest.json')),
-          'el manifiesto se escribe en la carpeta del script');
-        const manifiesto = JSON.parse(fs.readFileSync(path.join(tmp, 'host-manifest.json'), 'utf8'));
+        ok(fs.existsSync(path.join(tmp, 'helper', 'host-manifest.json')),
+          'el manifiesto se escribe en la carpeta destino');
+        const manifiesto = JSON.parse(fs.readFileSync(path.join(tmp, 'helper', 'host-manifest.json'), 'utf8'));
         eq(manifiesto.allowed_origins[0], 'chrome-extension://' + ID_OK + '/',
           'con la extensión que se le pasó');
         eq(manifiesto.name, 'com.auga.bookmarks_detector', 'y el nombre del host');
@@ -8863,7 +8866,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       .map((m) => m[1]);
     eq(
       scriptsIndex.join(','),
-      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,app.js',
+      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,notas.js,app.js',
       'los scripts inmediatos de index.html van en el orden esperado'
     );
 
@@ -9544,8 +9547,11 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const storeA142 = h142a.sandbox.__syncStore;
     ok(storeA142.ajustesSync && storeA142.ajustesSync.notasSync.trozos === 1,
       'el pago principal anuncia 1 trozo de notas');
-    eq(storeA142.ajustesSyncNotas0.nota1.nota, 'hola mundo',
-      'y el trozo lleva la nota');
+    eq(
+      (storeA142.ajustesSyncNotas0 || []).find((t) => t[0] === 'nota1')[2],
+      'hola mundo',
+      'y el trozo lleva la nota (formato tupla)'
+    );
 
     // B) Otro equipo con ese almacén aplicado al arrancar recupera la nota.
     const h142b = await cargar({
@@ -9939,6 +9945,178 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
         !csv147.includes(`"'Normal`),
       'los valores benignos no se tocan'
     );
+  }
+
+  console.log('\n== 148. Alt+flechas para reordenar y papelera que cae a la raíz ==');
+  {
+    const h147 = await cargar();
+    const bar147 = h147.arbol.children[0];
+    const work147 = bar147.children[0];
+    bar147.children.forEach((c, i) => {
+      c.parentId = bar147.id;
+      c.index = i;
+    });
+    work147.children.forEach((b, i) => {
+      b.parentId = work147.id;
+      b.index = i;
+    });
+    const orden147 = () => work147.children.map((b) => String(b.id)).join(',');
+    const ids147 = work147.children.map((b) => String(b.id));
+
+    h147.doc.readyState = 'loading';
+    await vm.runInContext('init()', h147.ctx);
+    await esperar(40);
+    const grid147 = () => h147.doc.getElementById('main-content-grid');
+    grid147().querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar147.id))
+      .click();
+    await esperar(50);
+    grid147().querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work147.id))
+      .click();
+    await esperar(50);
+
+    // Alt+Abajo en DocA: pasa a la segunda posición y el foco la sigue.
+    const tarjeta147 = () =>
+      grid147().querySelectorAll('.bookmark-card')
+        .find((b) => b.getAttribute('data-marcador-id') === ids147[0]);
+    tarjeta147().focus();
+    tarjeta147().dispatch('keydown', { key: 'ArrowDown', altKey: true });
+    await esperar(150);
+    eq(orden147(), [ids147[1], ids147[0], ids147[2]].join(','),
+      'Alt+↓ baja el marcador una posición');
+    eq(h147.doc.activeElement.getAttribute('data-marcador-id'), ids147[0],
+      'y el foco sigue en la tarjeta recolocada');
+
+    // Alt+Arriba la devuelve; otra vez arriba del todo no hace nada.
+    tarjeta147().dispatch('keydown', { key: 'ArrowUp', altKey: true });
+    await esperar(150);
+    eq(orden147(), ids147.join(','), 'Alt+↑ la sube a su sitio');
+    const movidos147 = h147.acciones.movidos.length;
+    tarjeta147().dispatch('keydown', { key: 'ArrowUp', altKey: true });
+    await esperar(80);
+    eq(h147.acciones.movidos.length, movidos147, 'ya arriba, Alt+↑ no mueve nada');
+    eq(orden147(), ids147.join(','), 'y el orden no cambia');
+
+    // B) Papelera: padre borrado entretanto -> cae a la raíz (marcadores).
+    const h147b = await cargar();
+    const barB147 = h147b.arbol.children[0];
+    const workB147 = barB147.children[0];
+    barB147.children.forEach((c, i) => {
+      c.parentId = barB147.id;
+      c.index = i;
+    });
+    workB147.children.forEach((b, i) => {
+      b.parentId = workB147.id;
+      b.index = i;
+    });
+    h147b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h147b.ctx);
+    await esperar(40);
+    const gridB147 = h147b.doc.getElementById('main-content-grid');
+    gridB147.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(barB147.id))
+      .click();
+    await esperar(50);
+    gridB147.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(workB147.id))
+      .click();
+    await esperar(50);
+    const tarjetaB147 = gridB147.querySelectorAll('.bookmark-card')[0];
+    tarjetaB147.focus();
+    tarjetaB147.dispatch('keydown', { key: 'Delete' });
+    await esperar(80);
+
+    await h147b.chrome.bookmarks.removeTree(workB147.id);
+    await vm.runInContext('refrescarVistaActual()', h147b.ctx);
+    await esperar(80);
+
+    const entrada147 = await leer(h147b.ctx, '(async () => (await listarPapelera())[0])()');
+    const resultado147 = await vm.runInContext('restaurarDesdePapelera', h147b.ctx)(entrada147);
+    await esperar(80);
+    eq(resultado147, 'raiz', 'sin su carpeta, restaura cayendo a la raíz');
+    const creado147 = h147b.acciones.bookmarksCreados[h147b.acciones.bookmarksCreados.length - 1];
+    eq(creado147.parentId, barB147.id, 'y el marcador aterriza en Bookmarks bar');
+    eq(await leer(h147b.ctx, '(async () => (await listarPapelera()).length)()'), 0,
+      'la entrada sale de la papelera');
+
+    // C) Papelera: la carpeta contenedora borrada también cae a la raíz.
+    const h147c = await cargar();
+    const barC147 = h147c.arbol.children[0];
+    const workC147 = barC147.children[0];
+    const otherC147 = h147c.arbol.children[1];
+    barC147.children.forEach((c, i) => {
+      c.parentId = barC147.id;
+      c.index = i;
+    });
+    h147c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h147c.ctx);
+    await esperar(40);
+    const gridC147 = h147c.doc.getElementById('main-content-grid');
+    gridC147.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(barC147.id))
+      .click();
+    await esperar(50);
+    const tarjetaWork147 = gridC147.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(workC147.id));
+    tarjetaWork147.focus();
+    tarjetaWork147.dispatch('keydown', { key: 'Delete' });
+    await esperar(100);
+
+    await h147c.chrome.bookmarks.removeTree(barC147.id);
+    await vm.runInContext('refrescarVistaActual()', h147c.ctx);
+    await esperar(80);
+
+    const entrada147c = await leer(h147c.ctx, '(async () => (await listarPapelera())[0])()');
+    const resultado147c = await vm.runInContext('restaurarDesdePapelera', h147c.ctx)(entrada147c);
+    await esperar(100);
+    eq(resultado147c, 'raiz', 'la carpeta también cae a la raíz viva');
+    const carpetaCreada147 = h147c.acciones.bookmarksCreados
+      .find((c) => c.title === 'Work' && !c.url);
+    eq(carpetaCreada147.parentId, otherC147.id,
+      'y se recrea dentro de la raíz que queda (Other bookmarks)');
+  }
+
+  console.log('\n== 149. El empaquetado produce un zip limpio ==');
+  {
+    if (process.platform !== 'win32') {
+      ok(true, 'solo se puede probar en Windows: aquí no se toca nada');
+    } else {
+      const { execFileSync } = require('child_process');
+      const os = require('os');
+      const tmp148 = fs.mkdtempSync(path.join(os.tmpdir(), 'bd-pkg-'));
+      const zip148 = path.join(tmp148, 'paquete.zip');
+      try {
+        execFileSync(
+          'powershell',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+            path.join(__dirname, '..', 'scripts', 'empaquetar.ps1'),
+            '-Salida', zip148],
+          { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+        );
+        ok(fs.existsSync(zip148) && fs.statSync(zip148).size > 10000,
+          'el script crea el zip con contenido');
+        const lista148 = execFileSync(
+          'powershell',
+          ['-NoProfile', '-Command',
+            "Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+            "$z = [System.IO.Compression.ZipFile]::OpenRead('" +
+            zip148.replace(/'/g, "''") + "'); " +
+            "$z.Entries.FullName -join \"`n\"; $z.Dispose()"],
+          { encoding: 'utf8', windowsHide: true }
+        ).replace(/\\/g, '/');
+        ok(lista148.includes('app.js') && lista148.includes('manifest.json'),
+          'el zip lleva la extensión');
+        ok(lista148.includes('native-host/install.ps1') &&
+          lista148.includes('native-host/BookmarksHost.cs'),
+          'y el código del ayudante para instalarlo en otro equipo');
+        ok(!lista148.includes('test/') && !lista148.includes('host-manifest') &&
+          !lista148.includes('native-host/bin'),
+          'sin la suite ni artefactos generados de este equipo');
+      } finally {
+        fs.rmSync(tmp148, { recursive: true, force: true });
+      }
+    }
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

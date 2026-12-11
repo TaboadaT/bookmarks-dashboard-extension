@@ -1,5 +1,11 @@
 $ErrorActionPreference = 'Stop'
-$exe = Join-Path $PSScriptRoot 'bin\BookmarksHost.exe'
+$exe = $null
+if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    $exe = Join-Path $env:LOCALAPPDATA 'BookmarksDashboardHelper\BookmarksHost.exe'
+}
+if ([string]::IsNullOrWhiteSpace($exe) -or -not (Test-Path $exe)) {
+    $exe = Join-Path $PSScriptRoot 'bin\BookmarksHost.exe'
+}
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $exe
