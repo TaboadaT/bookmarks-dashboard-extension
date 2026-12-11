@@ -122,6 +122,26 @@ const estadoImportacion = {
   // Índice id -> nodo de la fuente abierta (para subir por los ancestros).
   nodosPorId: new Map(),
 
+  /*
+   * Clasificación de cada enlace de la fuente abierta al abrir el explorador:
+   * 'nuevo', 'duplicado-chrome', 'duplicado-fuente', 'muerto' o
+   * 'no-importable'. Lo que no es 'nuevo' se excluye POR DEFECTO: marcar una
+   * carpeta no lo selecciona, y el resumen y el plan lo vuelven a descartar
+   * por si acaso. Se rehace en cada apertura (el catálogo de Chrome cambia).
+   */
+  clasificacion: new Map(),
+
+  /*
+   * Cuántos descendientes «contables» tiene cada carpeta para su casilla:
+   * subcarpetas + enlaces nuevos. Con los excluidos fuera del denominador,
+   * marcar una carpeta con duplicados o muertos dentro la deja marcada del
+   * todo (todo lo importable está marcado), no a medias para siempre.
+   */
+  elegiblesPorNodo: new Map(),
+
+  // URLs normalizadas que la última comprobación marcó como rotas (≤7 días).
+  urlsMuertas: new Set(),
+
   // Carpetas del árbol desplegadas en el explorador.
   expandidos: new Set(),
 
@@ -1187,6 +1207,11 @@ function abrirExploradorImportacion(fuente) {
   estadoImportacion.filasImportacion = new Map();
   // Índice id -> nodo: permite subir por los ancestros sin recorrer el árbol.
   estadoImportacion.nodosPorId = indexarPorId(fuente.arbol);
+  // Clasificación por defecto (duplicados y muertos conocidos: fuera).
+  const clasificacion = clasificarNodosImportacion(fuente);
+  estadoImportacion.clasificacion = clasificacion.mapa;
+  estadoImportacion.elegiblesPorNodo = clasificacion.elegibles;
+  estadoImportacion.urlsMuertas = clasificacion.muertos;
 
   const titulo = document.getElementById('import-modal-title');
   if (titulo) titulo.textContent = fuente.etiqueta || fuente.navegador;
@@ -1217,6 +1242,9 @@ function cerrarExploradorImportacion() {
   estadoImportacion.marcadosPorNodo = new Map();
   estadoImportacion.filasImportacion = new Map();
   estadoImportacion.nodosPorId = new Map();
+  estadoImportacion.clasificacion = new Map();
+  estadoImportacion.elegiblesPorNodo = new Map();
+  estadoImportacion.urlsMuertas = new Set();
   estadoImportacion.importando = false;
 
   /*
@@ -1431,7 +1459,11 @@ function construirNodosImportacion(nodos, presupuesto) {
       fila.appendChild(etiqueta);
     }
 
-    // Marca de duplicado: se compara contra lo que YA hay en Chrome.
+    /*
+     * Marca según la clasificación al abrir: lo que lleva «is-duplicado»
+     * (en Chrome, repetido en la fuente o muerto conocido) viene excluido
+     * por defecto y marcar su carpeta no lo selecciona.
+     */
     if (!esCarpeta && nodo.url) {
       if (!urlImportable(nodo.url)) {
         // javascript:, file:, ftp:... no se pueden crear en Chrome.
@@ -1439,14 +1471,28 @@ function construirNodosImportacion(nodos, presupuesto) {
           crearElemento('span', 'imp-marca is-duplicado', 'unsupported')
         );
       } else {
-        const duplicado = catalogoUrlsChrome().has(normUrlDeNodo(nodo));
-        fila.appendChild(
-          crearElemento(
-            'span',
-            'imp-marca ' + (duplicado ? 'is-duplicado' : 'is-nuevo'),
-            duplicado ? 'in Chrome' : 'new'
-          )
-        );
+        const clase =
+          estadoImportacion.clasificacion &&
+          estadoImportacion.clasificacion.get(nodo.id);
+        const marcas = {
+          'duplicado-chrome': 'in Chrome',
+          'duplicado-fuente': 'repeated',
+          muerto: 'not found',
+        };
+        if (clase && marcas[clase]) {
+          fila.appendChild(crearElemento('span', 'imp-marca is-duplicado', marcas[clase]));
+        } else if (clase === 'nuevo') {
+          fila.appendChild(crearElemento('span', 'imp-marca is-nuevo', 'new'));
+        } else {
+          const duplicado = catalogoUrlsChrome().has(normUrlDeNodo(nodo));
+          fila.appendChild(
+            crearElemento(
+              'span',
+              'imp-marca ' + (duplicado ? 'is-duplicado' : 'is-nuevo'),
+              duplicado ? 'in Chrome' : 'new'
+            )
+          );
+        }
       }
     }
 
@@ -1472,6 +1518,119 @@ function normUrlDeNodo(nodo) {
   if (typeof nodo.normUrl === 'string') return nodo.normUrl;
   nodo.normUrl = normalizarUrl(nodo.url);
   return nodo.normUrl;
+}
+
+/**
+ * URLs (normalizadas) que se sabe que ya no existen.
+ *
+ * No se comprueba nada en vivo al importar (sin red ni permiso nuevo de
+ * golpe): se usa lo que la última comprobación de enlaces dejó —en memoria
+ * si el motor está cargado, o en la copia guardada, que vale 7 días igual
+ * que en el explorador de problemas— y solo con severidad `roto` (404, 410,
+ * 451, contenido eliminado o no poder abrirlo). Un aviso (403, 5xx, tiempo
+ * agotado) NO excluye: puede ser el sitio cerrando la puerta o un momento
+ * malo, y el enlace puede existir perfectamente.
+ */
+function urlsMuertasConocidas() {
+  const salida = new Set();
+  const anadir = (resultados) => {
+    (resultados || []).forEach((r) => {
+      if (!r || r.severidad !== 'roto' || !r.url) return;
+      const norm = normalizarUrl(r.url);
+      if (norm) salida.add(norm);
+    });
+  };
+
+  // En memoria, si el motor de enlaces ya se cargó en esta pestaña.
+  try {
+    if (
+      typeof estadoComprobacion !== 'undefined' &&
+      estadoComprobacion &&
+      Array.isArray(estadoComprobacion.resultados) &&
+      estadoComprobacion.resultados.length > 0 &&
+      (!estadoComprobacion.momento ||
+        Date.now() - estadoComprobacion.momento <= 7 * 24 * 60 * 60 * 1000)
+    ) {
+      anadir(estadoComprobacion.resultados);
+    }
+  } catch (_) {
+    // Sin motor cargado: manda la copia guardada.
+  }
+
+  try {
+    const bruto = localStorage.getItem(CLAVE_ALMACEN_COMPROBACION);
+    if (!bruto) return salida;
+    const guardado = JSON.parse(bruto);
+    const momento = Number(guardado && guardado.momento) || 0;
+    if (!momento || Date.now() - momento > 7 * 24 * 60 * 60 * 1000) return salida;
+    const problemas =
+      typeof sanearProblemasGuardados === 'function'
+        ? sanearProblemasGuardados(guardado && guardado.problemas, 500)
+        : guardado && guardado.problemas;
+    anadir(problemas);
+  } catch (_) {
+    // Copia ilegible: sin muertos conocidos, como si nunca se comprobó.
+  }
+  return salida;
+}
+
+/**
+ * Clasifica cada enlace de la fuente ANTES de pintar: qué entra por defecto
+ * y qué se excluye (y por qué, para su marca en la fila).
+ *
+ * Orden de motivos: no importable → ya en Chrome → repetido en la fuente →
+ * muerto conocido → nuevo. El primero que aparece en el árbol (en
+ * profundidad) gana la repetición dentro de la fuente, igual que en el
+ * plan. También cuenta los descendientes «contables» de cada carpeta
+ * (subcarpetas + enlaces nuevos) para el estado de su casilla.
+ */
+function clasificarNodosImportacion(fuente) {
+  const mapa = new Map();
+  const elegibles = new Map();
+  const muertos = urlsMuertasConocidas();
+  const enChrome = catalogoUrlsChrome();
+  const vistos = new Set();
+
+  (function rec(nodos) {
+    (nodos || []).forEach((nodo) => {
+      if (!nodo) return;
+      if (!nodo.url) {
+        if (nodo.hijos && nodo.hijos.length) rec(nodo.hijos);
+        return;
+      }
+      if (!urlImportable(nodo.url)) {
+        mapa.set(nodo.id, 'no-importable');
+        return;
+      }
+      const norm = normUrlDeNodo(nodo);
+      if (enChrome.has(norm)) {
+        mapa.set(nodo.id, 'duplicado-chrome');
+        return;
+      }
+      if (vistos.has(norm)) {
+        mapa.set(nodo.id, 'duplicado-fuente');
+        return;
+      }
+      vistos.add(norm);
+      mapa.set(nodo.id, muertos.has(norm) ? 'muerto' : 'nuevo');
+    });
+  })(fuente && fuente.arbol ? fuente.arbol.children : []);
+
+  (function contar(nodo) {
+    let total = 0;
+    (nodo.hijos || []).forEach((hijo) => {
+      if (!hijo) return;
+      if (hijo.url) {
+        if (mapa.get(hijo.id) === 'nuevo') total++;
+      } else {
+        total += 1 + contar(hijo);
+      }
+    });
+    elegibles.set(nodo.id, total);
+    return total;
+  })(fuente.arbol);
+
+  return { mapa, elegibles, muertos };
 }
 
 /** Cuántos descendientes tiene un nodo (0 si no se sabe). */
@@ -1510,7 +1669,24 @@ function idsAncestrosDeNodo(nodo) {
 function alternarNodoImportacion(nodo, marcado) {
   if (!nodo) return;
 
-  const ids = [nodo.id].concat(idsDescendientes(nodo));
+  let ids = [nodo.id].concat(idsDescendientes(nodo));
+
+  /*
+   * Al MARCAR, lo excluido por defecto ni se selecciona: duplicados (ya en
+   * Chrome o repetidos en la fuente), muertos conocidos y no importables
+   * quedan fuera aunque se marque la carpeta entera. Desmarcar, en cambio,
+   * retira todo como siempre. Sin clasificación (árbol no abierto con
+   * `abrirExploradorImportacion`), comportamiento de siempre.
+   */
+  if (marcado && estadoImportacion.clasificacion && estadoImportacion.clasificacion.size > 0) {
+    const indice = estadoImportacion.nodosPorId;
+    ids = ids.filter((id) => {
+      const n = (indice && indice.get(id)) || (id === nodo.id ? nodo : null);
+      if (!n || !n.url) return true;
+      const clase = estadoImportacion.clasificacion.get(id);
+      return !clase || clase === 'nuevo';
+    });
+  }
 
   /*
    * Sólo cuentan los nodos que CAMBIAN de estado: si un hijo ya estaba
@@ -1596,6 +1772,23 @@ function alternarExpandidoImportacion(id) {
 function estadoSeleccionNodo(nodo) {
   if (!nodo) return 'nada';
 
+  /*
+   * Con clasificación, el denominador son los descendientes contables
+   * (subcarpetas + enlaces nuevos): una carpeta cuyos duplicados o muertos
+   * vienen excluidos puede quedar «marcada del todo» al marcarla, porque
+   * todo lo importable dentro está marcado. Sin nada importable dentro,
+   * la casilla no se marca.
+   */
+  const elegibles = estadoImportacion.elegiblesPorNodo;
+  if (elegibles && elegibles.has(nodo.id)) {
+    const totalElegible = elegibles.get(nodo.id);
+    if (totalElegible === 0) return 'nada';
+    const marcadosElegibles = estadoImportacion.marcadosPorNodo.get(nodo.id) || 0;
+    if (marcadosElegibles <= 0) return 'nada';
+    if (marcadosElegibles >= totalElegible) return 'todo';
+    return 'parte';
+  }
+
   const total = totalDescendientesDe(nodo);
   if (total === 0) {
     return estadoImportacion.seleccion.has(nodo.id) ? 'todo' : 'nada';
@@ -1626,26 +1819,36 @@ function tieneSeleccionados(nodo) {
  * cuentan como el mismo marcador.
  */
 function calcularResumenImportacion() {
-  const resumen = { seleccionadas: 0, nuevas: 0, duplicadas: 0, invalidas: 0 };
+  const resumen = { seleccionadas: 0, nuevas: 0, duplicadas: 0, invalidas: 0, muertas: 0 };
   const fuente = estadoImportacion.fuenteActiva;
   if (!fuente || !fuente.arbol) return resumen;
 
   /*
-   * Los duplicados se cuentan DOS veces: los que ya estaban en Chrome y los
-   * que se repiten dentro de la propia fuente.
+   * El resumen cuenta el ALCANCE de lo marcado (el nodo o cualquier
+   * ancestro marcado), no solo los ids en la selección: como lo excluido
+   * por defecto ni se marca, sin alcance los descartes saldrían siempre a
+   * cero y el pie no diría cuántos se van a saltar. Con clasificación se
+   * lee el motivo de cada enlace; sin ella, se recalcula como siempre
+   * (duplicados contra Chrome y dentro de la fuente, más los muertos).
    *
    * El catálogo de Chrome se CONSULTA, no se copia: antes se hacía
    * `new Set(catalogo)` en cada actualización del resumen, y con 10 000
    * marcadores en Chrome eso son 10 000 inserciones por cada clic en una
    * casilla.
    */
-  const enChrome = catalogoUrlsChrome();
+  const clasificacion = estadoImportacion.clasificacion;
+  const conClasificacion = clasificacion && clasificacion.size > 0;
+  const enChrome = conClasificacion ? null : catalogoUrlsChrome();
+  const muertos =
+    estadoImportacion.urlsMuertas && estadoImportacion.urlsMuertas.size > 0
+      ? estadoImportacion.urlsMuertas
+      : null;
   const vistos = new Set();
 
-  (function rec(nodos) {
+  (function rec(nodos, enAlcance) {
     (nodos || []).forEach((nodo) => {
       if (!nodo) return;
-      const marcado = estadoImportacion.seleccion.has(nodo.id);
+      const alcance = enAlcance || estadoImportacion.seleccion.has(nodo.id);
 
       /*
        * Carpeta = el nodo sin url, tenga o no hijos. Con el criterio anterior
@@ -1653,12 +1856,25 @@ function calcularResumenImportacion() {
        * las descartadas del resumen.
        */
       if (!nodo.url) {
-        if (nodo.hijos && nodo.hijos.length) rec(nodo.hijos);
+        if (nodo.hijos && nodo.hijos.length) rec(nodo.hijos, alcance);
         return;
       }
 
-      if (!marcado) return;
+      if (!alcance) return;
       resumen.seleccionadas++;
+
+      if (conClasificacion) {
+        const clase = clasificacion.get(nodo.id);
+        if (clase === 'nuevo') resumen.nuevas++;
+        else if (clase === 'muerto') resumen.muertas++;
+        else if (clase === 'no-importable') resumen.invalidas++;
+        else if (clase === 'duplicado-chrome' || clase === 'duplicado-fuente') {
+          resumen.duplicadas++;
+        } else {
+          resumen.nuevas++;
+        }
+        return;
+      }
 
       if (!urlImportable(nodo.url)) {
         resumen.invalidas++;
@@ -1671,9 +1887,13 @@ function calcularResumenImportacion() {
         return;
       }
       vistos.add(norm);
+      if (muertos && muertos.has(norm)) {
+        resumen.muertas++;
+        return;
+      }
       resumen.nuevas++;
     });
-  })(fuente.arbol.children);
+  })(fuente.arbol.children, false);
 
   return resumen;
 }
@@ -1696,6 +1916,11 @@ function actualizarResumenImportacion() {
           resumen.duplicadas + ' skipped (already in Chrome or repeated)'
       )
     );
+    if (resumen.muertas > 0) {
+      cont.appendChild(
+        document.createTextNode(' · ' + resumen.muertas + ' not found')
+      );
+    }
     if (resumen.invalidas > 0) {
       cont.appendChild(
         document.createTextNode(' · ' + resumen.invalidas + ' unsupported')
@@ -1729,8 +1954,14 @@ const TOPE_CREACION_PARALELA = 8;
  * Una carpeta que se queda vacía no se crea: antes se creaba y luego se
  * borraba, con dos llamadas por carpeta inútil.
  */
-function planDeImportacion(nodos, existentes) {
+function planDeImportacion(nodos, existentes, muertos) {
   const plan = { marcadores: [], carpetas: [] };
+  const urlsMuertas =
+    muertos instanceof Set
+      ? muertos
+      : estadoImportacion.urlsMuertas && estadoImportacion.urlsMuertas.size > 0
+        ? estadoImportacion.urlsMuertas
+        : null;
 
   (function rec(lista, destino) {
     (lista || []).forEach((nodo) => {
@@ -1749,8 +1980,8 @@ function planDeImportacion(nodos, existentes) {
         const sub = { titulo: nodo.title || '(untitled)', marcadores: [], carpetas: [] };
         rec(nodo.hijos, sub);
 
-        // Si dentro no va a entrar nada (todo duplicado o no importable), la
-        // carpeta sobra: no se crea.
+        // Si dentro no va a entrar nada (todo duplicado, muerto o no
+        // importable), la carpeta sobra: no se crea.
         if (sub.marcadores.length === 0 && sub.carpetas.length === 0) return;
 
         destino.carpetas.push(sub);
@@ -1764,6 +1995,8 @@ function planDeImportacion(nodos, existentes) {
       if (existentes.has(norm)) return; // ya existe: se descarta
 
       existentes.add(norm);
+      // Muerto conocido: tampoco entra, aunque alguien lo marcara a mano.
+      if (urlsMuertas && urlsMuertas.has(norm)) return;
       destino.marcadores.push({ url: nodo.url, titulo: nodo.title || norm });
     });
   })(nodos, plan);
@@ -1838,7 +2071,8 @@ async function ejecutarPlan(plan, parentId, setTexto, contador) {
  *
  * Los duplicados se descartan DOS veces: los que ya estaban en Chrome y los
  * que se repiten dentro de la propia fuente (el conjunto se va llenando con
- * lo que se acaba de crear).
+ * lo que se acaba de crear). Y los muertos conocidos, una tercera: el plan
+ * los salta igual que un duplicado.
  */
 async function ejecutarImportacion() {
   if (estadoImportacion.importando) return;
@@ -1909,7 +2143,7 @@ async function ejecutarImportacion() {
       fallos > 0
         ? 'Nothing was imported: the browser refused to create the bookmarks (' +
             fallos + ' errors). Your bookmarks have not been modified.'
-        : 'Nothing was imported: everything selected was already in Chrome.'
+        : 'Nothing was imported: everything selected was already in Chrome, repeated, or no longer exists.'
     );
     return;
   }

@@ -2587,15 +2587,20 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       casillas[indice].dispatch('change', {});
       await esperar(20);
     };
-    await marcar(0); // el enlace de la raíz
-    await marcar(1); // la carpeta: marca todo lo que hay dentro
+    await marcar(0); // el enlace de la raíz (ya estaba en Chrome)
+    await marcar(1); // la carpeta: marca lo importable de dentro
+
+    // Por defecto, lo ya duplicado ni se marca: el resumen cuenta el alcance
+    // de lo marcado (la carpeta y su contenido), y el repetido se descarta.
+    const casillasTrasMarcar = h27.doc.getElementById('import-tree').querySelectorAll('.imp-check');
+    eq(casillasTrasMarcar[0].checked, false,
+      'pulsar la casilla del que ya estaba en Chrome no lo marca: viene excluido');
 
     const resumen = h27.doc.getElementById('import-resumen').textContent;
-    ok(resumen.includes('3'), `el resumen cuenta los 3 marcadores marcados (${resumen})`);
-    ok(resumen.includes('1 new of 3 selected'),
-      'sólo uno es nuevo: el que ya estaba en Chrome y el repetido se descartan');
-    ok(resumen.includes('2 skipped'),
-      'y dice cuántos se van a descartar (uno por estar en Chrome y otro por repetirse)');
+    ok(resumen.includes('1 new of 2 selected'),
+      `sólo uno es nuevo en el alcance marcado (el repetido se descarta): ${resumen}`);
+    ok(resumen.includes('1 skipped'),
+      'y dice cuántos se van a descartar (el repetido dentro de la fuente)');
 
     // Importar: se crea la carpeta destino y SÓLO los marcadores nuevos.
     h27.doc.getElementById('import-ejecutar').dispatch('click', {});
@@ -9753,6 +9758,160 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'solo las claves de trozos');
     eq(datos151.otraClaveSync, 'no tocar', 'el resto de claves no se toca');
     ok('ajustesSync' in datos151, 'ni el payload de ajustes vigente');
+  }
+
+  console.log('\n== 152. Importar: muertos y duplicados, excluidos por defecto ==');
+  {
+    /*
+     * Al marcar una carpeta NO deben seleccionarse por defecto: lo que ya
+     * está en Chrome, lo repetido dentro de la propia fuente y lo que la
+     * última comprobación marcó como roto (≤7 días). Un aviso (403) no
+     * excluye. Y aunque alguien lo marque a mano metiéndolo en la
+     * selección, el plan lo vuelve a descartar.
+     */
+    const problemas152 = [
+      { id: 'viejo1', url: 'https://muerto152.example.com/x', titulo: 'Muerto', severidad: 'roto', motivo: 'no-encontrado', ruta: '' },
+      { id: 'viejo2', url: 'https://aviso152.example.com/y', titulo: 'Aviso', severidad: 'aviso', motivo: 'acceso-denegado', ruta: '' },
+    ];
+    const h152 = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.enlacesComprobados = JSON.stringify({ momento: Date.now(), problemas: problemas152 });
+      },
+    });
+    h152.doc.readyState = 'loading';
+    await vm.runInContext('init()', h152.ctx);
+    await esperar(40);
+
+    const arbol152 = await vm.runInContext(
+      '(' + function () {
+        const fuente = {
+          navegador: 'Test Browser',
+          etiqueta: 'Test Browser',
+          arbol: {
+            title: '', url: '',
+            children: [
+              {
+                title: 'Carpeta152', url: '',
+                children: [
+                  { title: 'Nuevo', url: 'https://nuevo152.example.com/1', children: [] },
+                  { title: 'EnChrome', url: 'https://a.example.com/1', children: [] },
+                  { title: 'Repetido', url: 'https://nuevo152.example.com/1?utm_source=abc', children: [] },
+                  { title: 'Muerto', url: 'https://muerto152.example.com/x', children: [] },
+                  { title: 'Aviso', url: 'https://aviso152.example.com/y', children: [] },
+                  { title: 'Raro', url: 'javascript:alert(1)', children: [] },
+                ],
+              },
+            ],
+          },
+        };
+        prepararArbol(fuente.arbol);
+        abrirExploradorImportacion(fuente);
+        alternarExpandidoImportacion(fuente.arbol.children[0].id);
+        return fuente.arbol;
+      }.toString() + ')()',
+      h152.ctx
+    );
+
+    const carpeta152 = arbol152.children[0];
+    const porTitulo152 = (t) => carpeta152.children.find((c) => c.title === t);
+    const idNuevo152 = porTitulo152('Nuevo').id;
+    const idEnChrome152 = porTitulo152('EnChrome').id;
+    const idRepetido152 = porTitulo152('Repetido').id;
+    const idMuerto152 = porTitulo152('Muerto').id;
+    const idAviso152 = porTitulo152('Aviso').id;
+    const idRaro152 = porTitulo152('Raro').id;
+
+    const marcas152 = h152.doc.getElementById('import-tree').querySelectorAll('.imp-marca')
+      .map((m) => m.textContent);
+    ok(marcas152.includes('new'), 'los nuevos salen como "new"');
+    ok(marcas152.includes('in Chrome'), 'el que ya está en Chrome, como "in Chrome"');
+    ok(marcas152.includes('repeated'), 'el repetido en la fuente, como "repeated"');
+    ok(marcas152.includes('not found'), 'el muerto conocido, como "not found"');
+    ok(marcas152.includes('unsupported'), 'el no importable, como "unsupported"');
+
+    await vm.runInContext(
+      'alternarNodoImportacion(estadoImportacion.fuenteActiva.arbol.children[0], true)',
+      h152.ctx
+    );
+
+    eq(await leer(h152.ctx, 'estadoImportacion.seleccion.has("' + idNuevo152 + '")'), true,
+      'al marcar la carpeta, el nuevo SÍ se selecciona');
+    eq(await leer(h152.ctx, 'estadoImportacion.seleccion.has("' + idAviso152 + '")'), true,
+      'y el que solo tiene un aviso (403) también: no está muerto');
+    eq(await leer(h152.ctx, 'estadoImportacion.seleccion.has("' + idEnChrome152 + '")'), false,
+      'pero el que ya está en Chrome NO se selecciona');
+    eq(await leer(h152.ctx, 'estadoImportacion.seleccion.has("' + idRepetido152 + '")'), false,
+      'ni el repetido dentro de la fuente');
+    eq(await leer(h152.ctx, 'estadoImportacion.seleccion.has("' + idMuerto152 + '")'), false,
+      'ni el muerto conocido');
+    eq(await leer(h152.ctx, 'estadoImportacion.seleccion.has("' + idRaro152 + '")'), false,
+      'ni el no importable');
+
+    const checkCarpeta152 = h152.doc.getElementById('import-tree').querySelectorAll('.imp-check')
+      .find((c) => c.getAttribute('data-nodo-id') === carpeta152.id);
+    eq(checkCarpeta152.checked, true,
+      'la carpeta queda marcada del todo: todo lo importable dentro está marcado');
+    eq(checkCarpeta152.indeterminate, false, 'y no a medias por los excluidos');
+
+    const resumen152 = await leer(h152.ctx, 'calcularResumenImportacion()');
+    eq(resumen152.nuevas, 2, 'el resumen cuenta los 2 nuevos (nuevo y aviso)');
+    eq(resumen152.duplicadas, 2, 'y los 2 duplicados del alcance (Chrome y repetido)');
+    eq(resumen152.muertas, 1, 'y el muerto conocido');
+    eq(resumen152.invalidas, 1, 'y el no importable');
+    ok(h152.doc.getElementById('import-resumen').textContent.includes('not found'),
+      'y el pie lo dice ("not found")');
+
+    // Ni marcándolos a mano entrando: el plan los vuelve a descartar.
+    await vm.runInContext(
+      '(async () => {' +
+      '  estadoImportacion.seleccion.add("' + idEnChrome152 + '");' +
+      '  estadoImportacion.seleccion.add("' + idRepetido152 + '");' +
+      '  estadoImportacion.seleccion.add("' + idMuerto152 + '");' +
+      '  await ejecutarImportacion();' +
+      '})()',
+      h152.ctx
+    );
+    await esperar(80);
+    const urls152 = h152.acciones.bookmarksCreados.map((c) => c.url).filter(Boolean);
+    eq(urls152.sort().join(','),
+      'https://aviso152.example.com/y,https://nuevo152.example.com/1',
+      'sólo entran el nuevo y el del aviso, ni con los excluidos metidos a mano en la selección');
+  }
+
+  {
+    /* 152b. La copia de la comprobación caduca a los 7 días, como en el explorador de problemas. */
+    const h152b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.enlacesComprobados = JSON.stringify({
+          momento: Date.now() - 8 * 24 * 60 * 60 * 1000,
+          problemas: [
+            { id: 'viejo1', url: 'https://muerto152.example.com/x', titulo: 'Muerto', severidad: 'roto', motivo: 'no-encontrado', ruta: '' },
+          ],
+        });
+      },
+    });
+    h152b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h152b.ctx);
+    await esperar(40);
+
+    await vm.runInContext(
+      '(async () => {' +
+      '  const fuente = { navegador: "Test Browser", etiqueta: "Test Browser",' +
+      '    arbol: { title: "", url: "", children: [' +
+      '      { title: "Vieja", url: "", children: [' +
+      '        { title: "Muerto", url: "https://muerto152.example.com/x", children: [] }' +
+      '      ] }' +
+      '    ] } };' +
+      '  prepararArbol(fuente.arbol);' +
+      '  abrirExploradorImportacion(fuente);' +
+      '  alternarNodoImportacion(fuente.arbol.children[0], true);' +
+      '  await ejecutarImportacion();' +
+      '})()',
+      h152b.ctx
+    );
+    await esperar(50);
+    ok(h152b.acciones.bookmarksCreados.some((c) => c.url === 'https://muerto152.example.com/x'),
+      'con la comprobación caducada (8 días), el enlace ya no se excluye por muerto');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

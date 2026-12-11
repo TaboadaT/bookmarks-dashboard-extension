@@ -587,9 +587,10 @@ ruta), así que se sabe de quién es cada fuente sin deducirla de ningún diálo
 ### Explorar e importar
 
 Al elegir una fuente se abre un explorador con el árbol completo: cada
-carpeta y cada marcador con su casilla. Al marcar una carpeta se marca todo
-su contenido, y el pie dice **cuántos son nuevos y cuántos se van a
-descartar** antes de importar nada.
+carpeta y cada marcador con su casilla. Al marcar una carpeta se marca su
+contenido **importable** —lo ya duplicado y lo muerto conocido viene
+**excluido por defecto** y ni se selecciona—, y el pie dice **cuántos son
+nuevos y cuántos se van a descartar** antes de importar nada.
 
 **El título de un marcador es un enlace.** Se puede abrir en una pestaña nueva
 para comprobar qué es antes de importarlo; la **casilla** es lo que lo marca
@@ -612,6 +613,20 @@ conservan, así que no se confunden dos páginas distintas.
 El descarte se hace **dos veces**: contra lo que ya había en Chrome y contra
 lo que se importa en la misma tanda (si la fuente repite una URL, sólo entra
 una vez).
+
+**Excluidos por defecto.** Al abrir el explorador, cada enlace se clasifica
+(la fila lo enseña: `new`, `in Chrome`, `repeated`, `not found`,
+`unsupported`) y marcar una carpeta **no selecciona** lo que no es `new`:
+ni lo ya duplicado en Chrome, ni la repetición dentro de la fuente (gana la
+primera aparición en el árbol), ni el **muerto conocido**. Muerto conocido
+es lo que la última comprobación de enlaces marcó como `roto` (404, 410,
+451, contenido eliminado o no poder abrirlo) hace **7 días o menos**, en
+memoria o en la copia guardada; un `aviso` (403, 5xx, tiempo agotado) no
+excluye, porque el sitio puede existir. Al importar **no se vuelve a
+comprobar en vivo**: sin chequeo reciente, un enlace muerto de la fuente
+entra como cualquier otro. El pie cuenta los descartes del alcance marcado
+(`not found` aparte) y el plan los vuelve a saltar aunque alguien los
+hubiera marcado a mano.
 
 **Marcar un enlace basta.** Una carpeta se crea si cuelga **algo seleccionado**
 de ella, no si la carpeta en sí está marcada. Antes se exigían las dos cosas, y
@@ -1515,7 +1530,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **148 secciones y 1522 comprobaciones**, todas
+Al final imprime el total: hoy son **149 secciones y 1542 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1577,6 +1592,7 @@ reintroducir:
 | El `<DL>` raíz no crea una carpeta fantasma | Que TODO el contenido del HTML importado acabe dentro de una carpeta sin nombre. |
 | Los parámetros de seguimiento se quitan, los demás no | Que dos páginas distintas se fusionen, o que un duplicado se cuele al importar. |
 | Los duplicados se descartan dos veces | Que una URL repetida dentro de la propia fuente se importe dos veces. |
+| Al importar, muertos y duplicados vienen excluidos | Que marcar una carpeta seleccione (y cree) enlaces ya en Chrome, repetidos en la fuente o marcados rotos en la última comprobación. |
 | La importación no pide permisos nuevos | Que la extensión acceda al disco sin que el usuario lo autorice. |
 | El escaneo va directo a las rutas conocidas | Que se recorra todo el árbol y se meta en `node_modules`. |
 | Sin ayudante no se abre ningún selector de carpetas | Que el botón obligue a buscar la carpeta de cada navegador. |
