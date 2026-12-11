@@ -9698,6 +9698,63 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'al completarse, la entrada sale de la papelera');
   }
 
+  console.log('\n== 151. Los trozos de notas antiguos se borran del sync remoto ==');
+  {
+    const h151 = await cargar({
+      antesDeThemeInit: (sandbox) => {
+        sandbox.__syncDatos = {
+          ajustesSyncNotas0: { trozos: 2 },
+          ajustesSyncNotas12: { x: 1 },
+          ajustesSync: { version: 1, guardadoEn: 0 },
+          otraClaveSync: 'no tocar',
+        };
+        sandbox.__syncRemovidas = [];
+        sandbox.chrome.storage = {
+          sync: {
+            set: (obj, cb) => {
+              Object.assign(sandbox.__syncDatos, obj);
+              if (cb) cb();
+            },
+            get: (claves, cb) => {
+              if (claves === null) {
+                if (cb) cb({ ...sandbox.__syncDatos });
+                return;
+              }
+              const salida = {};
+              for (const k of Object.keys(claves || {})) {
+                salida[k] = k in sandbox.__syncDatos ? sandbox.__syncDatos[k] : claves[k];
+              }
+              if (cb) cb(salida);
+            },
+            remove: (claves, cb) => {
+              const lista = [].concat(claves);
+              sandbox.__syncRemovidas.push(lista);
+              lista.forEach((k) => delete sandbox.__syncDatos[k]);
+              if (cb) cb();
+            },
+          },
+        };
+        sandbox.chrome.permissions = {
+          contains: (q, cb) => cb(true),
+          request: (q, cb) => cb(true),
+          remove: (q, cb) => cb(true),
+        };
+      },
+    });
+    h151.doc.readyState = 'loading';
+    await vm.runInContext('init()', h151.ctx);
+    await esperar(250);
+
+    const datos151 = h151.sandbox.__syncDatos;
+    ok(!('ajustesSyncNotas0' in datos151) && !('ajustesSyncNotas12' in datos151),
+      'los trozos de notas antiguos ya no están en el sync remoto');
+    eq(h151.sandbox.__syncRemovidas.length, 1, 'y se borran en una sola llamada');
+    eq(h151.sandbox.__syncRemovidas[0].sort().join(','), 'ajustesSyncNotas0,ajustesSyncNotas12',
+      'solo las claves de trozos');
+    eq(datos151.otraClaveSync, 'no tocar', 'el resto de claves no se toca');
+    ok('ajustesSync' in datos151, 'ni el payload de ajustes vigente');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

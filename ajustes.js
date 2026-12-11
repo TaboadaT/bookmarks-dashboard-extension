@@ -478,11 +478,52 @@ async function alternarSincronizacion() {
 
   sincronizacionActiva = true;
   pintarBotonSync();
+  await borrarTrozosNotasSyncRemotos();
   const subido = await sincronizarAjustesAhora();
   anunciar(
     'copiar-live',
     subido ? 'Settings sync on: this device now uploads its settings' : 'Settings sync on'
   );
+}
+
+/*
+ * Los trozos de notas sincronizados por versiones antiguas
+ * (ajustesSyncNotas0..N) ya no se leen: se borran del almacenamiento remoto
+ * en cuanto el sync está activo, para que no ocupen cuota sin uso. Si la
+ * API no tiene remove (o falla), no pasa nada: simplemente no se leen.
+ */
+async function borrarTrozosNotasSyncRemotos() {
+  if (!storageSyncDisponible()) return;
+  try {
+    const sync = chrome.storage.sync;
+    if (!sync || typeof sync.remove !== 'function') return;
+
+    const todo = await new Promise((resolver) => {
+      try {
+        const r = sync.get(null, (datos) => resolver(datos || {}));
+        if (r && typeof r.then === 'function') {
+          r.then((d) => resolver(d || {}), () => resolver({}));
+        }
+      } catch (_) {
+        resolver({});
+      }
+    });
+    const claves = Object.keys(todo || {}).filter((k) => /^ajustesSyncNotas\d+$/.test(k));
+    if (claves.length === 0) return;
+
+    await new Promise((resolver) => {
+      try {
+        const r = sync.remove(claves, () => resolver(true));
+        if (r && typeof r.then === 'function') {
+          r.then(() => resolver(true), () => resolver(false));
+        }
+      } catch (_) {
+        resolver(false);
+      }
+    });
+  } catch (_) {
+    // Sin limpieza posible: los trozos viejos quedan sin leer.
+  }
 }
 
 async function initSincronizacion() {
@@ -496,6 +537,7 @@ async function initSincronizacion() {
   pintarBotonSync();
   if (!sincronizacionActiva) return;
 
+  await borrarTrozosNotasSyncRemotos();
   const remoto = await leerAjustesRemotos();
   await aplicarAjustesRemotos(remoto);
 }

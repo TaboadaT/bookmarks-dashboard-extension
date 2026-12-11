@@ -1227,7 +1227,9 @@ se ignora al importar. Y el
 botón **Sync settings** activa —pidiendo el permiso `storage` en ese clic, la
 instalación sigue sin aviso de permisos— la sincronización entre equipos de
 apariencia (sin la foto), preferencias, vista y colores, vía
-`chrome.storage.sync`: gana lo más reciente y aplicarlo no lo vuelve a subir.
+`chrome.storage.sync`: gana lo más reciente, aplicarlo no lo vuelve a subir y
+los trozos de notas de versiones antiguas (`ajustesSyncNotas*`) se borran del
+remoto en cuanto el sync está activo.
 
 ## Versionado
 
@@ -1513,7 +1515,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **147 secciones y 1517 comprobaciones**, todas
+Al final imprime el total: hoy son **148 secciones y 1522 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1546,6 +1548,7 @@ reintroducir:
 | Una carpeta permanente ni siquiera arrastran | Que el arrastre empiece y acabe en el rechazo (o el error) de `bookmarks.move`. |
 | La papelera explica el camino de teclado | Que un elemento `role="button"` no diga nada al activarse, o que en selección `Delete` no mande la barra. |
 | Las notas y etiquetas ya no existen, ni su clave | Que vuelva un editor sin uso, o que la clave `notasMarcadores` quede ocupando `localStorage` para siempre. |
+| Los trozos de notas del sync remoto se borran al activar | Que las claves `ajustesSyncNotas*` antiguas queden ocupando la cuota sin leerse nunca. |
 | Espacio marca en modo selección | Que sobre la tarjeta enfocada el espacio solo haga scroll en vez de marcar, como Enter dispara el clic en un `<a>`. |
 | Un doble clic en Undo no deshace dos veces a la vez | Que dos niveles se restauren entrelazados con el botón aceptando otra llamada en vuelo. |
 | `foldersMap` poblado en modo demo | Subcarpetas con `?` en lugar de su recuento. |
