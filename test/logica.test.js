@@ -352,7 +352,7 @@ function buildDom(doc) {
   const exportBtn = mk('button', 'panel-accion', 'exportar-btn');
   exportBtn.setAttribute('aria-expanded', 'false');
   const exportMenu = mk('div', 'exportar-menu is-hidden', 'exportar-menu');
-  ['csv', 'md'].forEach((formato) => {
+  ['csv', 'md', 'html', 'json'].forEach((formato) => {
     const item = mk('button');
     item.setAttribute('role', 'menuitem');
     item.setAttribute('data-exportar', formato);
@@ -423,6 +423,20 @@ function buildDom(doc) {
   const sidebar = mk('aside', 'sidebar', 'sidebar');
   // Alto de la columna en el navegador; cada divisor ocupa 8 px.
   sidebar.clientHeight = 800;
+
+  // Enfoque: clase propia (no sidebar-panel) para no entrar en el reparto.
+  const panelEnfoque = mk('section', 'enfoque-panel', 'panel-enfoque');
+  panelEnfoque.appendChild(mk('div', 'reloj-hora', 'reloj-hora'));
+  panelEnfoque.appendChild(mk('div', 'reloj-saludo', 'reloj-saludo'));
+  panelEnfoque.appendChild(mk('input', 'foco-dia', 'foco-dia'));
+  const pomodoroMw = mk('div', 'pomodoro');
+  pomodoroMw.appendChild(mk('span', 'pomodoro-tiempo', 'pomodoro-tiempo'));
+  pomodoroMw.appendChild(mk('span', 'pomodoro-fase', 'pomodoro-fase'));
+  pomodoroMw.appendChild(mk('button', 'ext-pie-btn', 'pomodoro-iniciar'));
+  pomodoroMw.appendChild(mk('button', 'ext-pie-btn is-hidden', 'pomodoro-pausar'));
+  pomodoroMw.appendChild(mk('button', 'ext-pie-btn', 'pomodoro-reiniciar'));
+  panelEnfoque.appendChild(pomodoroMw);
+  sidebar.appendChild(panelEnfoque);
 
   const panelCarpetas = mk('section', 'sidebar-panel', 'panel-carpetas');
   const panelExtensiones = mk('section', 'sidebar-panel', 'panel-extensiones');
@@ -780,6 +794,7 @@ function buildDom(doc) {
   saludModal.appendChild(saludHead);
   const saludBody = mk('div', 'imp-modal-body');
   saludBody.appendChild(mk('div', 'salud-grid', 'salud-grid'));
+  saludBody.appendChild(mk('div', 'salud-limpieza', 'salud-limpieza'));
   saludModal.appendChild(saludBody);
   const saludPie = mk('div', 'imp-modal-pie');
   saludPie.appendChild(mk('div', 'imp-resumen', 'salud-resumen'));
@@ -10024,6 +10039,258 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(contar155('link-check.js'), 1, 'la constante se define una vez, en link-check.js');
     eq(contar155('importacion.js'), 0, 'y ya no queda extraviada al final de importacion.js');
     eq(contar155('enlaces.js'), 0, 'ni duplicada en enlaces.js');
+  }
+
+  console.log('\n== 156. Salud++: vacías, viejos, similares y mayor carpeta ==');
+  {
+    const h156 = await cargar();
+    const work156 = h156.arbol.children[0].children[0];
+    work156.children.push({
+      id: 'vacia156', title: 'Vacía', parentId: work156.id, index: 90,
+      children: [{ id: 'vacia-hija156', title: 'Subvacía', parentId: 'vacia156', index: 0, children: [] }],
+    });
+    work156.children.push({
+      id: 'viejo156', title: 'Viejo', url: 'https://viejo156.example.com/',
+      dateAdded: Date.now() - 4 * 365.25 * 24 * 60 * 60 * 1000, parentId: work156.id, index: 91,
+    });
+    work156.children.push({
+      id: 'sim-a156', title: 'Informe Anual', url: 'https://informe-a156.example.com/',
+      dateAdded: Date.now(), parentId: work156.id, index: 92,
+    });
+    work156.children.push({
+      id: 'sim-b156', title: 'Informe Anual', url: 'https://informe-b156.example.com/x',
+      dateAdded: Date.now(), parentId: work156.id, index: 93,
+    });
+
+    h156.doc.readyState = 'loading';
+    await vm.runInContext('init()', h156.ctx);
+    await esperar(40);
+    h156.doc.getElementById('salud-scan').click();
+    await esperar(120);
+
+    eq(await leer(h156.ctx, "estadoSalud.datos.limpieza.vacias.some((v) => v.id === 'vacia156')"), true,
+      'la carpeta vacía de fuera se lista');
+    eq(await leer(h156.ctx, "estadoSalud.datos.limpieza.vacias.some((v) => v.id === 'vacia-hija156')"), false,
+      'pero no la vacía de dentro (sale al borrar su ancestro)');
+    eq(await leer(h156.ctx, "estadoSalud.datos.limpieza.viejos.some((v) => v.id === 'viejo156')"), true,
+      'el marcador de hace 4 años se lista como viejo');
+    eq(await leer(h156.ctx, "estadoSalud.datos.limpieza.similares.some((g) => g.items.length === 2)"), true,
+      'los dos «Informe Anual» con URL distinta forman un grupo de título similar');
+    ok((await leer(h156.ctx, 'estadoSalud.datos.mayorCarpeta.recuento')) >= 5,
+      'y hay estadística de la carpeta mayor');
+    const texto156 = h156.doc.getElementById('salud-limpieza').textContent;
+    ok(texto156.includes('Empty folders') && texto156.includes('Informe Anual'),
+      'las listas de limpieza se pintan en el modal de salud');
+
+    // Borrar uno de los similares: entra en la papelera y conserva el otro.
+    await vm.runInContext("estadoSalud.seleccionSimilares.add('sim-a156')", h156.ctx);
+    const botonSimilar156 = h156.doc.getElementById('salud-limpieza').querySelectorAll('button')
+      .find((b) => b.textContent.includes('similar-title'));
+    ok(!!botonSimilar156, 'hay botón para borrar los similares marcados');
+    botonSimilar156.click();
+    await esperar(120);
+    ok(h156.acciones.bookmarksRemovidos.map(String).includes('sim-a156'),
+      'el similar marcado se borra');
+    ok(!h156.acciones.bookmarksRemovidos.map(String).includes('sim-b156'),
+      'y el otro se conserva');
+
+    // Reabrir y borrar las vacías (vienen premarcadas).
+    h156.doc.getElementById('salud-scan').click();
+    await esperar(120);
+    const botonVacias156 = h156.doc.getElementById('salud-limpieza').querySelectorAll('button')
+      .find((b) => b.textContent.includes('empty folders'));
+    ok(!!botonVacias156, 'hay botón para borrar las vacías marcadas');
+    botonVacias156.click();
+    await esperar(200);
+    ok(h156.acciones.removidosArbol.map(String).includes('vacia156'),
+      'la carpeta vacía se borra con removeTree (y su Undo en cola)');
+  }
+
+  console.log('\n== 157. Captura: guardar las pestañas abiertas ==');
+  {
+    const h157 = await cargar();
+    h157.doc.readyState = 'loading';
+    await vm.runInContext('init()', h157.ctx);
+    await esperar(40);
+
+    h157.chrome.tabs = {
+      // MV3 sin callback: devuelve promesa, como la API real.
+      query: () => Promise.resolve([
+        { title: 'Nueva', url: 'https://nueva157.example.com/' },
+        { title: 'Duplicada', url: 'https://a.example.com/1' },
+        { title: 'Interna', url: 'chrome://extensions' },
+        { title: 'Repetida', url: 'https://nueva157.example.com/' },
+      ]),
+    };
+    h157.chrome.permissions = {
+      request: (req, cb) => cb(true),
+      contains: (q, cb) => cb(true),
+    };
+
+    await vm.runInContext('(async () => { await guardarPestanasAbiertas(); })()', h157.ctx);
+    await esperar(80);
+
+    const creados157 = h157.acciones.bookmarksCreados;
+    eq(creados157.filter((c) => c.url === 'https://nueva157.example.com/').length, 1,
+      'la pestaña nueva se guarda una sola vez');
+    eq(creados157.filter((c) => c.url === 'https://a.example.com/1').length, 0,
+      'la que ya estaba en Chrome no se guarda');
+    ok(creados157.every((c) => !String(c.url || '').startsWith('chrome://')),
+      'las internas nunca entran');
+    ok(String(creados157[0].title).startsWith('Tabs saved'), 'y caen en su carpeta nueva');
+
+    // Sin permiso, no se lee nada.
+    const h157b = await cargar();
+    h157b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h157b.ctx);
+    await esperar(40);
+    h157b.chrome.tabs = { query: (q, cb) => cb([{ title: 'X', url: 'https://x157.example.com/' }]) };
+    h157b.chrome.permissions = { request: (req, cb) => cb(false), contains: (q, cb) => cb(false) };
+    await vm.runInContext('(async () => { await guardarPestanasAbiertas(); })()', h157b.ctx);
+    await esperar(60);
+    eq(h157b.acciones.bookmarksCreados.length, 0, 'sin el permiso tabs no se guarda nada');
+  }
+
+  console.log('\n== 158. Captura: pegar un enlace lo guarda; en un campo, no ==');
+  {
+    const h158 = await cargar();
+    h158.doc.readyState = 'loading';
+    await vm.runInContext('init()', h158.ctx);
+    await esperar(40);
+
+    h158.doc.body.dispatch('paste', {
+      clipboardData: { getData: () => 'https://pegada158.example.com/x' },
+    });
+    await esperar(80);
+    ok(h158.acciones.bookmarksCreados.some((c) => c.url === 'https://pegada158.example.com/x'),
+      'pegar una URL fuera de un campo la guarda como marcador');
+
+    const creadosAntes158 = h158.acciones.bookmarksCreados.length;
+    h158.doc.body.dispatch('paste', {
+      clipboardData: { getData: () => 'https://a.example.com/1' },
+    });
+    await esperar(60);
+    eq(h158.acciones.bookmarksCreados.length, creadosAntes158,
+      'pegar una que ya está en Chrome no crea otro');
+
+    const foco158 = h158.doc.getElementById('foco-dia');
+    foco158.dispatch('paste', {
+      clipboardData: { getData: () => 'https://en-el-campo158.example.com/' },
+    });
+    await esperar(60);
+    eq(h158.acciones.bookmarksCreados.length, creadosAntes158,
+      'pegar dentro de un campo de texto no guarda nada (manda el pegado normal)');
+  }
+
+  console.log('\n== 159. Exportar HTML (Netscape) y JSON con jerarquía ==');
+  {
+    const h159 = await cargar();
+    h159.doc.readyState = 'loading';
+    await vm.runInContext('init()', h159.ctx);
+    await esperar(30);
+
+    const arbol159 = [
+      {
+        title: 'Bar', children: [
+          { title: 'A & <B>', url: 'https://a.example.com/?x=1&y=2', dateAdded: 1700000000000 },
+          { title: 'Carpeta', children: [{ title: 'Hijo', url: 'https://h.example.com/' }] },
+        ],
+      },
+    ];
+
+    const exportarHTML159 = await leer(h159.ctx, 'exportarAHTML');
+    const html159 = exportarHTML159(arbol159);
+    ok(html159.includes('<!DOCTYPE NETSCAPE-Bookmark-file-1>'), 'el HTML es formato Netscape');
+    ok(html159.includes('HREF="https://a.example.com/?x=1&amp;y=2"'), 'las URLs van escapadas');
+    ok(html159.includes('A &amp; &lt;B&gt;'), 'y los títulos también');
+    ok(html159.includes('ADD_DATE="1700000000"'), 'con la fecha en segundos');
+    ok(html159.includes('<H3') && html159.includes('>Carpeta</H3>'), 'con sus carpetas como H3 anidados');
+
+    const exportarJSON159 = await leer(h159.ctx, 'exportarAJSON');
+    const json159 = JSON.parse(exportarJSON159(arbol159));
+    eq(json159[0].children[1].children[0].url, 'https://h.example.com/',
+      'el JSON conserva la jerarquía');
+    ok(!JSON.stringify(json159).includes('"id"'), 'y sin ids de Chrome (no portables)');
+  }
+
+  console.log('\n== 160. Enfoque: reloj, foco del día y Pomodoro ==');
+  {
+    const h160 = await cargar();
+    h160.doc.readyState = 'loading';
+    await vm.runInContext('init()', h160.ctx);
+    await esperar(40);
+
+    ok(/^\d{1,2}:\d{2}/.test(h160.doc.getElementById('reloj-hora').textContent),
+      'el reloj pinta la hora');
+    ok(h160.doc.getElementById('reloj-saludo').textContent.length > 0, 'y el saludo según la hora');
+
+    const foco160 = h160.doc.getElementById('foco-dia');
+    foco160.value = 'Estudiar 160';
+    foco160.dispatch('change', {});
+    eq(JSON.parse(h160.almacen.focoDia).texto, 'Estudiar 160',
+      'el foco del día se guarda para hoy');
+
+    eq(h160.doc.getElementById('pomodoro-tiempo').textContent, '25:00', 'el Pomodoro empieza en 25:00');
+    h160.doc.getElementById('pomodoro-iniciar').click();
+    eq(h160.doc.getElementById('pomodoro-iniciar').classList.contains('is-hidden'), true,
+      'al iniciar, Start se oculta');
+    eq(h160.doc.getElementById('pomodoro-pausar').classList.contains('is-hidden'), false,
+      'y aparece Pause');
+    h160.doc.getElementById('pomodoro-pausar').click();
+    eq(h160.doc.getElementById('pomodoro-iniciar').classList.contains('is-hidden'), false,
+      'al pausar, vuelve Start');
+
+    await leer(h160.ctx, 'terminarFasePomodoro()');
+    eq(h160.doc.getElementById('pomodoro-tiempo').textContent, '05:00',
+      'al terminar el foco toca descanso de 5:00');
+    eq(h160.doc.getElementById('pomodoro-fase').textContent, 'Break', 'y la fase dice Break');
+    h160.doc.getElementById('pomodoro-reiniciar').click();
+    eq(h160.doc.getElementById('pomodoro-tiempo').textContent, '25:00', 'reiniciar vuelve a 25:00');
+  }
+
+  console.log('\n== 161. Popup «Guardar esta página» ==');
+  {
+    const manifiesto161 = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+    eq(manifiesto161.action.default_popup, 'popup.html', 'el icono abre el popup');
+    ok(manifiesto161.optional_permissions.includes('tabs') &&
+       manifiesto161.optional_permissions.includes('activeTab'),
+      'tabs y activeTab son opcionales (la instalación no avisa)');
+    eq(manifiesto161.permissions.slice().sort().join(','), 'bookmarks,favicon,nativeMessaging',
+      'sin permisos base nuevos');
+
+    const html161 = fs.readFileSync(path.join(__dirname, '..', 'popup.html'), 'utf8');
+    ok(!/onclick\s*=/.test(html161) && !/style\s*=\s*"/.test(html161),
+      'el popup no lleva handlers ni estilos inline');
+
+    const h161 = await cargar();
+    const mk161 = (tag, id) => {
+      const el = h161.doc.createElement(tag);
+      el.id = id;
+      h161.doc.body.appendChild(el);
+      return el;
+    };
+    mk161('p', 'popup-url');
+    const titulo161 = mk161('input', 'popup-titulo');
+    mk161('select', 'popup-destino');
+    const guardar161 = mk161('button', 'popup-guardar');
+    mk161('p', 'popup-aviso');
+    h161.chrome.tabs = {
+      query: (q, cb) => cb([{ title: 'Ejemplo 161', url: 'https://ejemplo161.example.com/x' }]),
+    };
+
+    vm.runInContext(
+      fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+      h161.ctx,
+      { filename: 'popup.js' }
+    );
+    await esperar(80);
+
+    eq(titulo161.value, 'Ejemplo 161', 'el popup se rellena con el título de la pestaña');
+    guardar161.click();
+    await esperar(80);
+    ok(h161.acciones.bookmarksCreados.some((c) => c.url === 'https://ejemplo161.example.com/x'),
+      'y al guardar crea el marcador en la carpeta elegida');
+    eq(h161.doc.getElementById('popup-aviso').textContent, 'Saved', 'con su aviso');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

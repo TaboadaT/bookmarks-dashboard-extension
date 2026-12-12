@@ -1,0 +1,62 @@
+body.popup-body {
+    width: 300px;
+    margin: 0;
+    padding: 12px 14px 14px;
+    background-color: #1b1e24;
+    color: #e6e9ee;
+    font-family: system-ui, sans-serif;
+    font-size: 13px;
+}
+
+.popup-titulo {
+    font-size: 14px;
+    margin: 0 0 6px;
+}
+
+.popup-url {
+    color: #9aa3ad;
+    font-size: 11px;
+    margin: 0 0 10px;
+    word-break: break-all;
+}
+
+.popup-etiqueta {
+    display: block;
+    margin: 8px 0 3px;
+    color: #9aa3ad;
+    font-size: 11px;
+}
+
+.popup-campo {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border: 1px solid #3a4048;
+    border-radius: 4px;
+    background-color: #23272f;
+    color: #e6e9ee;
+}
+
+.popup-guardar {
+    width: 100%;
+    margin-top: 12px;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 4px;
+    background-color: #4f8cff;
+    color: #fff;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.popup-guardar:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.popup-aviso {
+    min-height: 16px;
+    margin: 8px 0 0;
+    color: #9aa3ad;
+    font-size: 12px;
+}

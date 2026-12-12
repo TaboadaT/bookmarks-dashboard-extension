@@ -973,6 +973,8 @@ function init() {
     ['buscador', initSearch],
     ['búsquedas guardadas', initBuscadorGuardado],
     ['exportar', initExportar],
+    ['pegar enlace', initPegadoDeEnlaces],
+    ['enfoque', initEnfoque],
     ['orden y filtros', initVista],
     ['multiselección', initSeleccion],
     ['colores de carpeta', initColoresDeCarpeta],

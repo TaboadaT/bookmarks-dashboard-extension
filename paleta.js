@@ -124,6 +124,24 @@ function comandosDeLaPaleta() {
       palabras: 'exportar markdown md descargar',
       ejecutar: () => void exportarVistaActual('md'),
     },
+    {
+      tipo: 'Command',
+      etiqueta: 'Export full library as HTML',
+      palabras: 'exportar html netscape biblioteca completa descargar importar otro navegador',
+      ejecutar: () => void exportarVistaActual('html'),
+    },
+    {
+      tipo: 'Command',
+      etiqueta: 'Export full library as JSON',
+      palabras: 'exportar json biblioteca completa descargar respaldo',
+      ejecutar: () => void exportarVistaActual('json'),
+    },
+    {
+      tipo: 'Command',
+      etiqueta: 'Save open tabs',
+      palabras: 'guardar pestanas abiertas tabs sesion',
+      ejecutar: () => void guardarPestanasAbiertas(),
+    },
   ];
 
   const guardadas = leerBusquedasGuardadas();

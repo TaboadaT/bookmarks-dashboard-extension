@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Save this page</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body class="popup-body">
+    <h1 class="popup-titulo">Save this page</h1>
+    <p class="popup-url" id="popup-url"></p>
+
+    <label class="popup-etiqueta" for="popup-titulo">Title</label>
+    <input type="text" id="popup-titulo" class="popup-campo" autocomplete="off">
+
+    <label class="popup-etiqueta" for="popup-destino">Folder</label>
+    <select id="popup-destino" class="popup-campo"></select>
+
+    <button type="button" id="popup-guardar" class="popup-guardar">Save bookmark</button>
+    <p class="popup-aviso" id="popup-aviso" role="status"></p>
+
+    <script src="bookmarks-import.js"></script>
+    <script src="popup.js"></script>
+</body>
+</html>

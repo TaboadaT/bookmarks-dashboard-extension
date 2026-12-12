@@ -104,6 +104,74 @@ function exportarAMarkdown(filas) {
     .join('\n');
 }
 
+/*
+ * Exportación HTML (formato Netscape): la que cualquier navegador sabe
+ * importar, con la jerarquía de carpetas. Es de la biblioteca ENTERA (el
+ * árbol), no de la vista: un HTML de la vista pelaría las carpetas.
+ */
+function escaparHtmlExport(texto) {
+  return String(texto === undefined || texto === null ? '' : texto)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function exportarAHTML(arbol) {
+  const fecha = (ms) => {
+    const s = Math.floor(Number(ms) / 1000);
+    return Number.isFinite(s) && s > 0 ? ' ADD_DATE="' + s + '"' : '';
+  };
+  const lineas = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    '<TITLE>Bookmarks Dashboard export</TITLE>',
+    '<H1>Bookmarks Dashboard export</H1>',
+    '<DL><p>',
+  ];
+  (function rec(nodos) {
+    (nodos || []).forEach((nodo) => {
+      if (!nodo) return;
+      if (nodo.url) {
+        lineas.push(
+          '    <DT><A HREF="' + escaparHtmlExport(nodo.url) + '"' + fecha(nodo.dateAdded) + '>' +
+            escaparHtmlExport(nodo.title || nodo.url) + '</A>'
+        );
+      } else {
+        lineas.push(
+          '    <DT><H3' + fecha(nodo.dateAdded) + '>' +
+            escaparHtmlExport(nodo.title || '(untitled folder)') + '</H3>'
+        );
+        lineas.push('    <DL><p>');
+        rec(nodo.children);
+        lineas.push('    </DL><p>');
+      }
+    });
+  })(arbol);
+  lineas.push('</DL><p>');
+  return lineas.join('\n');
+}
+
+/** Árbol mínimo para JSON: sin ids de Chrome (no son portables). */
+function arbolAJSON(nodos) {
+  return (nodos || [])
+    .filter((n) => n)
+    .map((nodo) => {
+      const salida = { title: nodo.title || '' };
+      if (nodo.url) {
+        salida.url = nodo.url;
+        if (Number(nodo.dateAdded) > 0) salida.dateAdded = nodo.dateAdded;
+      } else {
+        salida.children = arbolAJSON(nodo.children);
+      }
+      return salida;
+    });
+}
+
+function exportarAJSON(arbol) {
+  return JSON.stringify(arbolAJSON(arbol), null, 2);
+}
+
 function descargarArchivo(nombre, texto, tipo) {
   try {
     if (
@@ -133,6 +201,26 @@ function descargarArchivo(nombre, texto, tipo) {
 }
 
 async function exportarVistaActual(formato) {
+  // HTML y JSON son de la biblioteca entera (con carpetas), no de la vista.
+  if (formato === 'html' || formato === 'json') {
+    const arbol = await obtenerArbolDeMarcadores({ cache: true });
+    const raices =
+      arbol && arbol[0] && arbol[0].children ? arbol[0].children : arbol;
+    if (!raices || raices.length === 0) {
+      anunciar('copiar-live', 'Nothing to export');
+      return false;
+    }
+    const total = arbol && arbol[0] ? marcadoresDelArbol(arbol[0]).length : 0;
+    const texto = formato === 'html' ? exportarAHTML(raices) : exportarAJSON(raices);
+    const ok = descargarArchivo(
+      'bookmarks-' + fechaDeHoy() + (formato === 'html' ? '.html' : '.json'),
+      texto,
+      formato === 'html' ? 'text/html;charset=utf-8' : 'application/json;charset=utf-8'
+    );
+    anunciar('copiar-live', ok ? total + ' bookmarks exported' : 'Could not export');
+    return ok;
+  }
+
   const filas = await datosParaExportar();
   if (!filas || filas.length === 0) {
     anunciar('copiar-live', 'Nothing to export');
@@ -495,6 +583,382 @@ function initColoresDeCarpeta() {
   }
 
   sincronizarFilaDeColor();
+}
+
+/* ---------------------------------------------------------- Captura rápida */
+
+/** Carpeta destino por defecto: la recordada del importador o la segunda raíz. */
+function destinoPorDefectoParaCaptura() {
+  const lista =
+    (typeof estado !== 'undefined' && estado && estado.foldersList) || [];
+  const recordado =
+    typeof estadoImportacion !== 'undefined' && estadoImportacion
+      ? estadoImportacion.destinoId
+      : null;
+  if (recordado && lista.some((c) => String(c.id) === String(recordado))) {
+    return recordado;
+  }
+  const raices = lista.filter((c) => c.padreId === null || c.padreId === undefined);
+  const elegida = raices[1] || raices[0] || lista[0];
+  return elegida ? elegida.id : null;
+}
+
+/**
+ * Guarda las pestañas abiertas (http/https nuevas) en una carpeta nueva.
+ *
+ * El permiso `tabs` es OPCIONAL y se pide aquí, con el gesto (el clic en la
+ * paleta): sin él no se lee ninguna pestaña. Se descartan las que no son
+ * http/https, las que ya están en Chrome y las repetidas entre ellas.
+ * Deshacer retira la carpeta creada entera.
+ */
+async function guardarPestanasAbiertas() {
+  if (typeof apiDisponible === 'function' && !apiDisponible()) {
+    anunciar('copiar-live', 'Tabs are not available here');
+    return false;
+  }
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.permissions ||
+    typeof chrome.permissions.request !== 'function' ||
+    !chrome.tabs ||
+    typeof chrome.tabs.query !== 'function'
+  ) {
+    anunciar('copiar-live', 'Tabs permission is not available in this browser');
+    return false;
+  }
+
+  const concedido = await new Promise((resolver) => {
+    try {
+      const r = chrome.permissions.request({ permissions: ['tabs'] }, (ok) =>
+        resolver(!!ok)
+      );
+      if (r && typeof r.then === 'function') {
+        r.then((ok) => resolver(!!ok), () => resolver(false));
+      }
+    } catch (_) {
+      resolver(false);
+    }
+  });
+  if (!concedido) {
+    anunciar('copiar-live', 'Tabs permission was not granted');
+    return false;
+  }
+
+  let pestanas = [];
+  try {
+    pestanas = await comoPromesa(() => chrome.tabs.query({}));
+  } catch (_) {
+    anunciar('copiar-live', 'Could not read the open tabs');
+    return false;
+  }
+
+  const enChrome = catalogoUrlsChrome();
+  const vistos = new Set();
+  const aGuardar = [];
+  (pestanas || []).forEach((t) => {
+    const url = t && t.url ? String(t.url) : '';
+    if (!/^https?:\/\//i.test(url)) return;
+    const norm = normalizarUrl(url);
+    if (!norm || enChrome.has(norm) || vistos.has(norm)) return;
+    vistos.add(norm);
+    aGuardar.push({ url, titulo: t.title || url });
+  });
+
+  if (aGuardar.length === 0) {
+    anunciar('copiar-live', 'No new tabs to save');
+    return false;
+  }
+
+  const destinoId = destinoPorDefectoParaCaptura();
+  if (!destinoId) {
+    anunciar('copiar-live', 'No folder to save into');
+    return false;
+  }
+
+  let carpeta = null;
+  try {
+    carpeta = await comoPromesa(() =>
+      chrome.bookmarks.create({ parentId: destinoId, title: 'Tabs saved ' + fechaDeHoy() })
+    );
+  } catch (_) {
+    anunciar('copiar-live', 'Could not create the folder');
+    return false;
+  }
+
+  let creadas = 0;
+  for (let i = 0; i < aGuardar.length; i += 8) {
+    const tanda = aGuardar.slice(i, i + 8);
+    const salidas = await Promise.all(
+      tanda.map(
+        (m) =>
+          new Promise((resolver) => {
+            try {
+              Promise.resolve(
+                comoPromesa(() =>
+                  chrome.bookmarks.create({ parentId: carpeta.id, title: m.titulo, url: m.url })
+                )
+              ).then(
+                () => resolver(true),
+                () => resolver(false)
+              );
+            } catch (_) {
+              resolver(false);
+            }
+          })
+      )
+    );
+    salidas.forEach((ok) => {
+      if (ok) creadas++;
+    });
+  }
+
+  if (typeof refrescarVistaActual === 'function') refrescarVistaActual();
+  if (creadas > 0 && typeof ofrecerDeshacer === 'function') {
+    ofrecerDeshacer(
+      'Saved ' + creadas + ' tab' + (creadas === 1 ? '' : 's') + ' in “' + (carpeta.title || '') + '”.',
+      async () => {
+        try {
+          await comoPromesa(() => chrome.bookmarks.removeTree(carpeta.id));
+        } catch (_) {
+          // La carpeta ya no está; no hay nada que retirar.
+        }
+        if (typeof refrescarVistaActual === 'function') refrescarVistaActual();
+      }
+    );
+  } else {
+    anunciar('copiar-live', creadas > 0 ? 'Saved ' + creadas + ' tabs' : 'Nothing was saved');
+  }
+  return creadas > 0;
+}
+
+/** ¿El evento nació dentro de un campo editable? (ahí manda el pegado normal) */
+function esDestinoEditable(nodo) {
+  let actual = nodo;
+  while (actual) {
+    const tag = actual.tagName ? String(actual.tagName).toUpperCase() : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (actual.isContentEditable) return true;
+    actual = actual.parentNode;
+  }
+  return false;
+}
+
+/**
+ * Pegar un enlace: Ctrl+V fuera de un campo guarda ese enlace en la carpeta
+ * actual. Una sola URL http/https, sin espacios; si ya está en Chrome se
+ * dice y no se crea otro. Deshacer retira el recién creado.
+ */
+async function pegarEnlaceDelPortapapeles(e) {
+  try {
+    if (!e || e.defaultPrevented) return false;
+    if (esDestinoEditable(e.target)) return false;
+    const texto =
+      e.clipboardData && typeof e.clipboardData.getData === 'function'
+        ? String(e.clipboardData.getData('text') || '').trim()
+        : '';
+    if (!texto || /\s/.test(texto) || !/^https?:\/\//i.test(texto)) return false;
+
+    let urlObj = null;
+    try {
+      urlObj = new URL(texto);
+    } catch (_) {
+      return false;
+    }
+
+    if (catalogoUrlsChrome().has(normalizarUrl(texto))) {
+      anunciar('copiar-live', 'That link is already bookmarked');
+      return false;
+    }
+
+    const destinoId =
+      typeof nivel !== 'undefined' && nivel && nivel.tipo === 'carpeta' && nivel.folderId
+        ? nivel.folderId
+        : destinoPorDefectoParaCaptura();
+    if (!destinoId) return false;
+    if (typeof apiDisponible === 'function' && !apiDisponible()) return false;
+
+    const creado = await comoPromesa(() =>
+      chrome.bookmarks.create({
+        parentId: String(destinoId),
+        title: urlObj.hostname.replace(/^www\./, '') || texto,
+        url: texto,
+      })
+    );
+    if (typeof refrescarVistaActual === 'function') refrescarVistaActual();
+    if (creado && creado.id && typeof ofrecerDeshacer === 'function') {
+      const idCreado = creado.id;
+      ofrecerDeshacer('Bookmark saved.', async () => {
+        try {
+          await comoPromesa(() => chrome.bookmarks.remove(idCreado));
+        } catch (_) {
+          // Ya no está; no hay nada que retirar.
+        }
+        if (typeof refrescarVistaActual === 'function') refrescarVistaActual();
+      });
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function initPegadoDeEnlaces() {
+  document.addEventListener('paste', (e) => {
+    void pegarEnlaceDelPortapapeles(e);
+  });
+}
+
+/* ------------------------------------------------------------ Enfoque local */
+
+const CLAVE_FOCO_DIA = 'focoDia';
+const POMODORO_FOCO_S = 25 * 60;
+const POMODORO_DESCANSO_S = 5 * 60;
+
+const estadoPomodoro = {
+  fase: 'foco',
+  restante: POMODORO_FOCO_S,
+  corriendo: false,
+  finEn: 0,
+  intervalo: null,
+};
+
+function saludoSegunHora(hora) {
+  if (hora < 6) return 'Good night';
+  if (hora < 13) return 'Good morning';
+  if (hora < 21) return 'Good afternoon';
+  return 'Good evening';
+}
+
+function actualizarReloj() {
+  const hora = document.getElementById('reloj-hora');
+  const saludo = document.getElementById('reloj-saludo');
+  const ahora = new Date();
+  if (hora) {
+    hora.textContent = ahora.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  if (saludo) saludo.textContent = saludoSegunHora(ahora.getHours());
+}
+
+function leerFocoDia() {
+  try {
+    const dato = JSON.parse(localStorage.getItem(CLAVE_FOCO_DIA) || 'null');
+    if (dato && dato.fecha === fechaDeHoy() && typeof dato.texto === 'string') {
+      return dato.texto;
+    }
+  } catch (_) {
+    // Sin foco guardado se empieza en blanco.
+  }
+  return '';
+}
+
+function guardarFocoDia(texto) {
+  try {
+    localStorage.setItem(
+      CLAVE_FOCO_DIA,
+      JSON.stringify({ texto: String(texto || '').slice(0, 120), fecha: fechaDeHoy() })
+    );
+  } catch (_) {
+    // Sin almacenamiento el foco vale sólo para esta pestaña.
+  }
+}
+
+function pintarPomodoro() {
+  const tiempo = document.getElementById('pomodoro-tiempo');
+  const fase = document.getElementById('pomodoro-fase');
+  const iniciar = document.getElementById('pomodoro-iniciar');
+  const pausar = document.getElementById('pomodoro-pausar');
+  if (tiempo) {
+    const s = Math.max(0, Math.floor(estadoPomodoro.restante));
+    tiempo.textContent =
+      String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+  if (fase) fase.textContent = estadoPomodoro.fase === 'foco' ? 'Focus' : 'Break';
+  if (iniciar) iniciar.classList.toggle('is-hidden', estadoPomodoro.corriendo);
+  if (pausar) pausar.classList.toggle('is-hidden', !estadoPomodoro.corriendo);
+}
+
+function detenerPomodoro() {
+  if (estadoPomodoro.intervalo) clearInterval(estadoPomodoro.intervalo);
+  estadoPomodoro.intervalo = null;
+  estadoPomodoro.corriendo = false;
+}
+
+function terminarFasePomodoro() {
+  detenerPomodoro();
+  estadoPomodoro.fase = estadoPomodoro.fase === 'foco' ? 'descanso' : 'foco';
+  estadoPomodoro.restante =
+    estadoPomodoro.fase === 'foco' ? POMODORO_FOCO_S : POMODORO_DESCANSO_S;
+  pintarPomodoro();
+  anunciar(
+    'copiar-live',
+    estadoPomodoro.fase === 'descanso' ? 'Focus done. Take a break.' : 'Break over. Back to focus.'
+  );
+}
+
+function tickPomodoro() {
+  if (!estadoPomodoro.corriendo) return;
+  estadoPomodoro.restante = Math.ceil((estadoPomodoro.finEn - Date.now()) / 1000);
+  if (estadoPomodoro.restante <= 0) {
+    terminarFasePomodoro();
+    return;
+  }
+  pintarPomodoro();
+}
+
+function alternarPomodoro() {
+  if (estadoPomodoro.corriendo) {
+    estadoPomodoro.restante = Math.max(
+      0,
+      Math.ceil((estadoPomodoro.finEn - Date.now()) / 1000)
+    );
+    detenerPomodoro();
+    pintarPomodoro();
+    return;
+  }
+  if (estadoPomodoro.restante <= 0) {
+    estadoPomodoro.restante =
+      estadoPomodoro.fase === 'foco' ? POMODORO_FOCO_S : POMODORO_DESCANSO_S;
+  }
+  estadoPomodoro.finEn = Date.now() + estadoPomodoro.restante * 1000;
+  estadoPomodoro.corriendo = true;
+  estadoPomodoro.intervalo = setInterval(tickPomodoro, 250);
+  if (estadoPomodoro.intervalo && estadoPomodoro.intervalo.unref) {
+    estadoPomodoro.intervalo.unref();
+  }
+  pintarPomodoro();
+}
+
+function reiniciarPomodoro() {
+  detenerPomodoro();
+  estadoPomodoro.fase = 'foco';
+  estadoPomodoro.restante = POMODORO_FOCO_S;
+  pintarPomodoro();
+}
+
+function initEnfoque() {
+  const foco = document.getElementById('foco-dia');
+  if (foco) {
+    foco.value = leerFocoDia();
+    foco.addEventListener('change', () => guardarFocoDia(foco.value));
+    foco.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        guardarFocoDia(foco.value);
+        if (typeof foco.blur === 'function') foco.blur();
+      }
+    });
+  }
+
+  actualizarReloj();
+  const temporizadorReloj = setInterval(actualizarReloj, 20000);
+  if (temporizadorReloj && temporizadorReloj.unref) temporizadorReloj.unref();
+
+  pintarPomodoro();
+  const iniciar = document.getElementById('pomodoro-iniciar');
+  const pausar = document.getElementById('pomodoro-pausar');
+  const reiniciar = document.getElementById('pomodoro-reiniciar');
+  if (iniciar) iniciar.addEventListener('click', alternarPomodoro);
+  if (pausar) pausar.addEventListener('click', alternarPomodoro);
+  if (reiniciar) reiniciar.addEventListener('click', reiniciarPomodoro);
 }
 
 /* Salud de la biblioteca: ver salud.js. */

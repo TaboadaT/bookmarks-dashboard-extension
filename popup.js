@@ -1,0 +1,158 @@
+/*
+ * Popup del icono: «Guardar esta página».
+ *
+ * Script clásico propio del popup (no comparte DOM con el panel). La
+ * pestaña actual llega por el permiso activeTab, concedido al pulsar el
+ * icono; los permisos `tabs`/`activeTab` son OPCIONALES —la instalación no
+ * avisa de nada— y sin ellos el popup simplemente dice que se abra desde
+ * una pestaña web. La carpeta destino se recuerda entre usos.
+ */
+(function () {
+  function porId(id) {
+    return document.getElementById(id);
+  }
+
+  function promesaDe(fn) {
+    return new Promise((resolver, rechazar) => {
+      try {
+        const r = fn((v) => resolver(v));
+        if (r && typeof r.then === 'function') r.then(resolver, rechazar);
+      } catch (e) {
+        rechazar(e);
+      }
+    });
+  }
+
+  async function initPopupGuardarPagina() {
+    const tituloEl = porId('popup-titulo');
+    const urlEl = porId('popup-url');
+    const destinoEl = porId('popup-destino');
+    const guardarBtn = porId('popup-guardar');
+    const avisoEl = porId('popup-aviso');
+    if (!tituloEl || !destinoEl || !guardarBtn) return;
+
+    const avisar = (texto) => {
+      if (avisoEl) avisoEl.textContent = texto;
+    };
+
+    let pestana = null;
+
+    // Destinos: raíces de Chrome y carpetas de primer nivel, como el importador.
+    try {
+      const arbol = await promesaDe((cb) => chrome.bookmarks.getTree(cb));
+      const raices = (arbol && arbol[0] && arbol[0].children) || [];
+      destinoEl.replaceChildren();
+
+      const grupo = document.createElement('optgroup');
+      grupo.label = 'Chrome folders';
+      raices.forEach((raiz) => {
+        const opcion = document.createElement('option');
+        opcion.value = String(raiz.id);
+        opcion.textContent = raiz.title || '(untitled)';
+        grupo.appendChild(opcion);
+      });
+      destinoEl.appendChild(grupo);
+
+      raices.forEach((raiz) => {
+        (raiz.children || []).forEach((carpeta) => {
+          if (!carpeta || carpeta.url) return;
+          const opcion = document.createElement('option');
+          opcion.value = String(carpeta.id);
+          opcion.textContent = carpeta.title || '(untitled)';
+          destinoEl.appendChild(opcion);
+        });
+      });
+
+      let recordado = '';
+      try {
+        recordado = localStorage.getItem('popupDestinoId') || '';
+      } catch (_) {
+        recordado = '';
+      }
+      const opciones = Array.from(destinoEl.querySelectorAll('option'));
+      const elegida =
+        opciones.find((o) => String(o.value) === recordado) || opciones[1] || opciones[0];
+      if (elegida) elegida.selected = true;
+    } catch (_) {
+      // Sin árbol no hay destinos: el aviso de guardar lo dirá.
+    }
+
+    try {
+      const tabs = await promesaDe((cb) =>
+        chrome.tabs.query({ active: true, currentWindow: true }, cb)
+      );
+      pestana = tabs && tabs[0] ? tabs[0] : null;
+    } catch (_) {
+      pestana = null;
+    }
+
+    if (urlEl) urlEl.textContent = pestana ? pestana.url || '' : '';
+    if (pestana && tituloEl) tituloEl.value = pestana.title || '';
+
+    guardarBtn.addEventListener('click', async () => {
+      if (!pestana || !pestana.url) {
+        avisar('Open this from a web page tab');
+        return;
+      }
+      const url = String(pestana.url);
+      if (!/^https?:\/\//i.test(url) && !/^chrome:\/\//i.test(url)) {
+        avisar('This page cannot be bookmarked');
+        return;
+      }
+      if (typeof urlImportable === 'function' && !urlImportable(url)) {
+        avisar('This page cannot be bookmarked');
+        return;
+      }
+
+      const destinoId =
+        destinoEl.value ||
+        (destinoEl.querySelectorAll('option')[0] || {}).value ||
+        '';
+      if (!destinoId) {
+        avisar('No folder available');
+        return;
+      }
+
+      try {
+        const arbol = await promesaDe((cb) => chrome.bookmarks.getTree(cb));
+        const norm = typeof normalizarUrl === 'function' ? normalizarUrl(url) : url;
+        let duplicado = false;
+        (function rec(nodos) {
+          (nodos || []).forEach((n) => {
+            if (!n) return;
+            if (
+              n.url &&
+              typeof normalizarUrl === 'function' &&
+              normalizarUrl(n.url) === norm
+            ) {
+              duplicado = true;
+            }
+            rec(n.children);
+          });
+        })(arbol && arbol[0] ? arbol[0].children : arbol);
+        if (duplicado) {
+          avisar('Already bookmarked');
+          return;
+        }
+
+        await promesaDe((cb) =>
+          chrome.bookmarks.create(
+            { parentId: String(destinoId), title: tituloEl.value || url, url },
+            cb
+          )
+        );
+        try {
+          localStorage.setItem('popupDestinoId', String(destinoId));
+        } catch (_) {
+          // Sin almacenamiento el destino no se recuerda; nada más.
+        }
+        guardarBtn.disabled = true;
+        avisar('Saved');
+      } catch (_) {
+        avisar('Could not save the bookmark');
+      }
+    });
+  }
+
+  if (document.getElementById('popup-guardar')) void initPopupGuardarPagina();
+})();

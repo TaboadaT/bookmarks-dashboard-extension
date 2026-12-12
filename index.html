@@ -134,6 +134,26 @@
         -->
         <div class="dashboard-body">
             <aside class="sidebar" id="sidebar">
+                <!--
+                  Enfoque: reloj, foco del día y Pomodoro. Clase propia (no
+                  `sidebar-panel`) para no entrar en el reparto de pesos de
+                  las cuatro zonas redimensionables: su alto es el natural.
+                -->
+                <section class="enfoque-panel" id="panel-enfoque" aria-label="Focus">
+                    <div class="reloj-hora" id="reloj-hora">--:--</div>
+                    <div class="reloj-saludo" id="reloj-saludo"></div>
+                    <input type="text" class="foco-dia" id="foco-dia"
+                           placeholder="Focus for today…" maxlength="120"
+                           aria-label="Focus for today" autocomplete="off">
+                    <div class="pomodoro">
+                        <span class="pomodoro-tiempo" id="pomodoro-tiempo">25:00</span>
+                        <span class="pomodoro-fase" id="pomodoro-fase">Focus</span>
+                        <button type="button" class="ext-pie-btn" id="pomodoro-iniciar">Start</button>
+                        <button type="button" class="ext-pie-btn is-hidden" id="pomodoro-pausar">Pause</button>
+                        <button type="button" class="ext-pie-btn" id="pomodoro-reiniciar">Reset</button>
+                    </div>
+                </section>
+
                 <section class="sidebar-panel" id="panel-carpetas">
                     <div class="sidebar-head">
                         <span class="sidebar-title">Folders</span>
@@ -335,6 +355,8 @@
                         <div class="exportar-menu is-hidden" id="exportar-menu" role="menu" aria-label="Export">
                             <button type="button" role="menuitem" data-exportar="csv">CSV</button>
                             <button type="button" role="menuitem" data-exportar="md">Markdown</button>
+                            <button type="button" role="menuitem" data-exportar="html">HTML (full library)</button>
+                            <button type="button" role="menuitem" data-exportar="json">JSON (full library)</button>
                         </div>
                     </div>
                     <div class="papelera" id="papelera" role="button" tabindex="0"
@@ -546,6 +568,7 @@
             </div>
             <div class="imp-modal-body">
                 <div class="salud-grid" id="salud-grid"></div>
+                <div class="salud-limpieza" id="salud-limpieza"></div>
             </div>
             <div class="imp-modal-pie">
                 <div class="imp-resumen" id="salud-resumen"></div>

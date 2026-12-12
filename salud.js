@@ -13,6 +13,11 @@ const estadoSalud = {
   escaneando: false,
   datos: null,
   focoOrigen: null,
+  // Selecciones de las listas de limpieza (viejos y similares van aparte:
+  // cada botón borra sólo lo marcado en su sección).
+  seleccionViejos: new Set(),
+  seleccionSimilares: new Set(),
+  seleccionVacias: new Set(),
 };
 
 /** Cuenta marcadores, carpetas y marcadores sin título de un árbol. */
@@ -38,6 +43,128 @@ function contarBiblioteca(raiz) {
   }
 
   return cuenta;
+}
+
+/* -------------------------------------------------- Limpieza de la salud */
+
+/* Tope de filas que se guardan/pintan por sección (el total se cuenta entero). */
+const SALUD_MAX_LISTA = 100;
+const SALUD_MAX_VIEJOS = 1000;
+
+/* «Viejo» = añadido hace más de 3 años (por fecha de alta, no de visita). */
+const SALUD_EDAD_VIEJO_MS = 3 * 365.25 * 24 * 60 * 60 * 1000;
+
+/**
+ * Una pasada sobre el árbol para las listas de limpieza:
+ *  - carpetas vacías (sin ningún marcador debajo), sólo las de fuera
+ *    (vaciar una de dentro ya sale al borrar su ancestro vacío) y nunca
+ *    las raíces permanentes de Chrome,
+ *  - marcadores añadidos hace más de 3 años,
+ *  - títulos parecidos: mismo título normalizado con URLs distintas, y
+ *  - la carpeta con más marcadores (estadística).
+ */
+function analizarLimpiezaSalud(raiz) {
+  const ahora = Date.now();
+  const vacias = [];
+  const viejos = [];
+  let viejosTotal = 0;
+  const porTitulo = new Map();
+  let mayorCarpeta = null;
+
+  const permanentes = new Set();
+  ((raiz && raiz.children) || []).forEach((hija) => {
+    if (hija && hija.id !== undefined && hija.id !== null) permanentes.add(String(hija.id));
+  });
+
+  function tituloParaAgrupar(titulo) {
+    const base =
+      typeof sinAcentos === 'function' ? sinAcentos(titulo || '') : String(titulo || '').toLowerCase();
+    return base.trim().replace(/\s+/g, ' ');
+  }
+
+  const conteos = new Map();
+  function rec(nodo, ruta) {
+    let total = 0;
+    (nodo.children || []).forEach((hijo) => {
+      if (!hijo) return;
+      if (hijo.url) {
+        total++;
+        const item = {
+          id: String(hijo.id),
+          url: hijo.url,
+          titulo: hijo.title || '',
+          parentId: hijo.parentId,
+          index: Number.isFinite(Number(hijo.index)) ? Number(hijo.index) : null,
+          ruta: ruta.join(' / '),
+          dateAdded: Number(hijo.dateAdded) || 0,
+        };
+        if (item.dateAdded > 0 && ahora - item.dateAdded > SALUD_EDAD_VIEJO_MS) {
+          viejosTotal++;
+          if (viejos.length < SALUD_MAX_VIEJOS) viejos.push(item);
+        }
+        const claveTitulo = tituloParaAgrupar(hijo.title);
+        if (claveTitulo.length >= 3) {
+          if (!porTitulo.has(claveTitulo)) porTitulo.set(claveTitulo, []);
+          const grupo = porTitulo.get(claveTitulo);
+          if (grupo.length < 50) grupo.push(item);
+        }
+      } else {
+        total += rec(hijo, ruta.concat(hijo.title || '(untitled)'));
+      }
+    });
+
+    conteos.set(String(nodo.id), total);
+    const esRaizTecnica = nodo.id === undefined || nodo.id === ID_RAIZ;
+    if (!esRaizTecnica && (!mayorCarpeta || total > mayorCarpeta.recuento)) {
+      mayorCarpeta = { titulo: nodo.title || '(untitled)', recuento: total };
+    }
+    return total;
+  }
+
+  if (raiz) {
+    rec(raiz, []);
+    // Segunda pasada: sólo las vacías de FUERA (borrar una ya retira las de
+    // dentro). Las raíces permanentes nunca se listan.
+    (function listar(nodo, ruta, ancestroVacio) {
+      (nodo.children || []).forEach((hijo) => {
+        if (!hijo || hijo.url) return;
+        const rutaHijo = ruta.concat(hijo.title || '(untitled)');
+        const esPermanente =
+          permanentes.has(String(hijo.id)) || String(hijo.parentId) === '0';
+        const esVacia =
+          conteos.get(String(hijo.id)) === 0 && !ancestroVacio && !esPermanente;
+        if (esVacia) {
+          vacias.push({
+            id: String(hijo.id),
+            titulo: hijo.title || '(untitled)',
+            ruta: rutaHijo.join(' / '),
+          });
+        }
+        listar(hijo, rutaHijo, ancestroVacio || esVacia);
+      });
+    })(raiz, [], false);
+  }
+
+  const similares = [];
+  let similaresCopias = 0;
+  porTitulo.forEach((items) => {
+    const urls = new Set(items.map((i) => normalizarUrl(i.url)));
+    if (urls.size > 1) {
+      similares.push({ titulo: items[0].titulo || '', items });
+      similaresCopias += items.length;
+    }
+  });
+  similares.sort((a, b) => b.items.length - a.items.length);
+
+  return {
+    vacias,
+    viejos,
+    viejosTotal,
+    similares: similares.slice(0, SALUD_MAX_LISTA),
+    similaresTotal: similares.length,
+    similaresCopias,
+    mayorCarpeta,
+  };
 }
 
 async function abrirSalud() {
@@ -74,6 +201,11 @@ async function abrirSalud() {
       ? listaDeProblemas(estadoComprobacion.resultados).length
       : 0;
 
+  const limpieza = analizarLimpiezaSalud(arbol[0]);
+  estadoSalud.seleccionViejos = new Set();
+  estadoSalud.seleccionSimilares = new Set();
+  estadoSalud.seleccionVacias = new Set(limpieza.vacias.map((v) => v.id));
+
   estadoSalud.datos = {
     marcadores: cuenta.marcadores,
     carpetas: cuenta.carpetas,
@@ -82,6 +214,12 @@ async function abrirSalud() {
     copiasExtra: grupos.reduce((suma, g) => suma + g.length - 1, 0),
     problemas,
     comprobado: estadoComprobacion.resultados.length > 0,
+    vacias: limpieza.vacias.length,
+    viejosTotal: limpieza.viejosTotal,
+    similaresGrupos: limpieza.similaresTotal,
+    similaresCopias: limpieza.similaresCopias,
+    mayorCarpeta: limpieza.mayorCarpeta,
+    limpieza,
   };
   estadoSalud.escaneando = false;
   pintarSalud();
@@ -106,6 +244,8 @@ function pintarSalud() {
   if (estadoSalud.escaneando) {
     if (sub) sub.textContent = 'Scanning your library…';
     if (resumen) resumen.textContent = '';
+    const limpiezaEscaneando = document.getElementById('salud-limpieza');
+    if (limpiezaEscaneando) limpiezaEscaneando.replaceChildren();
     const titulos = document.getElementById('salud-titulos');
     if (titulos) {
       titulos.disabled = true;
@@ -119,7 +259,8 @@ function pintarSalud() {
 
   const d = estadoSalud.datos || {
     marcadores: 0, carpetas: 0, sinTitulo: 0, grupos: 0, copiasExtra: 0,
-    problemas: 0, comprobado: false,
+    problemas: 0, comprobado: false, vacias: 0, viejosTotal: 0,
+    similaresGrupos: 0, similaresCopias: 0, mayorCarpeta: null, limpieza: null,
   };
 
   if (sub) sub.textContent = d.marcadores + ' bookmarks · ' + d.carpetas + ' folders';
@@ -147,13 +288,50 @@ function pintarSalud() {
       d.comprobado ? 'from the last check' : 'not checked yet'
     )
   );
+  grid.appendChild(
+    tarjetaDeSalud(
+      'Empty folders',
+      d.vacias,
+      d.vacias === 0 ? 'no empty folders' : 'with no bookmarks inside'
+    )
+  );
+  grid.appendChild(
+    tarjetaDeSalud(
+      'Old bookmarks',
+      d.viejosTotal,
+      d.viejosTotal === 0 ? 'nothing over 3 years old' : 'added over 3 years ago'
+    )
+  );
+  grid.appendChild(
+    tarjetaDeSalud(
+      'Similar titles',
+      d.similaresGrupos,
+      d.similaresGrupos === 0
+        ? 'no repeated titles'
+        : d.similaresGrupos + ' group' + (d.similaresGrupos === 1 ? '' : 's') +
+            ' · ' + d.similaresCopias + ' bookmarks'
+    )
+  );
+  if (d.mayorCarpeta) {
+    grid.appendChild(
+      tarjetaDeSalud(
+        'Largest folder',
+        d.mayorCarpeta.recuento,
+        d.mayorCarpeta.titulo
+      )
+    );
+  }
 
   if (resumen) {
     resumen.textContent =
-      d.sinTitulo + d.copiasExtra + d.problemas === 0
+      d.sinTitulo + d.copiasExtra + d.problemas + d.vacias + d.viejosTotal +
+        d.similaresCopias ===
+      0
         ? 'Nothing obvious to clean up.'
         : 'Review the cards and use the shortcuts below.';
   }
+
+  pintarLimpiezaSalud(d);
 
   const titulos = document.getElementById('salud-titulos');
   if (titulos) {
@@ -164,11 +342,228 @@ function pintarSalud() {
   }
 }
 
+function pintarLimpiezaSalud(d) {
+  const cont = document.getElementById('salud-limpieza');
+  if (!cont) return;
+  cont.replaceChildren();
+
+  const limpieza = d && d.limpieza;
+  if (!limpieza) return;
+
+  const filaConCasilla = (item, alCambiar, detalle) => {
+    const fila = crearElemento('div', 'imp-nodo');
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.className = 'imp-check';
+    check.checked = !!alCambiar.estado;
+    check.setAttribute('aria-label', item.titulo || item.url || 'bookmark');
+    check.addEventListener('change', () => {
+      if (check.checked) alCambiar.conjunto.add(item.id);
+      else alCambiar.conjunto.delete(item.id);
+    });
+    fila.appendChild(check);
+    const etiqueta = crearElemento('span', 'imp-etiqueta', item.titulo || item.url || '(untitled)');
+    etiqueta.title = item.url || '';
+    fila.appendChild(etiqueta);
+    if (detalle) fila.appendChild(crearElemento('span', 'dup-ruta', detalle));
+    return fila;
+  };
+
+  if (limpieza.vacias.length > 0) {
+    const seccion = crearElemento('div', 'salud-seccion');
+    seccion.appendChild(
+      crearElemento(
+        'h3',
+        'salud-seccion-titulo',
+        'Empty folders (' + limpieza.vacias.length + ')'
+      )
+    );
+    limpieza.vacias.slice(0, SALUD_MAX_LISTA).forEach((vacia) => {
+      seccion.appendChild(
+        filaConCasilla(
+          vacia,
+          { conjunto: estadoSalud.seleccionVacias, estado: estadoSalud.seleccionVacias.has(vacia.id) },
+          vacia.ruta || ''
+        )
+      );
+    });
+    if (limpieza.vacias.length > SALUD_MAX_LISTA) {
+      seccion.appendChild(
+        crearElemento(
+          'p',
+          'salud-seccion-nota',
+          'Showing the first ' + SALUD_MAX_LISTA + ' of ' + limpieza.vacias.length + '.'
+        )
+      );
+    }
+    const botonVacias = crearElemento('button', 'ext-accion is-peligro', 'Remove selected empty folders');
+    botonVacias.type = 'button';
+    botonVacias.addEventListener('click', () => void borrarCarpetasVaciasSeleccionadas());
+    seccion.appendChild(botonVacias);
+    cont.appendChild(seccion);
+  }
+
+  if (limpieza.viejosTotal > 0) {
+    const seccion = crearElemento('div', 'salud-seccion');
+    seccion.appendChild(
+      crearElemento(
+        'h3',
+        'salud-seccion-titulo',
+        'Added over 3 years ago (' + limpieza.viejosTotal + ')'
+      )
+    );
+    limpieza.viejos.slice(0, SALUD_MAX_LISTA).forEach((viejo) => {
+      const anio = viejo.dateAdded ? String(new Date(viejo.dateAdded).getFullYear()) : '';
+      seccion.appendChild(
+        filaConCasilla(
+          viejo,
+          { conjunto: estadoSalud.seleccionViejos, estado: estadoSalud.seleccionViejos.has(viejo.id) },
+          (viejo.ruta ? viejo.ruta + ' · ' : '') + anio
+        )
+      );
+    });
+    if (limpieza.viejosTotal > Math.min(limpieza.viejos.length, SALUD_MAX_LISTA)) {
+      seccion.appendChild(
+        crearElemento(
+          'p',
+          'salud-seccion-nota',
+          'Showing the first ' + Math.min(limpieza.viejos.length, SALUD_MAX_LISTA) +
+            ' of ' + limpieza.viejosTotal + '.'
+        )
+      );
+    }
+    const botonViejos = crearElemento('button', 'ext-accion is-peligro', 'Remove selected old bookmarks');
+    botonViejos.type = 'button';
+    botonViejos.addEventListener('click', () =>
+      void borrarMarcadoresDeSalud(Array.from(estadoSalud.seleccionViejos), 'old bookmark', cerrarSalud)
+    );
+    seccion.appendChild(botonViejos);
+    cont.appendChild(seccion);
+  }
+
+  if (limpieza.similares.length > 0) {
+    const seccion = crearElemento('div', 'salud-seccion');
+    seccion.appendChild(
+      crearElemento(
+        'h3',
+        'salud-seccion-titulo',
+        'Similar titles (' + limpieza.similaresTotal + ' groups)'
+      )
+    );
+    limpieza.similares.forEach((grupo) => {
+      seccion.appendChild(
+        crearElemento(
+          'p',
+          'salud-grupo-titulo',
+          (grupo.titulo || '(untitled)') + ' · ' + grupo.items.length + ' addresses'
+        )
+      );
+      grupo.items.forEach((item) => {
+        seccion.appendChild(
+          filaConCasilla(
+            item,
+            { conjunto: estadoSalud.seleccionSimilares, estado: estadoSalud.seleccionSimilares.has(item.id) },
+            item.url || ''
+          )
+        );
+      });
+    });
+    const botonSimilares = crearElemento('button', 'ext-accion is-peligro', 'Remove selected similar-title bookmarks');
+    botonSimilares.type = 'button';
+    botonSimilares.addEventListener('click', () =>
+      void borrarMarcadoresDeSalud(Array.from(estadoSalud.seleccionSimilares), 'bookmark', cerrarSalud)
+    );
+    seccion.appendChild(botonSimilares);
+    cont.appendChild(seccion);
+  }
+}
+
+/**
+ * Borra marcadores con papelera y Undo (el mismo camino que los duplicados).
+ * `etiqueta` es el sustantivo del aviso («duplicate», «old bookmark»…).
+ */
+async function borrarMarcadoresDeSalud(ids, etiqueta, alCerrar) {
+  if (typeof cargarModuloPapelera === 'function') await cargarModuloPapelera();
+
+  if (!ids || ids.length === 0) {
+    anunciar('copiar-live', 'Nothing selected');
+    return false;
+  }
+
+  const descriptores = await describirMarcadores(ids);
+  let borrados = 0;
+  const idsBorrados = [];
+
+  for (let inicio = 0; inicio < ids.length; inicio += TOPE_BORADO_PARALELO) {
+    const tanda = ids.slice(inicio, inicio + TOPE_BORADO_PARALELO);
+    const salidas = await Promise.all(
+      tanda.map(
+        (id) =>
+          new Promise((resolver) => {
+            try {
+              Promise.resolve(comoPromesa(() => chrome.bookmarks.remove(id))).then(
+                () => resolver(id),
+                () => resolver(null)
+              );
+            } catch (_) {
+              resolver(null);
+            }
+          })
+      )
+    );
+    salidas.forEach((idBorrado) => {
+      if (idBorrado) {
+        borrados++;
+        idsBorrados.push(idBorrado);
+      }
+    });
+  }
+
+  if (typeof alCerrar === 'function') alCerrar();
+  refrescarVistaActual();
+
+  if (borrados > 0) {
+    const quitados = descriptores.filter(
+      (d) => d && d.parentId && idsBorrados.includes(String(d.id))
+    );
+    const idPapelera =
+      typeof registrarPapeleraDeMarcadores === 'function'
+        ? await registrarPapeleraDeMarcadores(quitados)
+        : '';
+    ofrecerDeshacer(
+      'Removed ' + borrados + ' ' + etiqueta + (borrados === 1 ? '' : 's') + '.',
+      typeof accionDeshacerConPapelera === 'function' &&
+      typeof registrarPapeleraDeMarcadores === 'function'
+        ? accionDeshacerConPapelera(idPapelera, descriptores)
+        : () => restaurarMarcadores(descriptores)
+    );
+  }
+  return borrados > 0;
+}
+
+/** Borra las carpetas vacías marcadas, una a una y con su Undo/papelera. */
+async function borrarCarpetasVaciasSeleccionadas() {
+  const ids = Array.from(estadoSalud.seleccionVacias || []);
+  if (ids.length === 0) {
+    anunciar('copiar-live', 'Nothing selected');
+    return false;
+  }
+  cerrarSalud();
+  let borradas = 0;
+  for (const id of ids) {
+    if (await borrarCarpetaConUndo(id)) borradas++;
+  }
+  return borradas > 0;
+}
+
 function cerrarSalud() {
   const modal = document.getElementById('salud-modal');
   if (!modal) return;
 
   estadoSalud.escaneando = false;
+  estadoSalud.seleccionViejos = new Set();
+  estadoSalud.seleccionSimilares = new Set();
+  estadoSalud.seleccionVacias = new Set();
   cerrarDialogo(modal, estadoSalud);
 }
 
@@ -386,59 +781,11 @@ function pintarResumenDuplicados() {
 }
 
 async function borrarDuplicadosSeleccionados() {
-  if (typeof cargarModuloPapelera === 'function') await cargarModuloPapelera();
-
-  const ids = Array.from(estadoDuplicados.seleccion);
-  if (ids.length === 0) return;
-
-  const descriptores = await describirMarcadores(ids);
-  let borrados = 0;
-  const idsBorrados = [];
-
-  for (let inicio = 0; inicio < ids.length; inicio += TOPE_BORADO_PARALELO) {
-    const tanda = ids.slice(inicio, inicio + TOPE_BORADO_PARALELO);
-    const salidas = await Promise.all(
-      tanda.map(
-        (id) =>
-          new Promise((resolver) => {
-            try {
-              Promise.resolve(comoPromesa(() => chrome.bookmarks.remove(id))).then(
-                () => resolver(id),
-                () => resolver(null)
-              );
-            } catch (_) {
-              resolver(null);
-            }
-          })
-      )
-    );
-    salidas.forEach((idBorrado) => {
-      if (idBorrado) {
-        borrados++;
-        idsBorrados.push(idBorrado);
-      }
-    });
-  }
-
-  cerrarDuplicados();
-  refrescarVistaActual();
-
-  if (borrados > 0) {
-    const quitadosDup = descriptores.filter(
-      (d) => d && d.parentId && idsBorrados.includes(String(d.id))
-    );
-    const idPapeleraDup =
-      typeof registrarPapeleraDeMarcadores === 'function'
-        ? await registrarPapeleraDeMarcadores(quitadosDup)
-        : '';
-    ofrecerDeshacer(
-      'Removed ' + borrados + ' duplicate' + (borrados === 1 ? '' : 's') + '.',
-      typeof accionDeshacerConPapelera === 'function' &&
-      typeof registrarPapeleraDeMarcadores === 'function'
-        ? accionDeshacerConPapelera(idPapeleraDup, descriptores)
-        : () => restaurarMarcadores(descriptores)
-    );
-  }
+  await borrarMarcadoresDeSalud(
+    Array.from(estadoDuplicados.seleccion),
+    'duplicate',
+    cerrarDuplicados
+  );
 }
 
 function cerrarDuplicados() {

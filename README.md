@@ -1141,9 +1141,12 @@ Undo (y al arrancar se barre lo que dejó una página cerrada).
 
 **Salud de la biblioteca.** El botón **i** de *Broken Links* (o el comando
 *Library health* de la paleta) abre un resumen: totales, marcadores sin título,
-grupos de duplicados y enlaces rotos de la última comprobación. Incluye atajos
-**Find duplicates** y **Check links**. El recuento de duplicados cede el hilo
-cada 1.000 nodos, como el explorador de duplicados.
+grupos de duplicados, enlaces rotos de la última comprobación, carpetas
+vacías, marcadores de hace más de 3 años, títulos parecidos con URLs distintas
+y la carpeta más grande. Las listas de limpieza (vacías, viejos y similares)
+se pueden marcar y borrar con papelera y Undo, como los duplicados. Incluye
+atajos **Find duplicates** y **Check links**. El recuento de duplicados cede
+el hilo cada 1.000 nodos, como el explorador de duplicados.
 
 **Búsqueda con operadores.** Además del texto libre, el buscador entiende
 `site:ejemplo.com`, `folder:nombre`, `is:untitled` y `has:broken`; se pueden
@@ -1163,6 +1166,20 @@ y **Open selected** fuerza siempre pestañas nuevas para no perder el panel.
 **Markdown**: si hay una búsqueda abierta, esos resultados; dentro de una
 carpeta, sus marcadores; en la raíz, toda la biblioteca. El CSV lleva BOM y
 escapa comas/comillas; el Markdown usa enlaces y añade la ruta de la carpeta.
+**HTML** (formato Netscape) y **JSON** exportan la biblioteca entera con su
+jerarquía de carpetas, listos para importar en otro navegador o herramienta.
+
+**Captura rápida.** El icono de la barra abre el popup **Save this page**
+(título editable y carpeta destino recordada). El comando de la paleta
+**Save open tabs** guarda las pestañas http/https nuevas en una carpeta
+«Tabs saved <fecha>» —los permisos `tabs` y `activeTab` son opcionales y se
+piden con el gesto, nunca al instalar—. Y **pegar un enlace** (Ctrl+V fuera
+de un campo de texto) lo guarda en la carpeta actual si no está ya en Chrome;
+dentro de un campo manda el pegado normal.
+
+**Enfoque.** Encima del árbol de carpetas: reloj con saludo según la hora, un
+foco del día de una línea (se guarda por fecha en `localStorage`) y un
+Pomodoro de 25/5 minutos con Start/Pause/Reset. Todo local, sin red.
 
 **Títulos vacíos.** La salud de la biblioteca ofrece **Fix untitled**: pone como
 título el dominio (sin `www.`) de cada marcador sin nombre, en tandas de 8 y con
@@ -1531,7 +1548,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **152 secciones y 1552 comprobaciones**, todas
+Al final imprime el total: hoy son **158 secciones y 1595 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1619,6 +1636,11 @@ reintroducir:
 | Un host con versión vieja se anuncia y enseña a actualizarlo | Que un protocolo desfasado se enseñe como «active» sin más. |
 | La papelera conserva 30 días y restaura colores | Que pasado el Undo de 10 s un borrado sea imposible de recuperar. |
 | Una restauración parcial conserva lo pendiente | Que lo que falló al recrearse se pierda, o que la entrada se duplique al reintentarlo. |
+| La salud lista vacías, viejos y títulos parecidos | Que carpetas sin nada, marcadores de hace años y títulos repetidos con URL distinta queden fuera de toda limpieza. |
+| Guardar pestañas abiertas pide `tabs` y deduplica | Que se guarden internas (`chrome://`) o duplicados, o que el permiso se pida al instalar. |
+| Pegar un enlace fuera de un campo lo guarda | Que Ctrl+V en la rejilla se pierda, o que pegando dentro del buscador cree un marcador. |
+| El popup guarda la página sin permisos base | Que `activeTab`/`tabs` pasen a obligatorios al instalar, o que el popup duplique lo ya guardado. |
+| El enfoque no entra en el reparto de la columna | Que el reloj y el Pomodoro desmonten los pesos guardados de las cuatro zonas. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bookmarks Dashboard",
-  "version": "1.37.2",
+  "version": "1.38.0",
   "description": "A Grafana-inspired dashboard for your Chrome Bookmarks.",
   "minimum_chrome_version": "105",
   "permissions": [
@@ -11,7 +11,9 @@
   ],
   "optional_permissions": [
     "management",
-    "storage"
+    "storage",
+    "tabs",
+    "activeTab"
   ],
   "optional_host_permissions": [
     "*://*/*"
@@ -32,7 +34,8 @@
     "keyword": "bm"
   },
   "action": {
-    "default_title": "Open Bookmarks Dashboard",
+    "default_popup": "popup.html",
+    "default_title": "Save this page",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",

@@ -855,6 +855,62 @@ button:focus-visible {
     overscroll-behavior: contain;
 }
 
+/*
+ * Enfoque (reloj, foco del día, Pomodoro): alto natural sobre las zonas
+ * redimensionables; no entra en el reparto de pesos de la columna.
+ */
+.enfoque-panel {
+    flex: 0 0 auto;
+    padding: 12px 14px 14px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.reloj-hora {
+    color: var(--text-primary);
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1.1;
+}
+
+.reloj-saludo {
+    color: var(--text-secondary);
+    font-size: 12px;
+    margin-bottom: 8px;
+}
+
+.foco-dia {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    margin-bottom: 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-panel);
+    color: var(--text-primary);
+    font-size: 13px;
+}
+
+.pomodoro {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.pomodoro-tiempo {
+    color: var(--accent-primary-light);
+    font-size: 18px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.pomodoro-fase {
+    color: var(--text-secondary);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
 /* El divisor es la zona de agarre: 8 px de alto, línea fina en el centro. */
 .sidebar-divisor {
     position: relative;
@@ -3785,6 +3841,34 @@ html[data-fondo] {
 .salud-detalle {
     color: var(--text-secondary);
     font-size: 10px;
+}
+
+/* Listas de limpieza de la salud: vacías, viejos y títulos parecidos. */
+.salud-limpieza {
+    margin-top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.salud-seccion-titulo {
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    margin: 0 0 6px;
+}
+
+.salud-seccion-nota {
+    color: var(--text-secondary);
+    font-size: 11px;
+    margin: 4px 0 0;
+}
+
+.salud-grupo-titulo {
+    color: var(--text-secondary);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    margin: 8px 0 2px;
 }
 
 /* ------------------------------------------------- Movimiento reducido */
