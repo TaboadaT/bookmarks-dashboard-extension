@@ -1531,7 +1531,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **150 secciones y 1546 comprobaciones**, todas
+Al final imprime el total: hoy son **152 secciones y 1552 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1594,6 +1594,8 @@ reintroducir:
 | Los parámetros de seguimiento se quitan, los demás no | Que dos páginas distintas se fusionen, o que un duplicado se cuele al importar. |
 | Los duplicados se descartan dos veces | Que una URL repetida dentro de la propia fuente se importe dos veces. |
 | Al importar, muertos y duplicados vienen excluidos | Que marcar una carpeta seleccione (y cree) enlaces ya en Chrome, repetidos en la fuente o marcados rotos en la última comprobación. |
+| Marcar una carpeta del importador marca también a las subcarpetas | Que al marcar arriba, los enlaces de las subcarpetas ni se pinten marcados ni entren en la importación. |
+| La clave de la copia de comprobación vive en `link-check.js` | Que `enlaces.js` la pierda si carga sin `importacion.js` y la copia guardada se pierda en silencio. |
 | La importación no pide permisos nuevos | Que la extensión acceda al disco sin que el usuario lo autorice. |
 | El escaneo va directo a las rutas conocidas | Que se recorra todo el árbol y se meta en `node_modules`. |
 | Sin ayudante no se abre ningún selector de carpetas | Que el botón obligue a buscar la carpeta de cada navegador. |

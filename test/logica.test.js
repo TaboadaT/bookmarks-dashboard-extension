@@ -9941,6 +9941,91 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'la versión del host y la esperada por la extensión coinciden (' + versionHost153 + ')');
   }
 
+  console.log('\n== 154. Importar: marcar una carpeta marca también a las subcarpetas ==');
+  {
+    /*
+     * Al marcar Padre, el recuento de Hijo no se actualizaba: su casilla se
+     * pintaba vacía y, peor, el plan la saltaba entera (`tieneSeleccionados`
+     * a cero), así que los enlaces de las subcarpetas NO se importaban al
+     * marcar la carpeta de arriba.
+     */
+    const h154 = await cargar();
+    h154.doc.readyState = 'loading';
+    await vm.runInContext('init()', h154.ctx);
+    await esperar(40);
+
+    const arbol154 = await vm.runInContext(
+      '(' + function () {
+        const fuente = {
+          navegador: 'Test Browser',
+          etiqueta: 'Test Browser',
+          arbol: {
+            title: '', url: '',
+            children: [
+              {
+                title: 'Padre', url: '',
+                children: [
+                  {
+                    title: 'Hijo', url: '',
+                    children: [
+                      { title: 'Uno', url: 'https://uno154.example.com/', children: [] },
+                      { title: 'Dos', url: 'https://dos154.example.com/', children: [] },
+                    ],
+                  },
+                  { title: 'Tres', url: 'https://tres154.example.com/', children: [] },
+                ],
+              },
+            ],
+          },
+        };
+        prepararArbol(fuente.arbol);
+        abrirExploradorImportacion(fuente);
+        alternarExpandidoImportacion(fuente.arbol.children[0].id);
+        alternarExpandidoImportacion(fuente.arbol.children[0].children[0].id);
+        return fuente.arbol;
+      }.toString() + ')()',
+      h154.ctx
+    );
+
+    const padre154 = arbol154.children[0];
+    const hijo154 = padre154.children[0];
+    const checkDe154 = (id) => h154.doc.getElementById('import-tree').querySelectorAll('.imp-check')
+      .find((c) => c.getAttribute('data-nodo-id') === id);
+
+    await vm.runInContext(
+      'alternarNodoImportacion(estadoImportacion.fuenteActiva.arbol.children[0], true)',
+      h154.ctx
+    );
+    eq(checkDe154(hijo154.id) && checkDe154(hijo154.id).checked, true,
+      'la casilla de Hijo se pinta marcada al marcar Padre, no vacía');
+    eq(await leer(h154.ctx, 'estadoImportacion.marcadosPorNodo.get("' + hijo154.id + '") || 0'), 2,
+      'y su recuento de descendientes marcados es 2');
+
+    await vm.runInContext('(async () => { await ejecutarImportacion(); })()', h154.ctx);
+    await esperar(60);
+    const urls154 = h154.acciones.bookmarksCreados.map((c) => c.url).filter(Boolean).sort();
+    eq(urls154.join(','),
+      'https://dos154.example.com/,https://tres154.example.com/,https://uno154.example.com/',
+      'y al importar entran también los enlaces de la subcarpeta Hijo');
+  }
+
+  console.log('\n== 155. La clave de la copia de comprobación vive en link-check.js ==');
+  {
+    /*
+     * La constante estaba al final de importacion.js (resto de la extracción
+     * del motor a enlaces.js): si enlaces.js cargaba sin importacion.js, la
+     * copia guardada se perdía en silencio (ReferenceError tragado por el
+     * try/catch). link-check.js va en cabeza siempre: ahí es su casa.
+     */
+    const contar155 = (rel) => {
+      const texto = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+      return (texto.match(/const CLAVE_ALMACEN_COMPROBACION\s*=/g) || []).length;
+    };
+    eq(contar155('link-check.js'), 1, 'la constante se define una vez, en link-check.js');
+    eq(contar155('importacion.js'), 0, 'y ya no queda extraviada al final de importacion.js');
+    eq(contar155('enlaces.js'), 0, 'ni duplicada en enlaces.js');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

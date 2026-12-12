@@ -51,6 +51,15 @@ const COMPROBACION_TOPE_DETALLE = 200;
 /* Cuánto se busca el `<title>` dentro del cuerpo (los títulos reales son cortos). */
 const COMPROBACION_TOPE_BUSQUEDA_TITULO = 4096;
 
+/*
+ * Clave de localStorage donde se guardan los problemas detectados. Vive aquí
+ * (script en cabeza, siempre cargado) porque la usan dos módulos diferidos
+ * por separado —enlaces.js la lee al guardar/restaurar y importacion.js al
+ * buscar muertos conocidos— y ninguno puede depender de que el otro haya
+ * cargado antes.
+ */
+const CLAVE_ALMACEN_COMPROBACION = 'enlacesComprobados';
+
 /* Severidades: lo que la interfaz agrupa y lo que se puede borrar. */
 const SEVERIDAD_SANO = 'sano';
 const SEVERIDAD_AVISO = 'aviso';

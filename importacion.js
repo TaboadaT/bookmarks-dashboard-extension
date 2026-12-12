@@ -1706,13 +1706,24 @@ function alternarNodoImportacion(nodo, marcado) {
 
   if (cambios > 0) {
     /*
-     * El recuento del propio nodo sube con los descendientes que han cambiado
-     * (él mismo no es descendiente suyo); el de cada ancestro sube con todos.
-     * Al desmarcar, los mismos números van en negativo.
+     * El recuento de cada carpeta del subárbol sube con los descendientes
+     * que han cambiado DENTRO de ella (si sólo se ajustan el nodo y sus
+     * ancestros, una subcarpeta marcada en bloque se queda a cero: su
+     * casilla se pinta vacía y el plan la salta entera). Se recorre el
+     * subárbol de abajo arriba contando cambios por rama —el mismo orden
+     * de magnitud que `idsDescendientes`, ya pagado— y cada ancestro del
+     * nodo recibe el total, como siempre. Al desmarcar, en negativo.
      */
     const signo = marcado ? 1 : -1;
-    const propios = cambiados.filter((id) => id !== nodo.id).length;
-    ajustarContador(nodo.id, propios * signo);
+    const cambiadosSet = new Set(cambiados);
+    (function ajustarSubarbol(n) {
+      let enDescendientes = 0;
+      (n.hijos || []).forEach((hijo) => {
+        enDescendientes += ajustarSubarbol(hijo);
+      });
+      if (enDescendientes !== 0) ajustarContador(n.id, enDescendientes * signo);
+      return enDescendientes + (cambiadosSet.has(n.id) ? 1 : 0);
+    })(nodo);
     idsAncestrosDeNodo(nodo).forEach((id) => ajustarContador(id, cambios * signo));
   }
 
@@ -1991,7 +2002,7 @@ function planDeImportacion(nodos, existentes, muertos) {
       if (!marcado) return;
       if (!urlImportable(nodo.url)) return;
 
-      const norm = normalizarUrl(nodo.url);
+      const norm = normUrlDeNodo(nodo);
       if (existentes.has(norm)) return; // ya existe: se descarta
 
       existentes.add(norm);
@@ -2179,26 +2190,8 @@ function mostrarResultadoImportacion(texto) {
 }
 
 /*
- * ---------------------------------------------------------------- Comprobación
- * de enlaces guardados.
- *
- * Lista los marcadores que apuntan a algo que ya no existe: un vídeo borrado,
- * una página que contesta 404, un perfil cerrado. Se pueden borrar de uno en
- * uno o por grupos (por dominio, por carpeta o por tipo de problema).
- *
- * La lógica está en link-check.js (lógica pura, sin DOM ni red); aquí va el
- * cableado: el botón, el modal con sus casillas y el `fetch` de verdad.
- *
- * Dos cosas que conviene no pasar por alto:
- *
- *  - El permiso de red es Opcional y se pide CON EL GESTO DEL USUARIO: el
- *    manifest no añade permisos de base. Sin gesto, `permissions.request`
- *    falla y aquí no se consulta nada.
- *
- *  - Nada que no se haya comprobado se declara "roto". Un 403 puede ser el
- *    sitio cerrándonos la puerta a nosotros, y un `chrome://` no tiene
- *    respuesta HTTP: se lista como aviso o como "no comprobable".
+ * La comprobación de enlaces vive en enlaces.js (motor) y link-check.js
+ * (lógica pura); la clave de su copia guardada, CLAVE_ALMACEN_COMPROBACION,
+ * se define en link-check.js, que va en cabeza siempre. Aquí sólo se lee
+ * (urlsMuertasConocidas), sin depender del orden de los diferidos.
  */
-
-/** Clave de localStorage donde se guardan los problemas detectados. */
-const CLAVE_ALMACEN_COMPROBACION = 'enlacesComprobados';
