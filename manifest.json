@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bookmarks Dashboard",
-  "version": "1.38.0",
+  "version": "1.39.0",
   "description": "A Grafana-inspired dashboard for your Chrome Bookmarks.",
   "minimum_chrome_version": "105",
   "permissions": [
@@ -13,8 +13,23 @@
     "management",
     "storage",
     "tabs",
-    "activeTab"
+    "activeTab",
+    "contextMenus"
   ],
+  "commands": {
+    "guardar-pagina-actual": {
+      "suggested_key": {
+        "default": "Alt+B"
+      },
+      "description": "Save the current tab as a bookmark"
+    },
+    "abrir-panel": {
+      "suggested_key": {
+        "default": "Alt+Shift+B"
+      },
+      "description": "Open Bookmarks Dashboard"
+    }
+  },
   "optional_host_permissions": [
     "*://*/*"
   ],

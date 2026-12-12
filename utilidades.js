@@ -959,6 +959,507 @@ function initEnfoque() {
   if (iniciar) iniciar.addEventListener('click', alternarPomodoro);
   if (pausar) pausar.addEventListener('click', alternarPomodoro);
   if (reiniciar) reiniciar.addEventListener('click', reiniciarPomodoro);
+
+  // RSS: pinta la caché guardada (sin red) y deja los botones manuales.
+  pintarFeedsRss();
+  const rssAnadir = document.getElementById('rss-anadir');
+  const rssRefrescar = document.getElementById('rss-refrescar');
+  if (rssAnadir) rssAnadir.addEventListener('click', () => void anadirFuenteRss());
+  if (rssRefrescar) rssRefrescar.addEventListener('click', () => void refrescarFeedsRss());
+  const rssUrl = document.getElementById('rss-url');
+  if (rssUrl) {
+    rssUrl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') void anadirFuenteRss();
+    });
+  }
+}
+
+/* ------------------------------------------------------------ Wayback */
+
+/*
+ * Guardar copias en la Wayback Machine (web.archive.org/save): un GET que
+ * dispara la captura. El permiso de host se pide con el gesto del primer
+ * uso, como el del comprobador. Qué se archivó (y cuándo) queda en una
+ * clave propia —un dato del sistema, no una nota del usuario— para no
+ * volver a archivar lo mismo.
+ */
+const CLAVE_WAYBACK = 'waybackArchivados';
+const WAYBACK_MAX = 2000;
+const WAYBACK_MAX_LOTE = 50;
+
+function leerMapaWayback() {
+  try {
+    const dato = JSON.parse(localStorage.getItem(CLAVE_WAYBACK) || '{}');
+    if (dato && typeof dato === 'object' && !Array.isArray(dato)) return dato;
+  } catch (_) {
+    // Mapa ilegible: se empieza de cero.
+  }
+  return {};
+}
+
+function guardarMapaWayback(mapa) {
+  try {
+    const claves = Object.keys(mapa);
+    if (claves.length > WAYBACK_MAX) {
+      claves.sort((a, b) => (mapa[a] || 0) - (mapa[b] || 0));
+      claves.slice(0, claves.length - WAYBACK_MAX).forEach((k) => delete mapa[k]);
+    }
+    localStorage.setItem(CLAVE_WAYBACK, JSON.stringify(mapa));
+  } catch (_) {
+    // Sin almacenamiento, la marca vale sólo para esta pestaña.
+  }
+}
+
+/** Pide el acceso a web.archive.org; la llamada sale sincrónica del gesto. */
+function pedirPermisoWayback() {
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.permissions ||
+    typeof chrome.permissions.request !== 'function'
+  ) {
+    return Promise.resolve(false);
+  }
+  try {
+    return Promise.resolve(
+      comoPromesa(() =>
+        chrome.permissions.request({ origins: ['https://web.archive.org/*'] })
+      ).then(
+        (v) => !!v,
+        () => false
+      )
+    );
+  } catch (_) {
+    return Promise.resolve(false);
+  }
+}
+
+async function guardarUrlsEnWayback(urls, opciones) {
+  const conPermiso =
+    opciones && opciones.permisoConcedido ? true : await pedirPermisoWayback();
+  const unicas = [];
+  const vistas = new Set();
+  (urls || []).forEach((u) => {
+    const url = String(u || '');
+    if (!/^https?:\/\//i.test(url)) return;
+    const norm = normalizarUrl(url);
+    if (vistas.has(norm)) return;
+    vistas.add(norm);
+    if (unicas.length < WAYBACK_MAX_LOTE) unicas.push(url);
+  });
+
+  if (unicas.length === 0) {
+    anunciar('copiar-live', 'Nothing to archive');
+    return 0;
+  }
+  if (!conPermiso) {
+    anunciar('copiar-live', 'Web archive access was not granted');
+    return 0;
+  }
+
+  const mapa = leerMapaWayback();
+  let archivadas = 0;
+  let yaEstaban = 0;
+
+  for (const url of unicas) {
+    const clave = normalizarUrl(url);
+    if (mapa[clave]) {
+      yaEstaban++;
+      continue;
+    }
+    try {
+      const r = await fetch('https://web.archive.org/save/' + encodeURI(url), {
+        method: 'GET',
+        credentials: 'omit',
+        redirect: 'follow',
+      });
+      const final = String((r && r.url) || '');
+      if (r && (r.ok || /web\.archive\.org\/web\//.test(final))) {
+        mapa[clave] = Date.now();
+        guardarMapaWayback(mapa);
+        archivadas++;
+      }
+    } catch (_) {
+      // Uno que falla no tumba el lote.
+    }
+  }
+
+  anunciar(
+    'copiar-live',
+    archivadas > 0
+      ? 'Archived ' + archivadas + ' on Wayback' +
+          (yaEstaban > 0 ? ' · ' + yaEstaban + ' already archived' : '')
+      : yaEstaban > 0
+        ? 'Already archived'
+        : 'Nothing was archived'
+  );
+  return archivadas;
+}
+
+/** Archiva los marcadores seleccionados en la barra de selección. */
+function archivarSeleccionEnWayback() {
+  const urls =
+    typeof estadoSeleccion !== 'undefined' && estadoSeleccion && estadoSeleccion.marcadores
+      ? Array.from(estadoSeleccion.marcadores.values())
+          .map((m) => m && m.url)
+          .filter(Boolean)
+      : [];
+  if (urls.length === 0) {
+    anunciar('copiar-live', 'Select bookmarks first');
+    return false;
+  }
+  // El permiso se pide sincrónicamente desde este gesto (ver pedirPermisoWayback).
+  const promesaPermiso = pedirPermisoWayback();
+  void promesaPermiso.then((concedido) => {
+    if (concedido) void guardarUrlsEnWayback(urls, { permisoConcedido: true });
+  });
+  return true;
+}
+
+/* ------------------------------------------------------- Menú contextual */
+
+/** Crea los dos ítems del menú del botón derecho (idempotente). */
+function crearMenusContextuales() {
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.contextMenus ||
+    typeof chrome.contextMenus.create !== 'function'
+  ) {
+    return false;
+  }
+  const crearAhora = () => {
+    try {
+      chrome.contextMenus.create({
+        id: 'bd-guardar-pagina',
+        title: 'Save page to Bookmarks Dashboard',
+        contexts: ['page'],
+      });
+    } catch (_) {
+      // Ya existía (una recarga del service worker): no pasa nada.
+    }
+    try {
+      chrome.contextMenus.create({
+        id: 'bd-guardar-enlace',
+        title: 'Save link to Bookmarks Dashboard',
+        contexts: ['link'],
+      });
+    } catch (_) {
+      // Igual que arriba.
+    }
+  };
+  try {
+    if (typeof chrome.contextMenus.removeAll === 'function') {
+      chrome.contextMenus.removeAll(() => crearAhora());
+    } else {
+      crearAhora();
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Pide el permiso opcional del menú y lo crea (desde el gesto de la paleta). */
+async function habilitarMenuContextual() {
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.permissions ||
+    typeof chrome.permissions.request !== 'function'
+  ) {
+    anunciar('copiar-live', 'Context menu is not available in this browser');
+    return false;
+  }
+  const concedido = await new Promise((resolver) => {
+    try {
+      const r = chrome.permissions.request({ permissions: ['contextMenus'] }, (ok) =>
+        resolver(!!ok)
+      );
+      if (r && typeof r.then === 'function') {
+        r.then((ok) => resolver(!!ok), () => resolver(false));
+      }
+    } catch (_) {
+      resolver(false);
+    }
+  });
+  if (!concedido) {
+    anunciar('copiar-live', 'Context menu permission was not granted');
+    return false;
+  }
+  crearMenusContextuales();
+  anunciar('copiar-live', 'Right-click menu enabled');
+  return true;
+}
+
+/* ------------------------------------------------------------------- RSS */
+
+const CLAVE_RSS_FUENTES = 'rssFuentes';
+const CLAVE_RSS_ENTRADAS = 'rssEntradas';
+const RSS_MAX_FUENTES = 10;
+const RSS_MAX_ITEMS = 5;
+
+function leerFuentesRss() {
+  try {
+    const lista = JSON.parse(localStorage.getItem(CLAVE_RSS_FUENTES) || '[]');
+    if (!Array.isArray(lista)) return [];
+    return lista
+      .filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u.trim()))
+      .map((u) => u.trim())
+      .slice(0, RSS_MAX_FUENTES);
+  } catch (_) {
+    return [];
+  }
+}
+
+function guardarFuentesRss(lista) {
+  try {
+    localStorage.setItem(CLAVE_RSS_FUENTES, JSON.stringify((lista || []).slice(0, RSS_MAX_FUENTES)));
+  } catch (_) {
+    // Sin almacenamiento las fuentes valen sólo para esta pestaña.
+  }
+}
+
+function leerEntradasRss() {
+  try {
+    const dato = JSON.parse(localStorage.getItem(CLAVE_RSS_ENTRADAS) || '{}');
+    if (dato && typeof dato === 'object' && !Array.isArray(dato)) return dato;
+  } catch (_) {
+    // Caché ilegible: se refresca de cero.
+  }
+  return {};
+}
+
+function guardarEntradasRss(mapa) {
+  try {
+    localStorage.setItem(CLAVE_RSS_ENTRADAS, JSON.stringify(mapa));
+  } catch (_) {
+    // Sin almacenamiento, los titulares no sobreviven a la recarga.
+  }
+}
+
+function decodificarEntidadesXml(texto) {
+  return String(texto || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const n = parseInt(hex, 16);
+      return Number.isFinite(n) ? String.fromCharCode(n) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const n = parseInt(dec, 10);
+      return Number.isFinite(n) ? String.fromCharCode(n) : '';
+    })
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function textoDeEtiquetaXml(bloque, etiqueta) {
+  const m = new RegExp('<' + etiqueta + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + etiqueta + '>', 'i').exec(
+    bloque
+  );
+  if (!m) return '';
+  // OJO al orden: primero se desenvuelve el CDATA (si no, al quitar
+  // etiquetas `<![CDATA[...]]>` se lee como una etiqueta más y se lo come
+  // entero); las entidades se decodifican al final para que un &lt; no se
+  // convierta en etiqueta de verdad.
+  const sinCdata = m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  return decodificarEntidadesXml(sinCdata.replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extrae los últimos titulares de un RSS/Atom con expresiones regulares.
+ * Sin DOMParser: suficiente para titulares y sin superficie de XXE.
+ */
+function extraerTitularesRss(xml) {
+  const items = [];
+  const reBloques = /<(?:item|entry)\b[^>]*>([\s\S]*?)<\/(?:item|entry)>/gi;
+  let m = null;
+  while ((m = reBloques.exec(String(xml || ''))) !== null && items.length < RSS_MAX_ITEMS) {
+    const bloque = m[1];
+    const titulo = textoDeEtiquetaXml(bloque, 'title');
+    let enlace = textoDeEtiquetaXml(bloque, 'link');
+    if (!enlace) {
+      const lm = /<link[^>]*\bhref="([^"]+)"/i.exec(bloque);
+      if (lm) enlace = decodificarEntidadesXml(lm[1]).trim();
+    }
+    const fecha =
+      textoDeEtiquetaXml(bloque, 'pubDate') ||
+      textoDeEtiquetaXml(bloque, 'updated') ||
+      textoDeEtiquetaXml(bloque, 'published');
+    if (titulo || enlace) {
+      items.push({ titulo: titulo || enlace, enlace: enlace || '', fecha });
+    }
+  }
+  return items;
+}
+
+/** Pide acceso a los orígenes de las fuentes (sin await previo: es un gesto). */
+function pedirPermisoRss(fuentes) {
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.permissions ||
+    typeof chrome.permissions.request !== 'function'
+  ) {
+    return Promise.resolve(false);
+  }
+  const origenesSet = new Set();
+  (fuentes || []).forEach((u) => {
+    try {
+      const parsed = new URL(u);
+      origenesSet.add(parsed.protocol + '//' + parsed.host + '/*');
+    } catch (_) {
+      // Fuente rara: no aporta origen.
+    }
+  });
+  const origenes = origenesSet.size > 20 ? ['*://*/*'] : Array.from(origenesSet);
+  if (origenes.length === 0) return Promise.resolve(false);
+  try {
+    return Promise.resolve(
+      comoPromesa(() => chrome.permissions.request({ origins: origenes })).then(
+        (v) => !!v,
+        () => false
+      )
+    );
+  } catch (_) {
+    return Promise.resolve(false);
+  }
+}
+
+function pintarFeedsRss() {
+  const lista = document.getElementById('rss-lista');
+  if (!lista) return;
+  lista.replaceChildren();
+
+  const fuentes = leerFuentesRss();
+  const entradas = leerEntradasRss();
+
+  if (fuentes.length === 0) {
+    lista.appendChild(crearElemento('p', 'salud-seccion-nota', 'No feeds yet. Add one above.'));
+    return;
+  }
+
+  fuentes.forEach((urlFuente) => {
+    const caja = crearElemento('div', 'rss-fuente');
+    let dominio = urlFuente;
+    try {
+      dominio = new URL(urlFuente).hostname;
+    } catch (_) {
+      // Se enseña la URL tal cual.
+    }
+    caja.appendChild(crearElemento('span', 'rss-fuente-titulo', dominio));
+
+    const quitar = crearElemento('button', 'ext-pie-btn', '×');
+    quitar.type = 'button';
+    quitar.title = 'Remove feed';
+    quitar.setAttribute('aria-label', 'Remove feed ' + dominio);
+    quitar.addEventListener('click', () => {
+      guardarFuentesRss(leerFuentesRss().filter((u) => u !== urlFuente));
+      const entradas2 = leerEntradasRss();
+      delete entradas2[urlFuente];
+      guardarEntradasRss(entradas2);
+      pintarFeedsRss();
+    });
+    caja.appendChild(quitar);
+
+    const datos = entradas[urlFuente];
+    if (!datos || !datos.items || datos.items.length === 0) {
+      caja.appendChild(crearElemento('p', 'salud-seccion-nota', 'Not refreshed yet'));
+    } else {
+      datos.items.forEach((item) => {
+        const fila = crearElemento('div', 'rss-item');
+        if (item.enlace && /^https?:\/\//i.test(item.enlace)) {
+          const a = document.createElement('a');
+          a.setAttribute('href', item.enlace);
+          a.setAttribute('target', '_blank');
+          a.setAttribute('rel', 'noopener noreferrer');
+          a.textContent = item.titulo;
+          fila.appendChild(a);
+        } else {
+          fila.appendChild(crearElemento('span', null, item.titulo));
+        }
+        caja.appendChild(fila);
+      });
+    }
+    lista.appendChild(caja);
+  });
+}
+
+/**
+ * Refresca las fuentes a mano (nunca al abrir: ni red ni permiso de golpe).
+ * El permiso se pide al entrar, todavía dentro del gesto del clic.
+ */
+async function refrescarFeedsRss() {
+  const fuentes = leerFuentesRss();
+  if (fuentes.length === 0) {
+    pintarFeedsRss();
+    return false;
+  }
+  const concedido = await pedirPermisoRss(fuentes);
+  if (!concedido) {
+    anunciar('copiar-live', 'Feed access was not granted');
+    return false;
+  }
+
+  const mapa = leerEntradasRss();
+  let actualizados = 0;
+  for (const urlFuente of fuentes) {
+    try {
+      const r = await fetch(urlFuente, { credentials: 'omit', cache: 'no-store' });
+      if (!r || !r.ok) continue;
+      const items = extraerTitularesRss(await r.text());
+      if (items.length > 0) {
+        mapa[urlFuente] = { actualizado: Date.now(), items };
+        actualizados++;
+      }
+    } catch (_) {
+      // Una fuente caída no tumba el resto.
+    }
+  }
+  guardarEntradasRss(mapa);
+  pintarFeedsRss();
+  anunciar(
+    'copiar-live',
+    actualizados > 0 ? 'Feeds refreshed' : 'Could not refresh any feed'
+  );
+  return actualizados > 0;
+}
+
+async function anadirFuenteRss() {
+  const input = document.getElementById('rss-url');
+  const url = input ? String(input.value || '').trim() : '';
+  let valida = false;
+  try {
+    const u = new URL(url);
+    valida = u.protocol === 'http:' || u.protocol === 'https:';
+  } catch (_) {
+    valida = false;
+  }
+  if (!valida) {
+    anunciar('copiar-live', 'Enter a valid feed URL');
+    return false;
+  }
+  const fuentes = leerFuentesRss();
+  if (fuentes.includes(url)) {
+    anunciar('copiar-live', 'That feed is already added');
+    return false;
+  }
+  if (fuentes.length >= RSS_MAX_FUENTES) {
+    anunciar('copiar-live', 'Feed list is full');
+    return false;
+  }
+  const concedido = await pedirPermisoRss([url]);
+  if (!concedido) {
+    anunciar('copiar-live', 'Feed access was not granted');
+    return false;
+  }
+  fuentes.push(url);
+  guardarFuentesRss(fuentes);
+  if (input) input.value = '';
+  pintarFeedsRss();
+  anunciar('copiar-live', 'Feed added — press Refresh');
+  return true;
 }
 
 /* Salud de la biblioteca: ver salud.js. */

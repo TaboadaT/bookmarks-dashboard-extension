@@ -152,6 +152,16 @@
                         <button type="button" class="ext-pie-btn is-hidden" id="pomodoro-pausar">Pause</button>
                         <button type="button" class="ext-pie-btn" id="pomodoro-reiniciar">Reset</button>
                     </div>
+                    <!-- RSS manual: nunca se refresca al abrir (ni red ni permiso de golpe). -->
+                    <div class="rss">
+                        <input type="url" class="rss-url" id="rss-url"
+                               placeholder="Add feed URL…" aria-label="Feed URL" autocomplete="off">
+                        <div class="rss-acciones">
+                            <button type="button" class="ext-pie-btn" id="rss-anadir">Add feed</button>
+                            <button type="button" class="ext-pie-btn" id="rss-refrescar">Refresh</button>
+                        </div>
+                        <div class="rss-lista" id="rss-lista"></div>
+                    </div>
                 </section>
 
                 <section class="sidebar-panel" id="panel-carpetas">
@@ -397,6 +407,7 @@
                     <select id="seleccion-destino" aria-label="Move the selected bookmarks to a folder"></select>
                     <button type="button" id="seleccion-mover" disabled>Move</button>
                     <button type="button" id="seleccion-abrir">Open</button>
+                    <button type="button" id="seleccion-archivar">Archive</button>
                     <button type="button" id="seleccion-borrar" class="is-peligro">Delete</button>
                     <button type="button" id="seleccion-cancelar">Cancel</button>
                 </div>

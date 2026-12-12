@@ -1142,8 +1142,11 @@ Undo (y al arrancar se barre lo que dejó una página cerrada).
 **Salud de la biblioteca.** El botón **i** de *Broken Links* (o el comando
 *Library health* de la paleta) abre un resumen: totales, marcadores sin título,
 grupos de duplicados, enlaces rotos de la última comprobación, carpetas
-vacías, marcadores de hace más de 3 años, títulos parecidos con URLs distintas
-y la carpeta más grande. Las listas de limpieza (vacías, viejos y similares)
+vacías, marcadores de hace más de 3 años, títulos parecidos con URLs distintas,
+la carpeta más grande y la más profunda (con el conteo por raíz). Abajo,
+**http → https**: si la versión https de un marcador http responde bien al
+comprobarla, se ofrece subirla (con Undo). Las listas de limpieza (vacías,
+viejos y similares)
 se pueden marcar y borrar con papelera y Undo, como los duplicados. Incluye
 atajos **Find duplicates** y **Check links**. El recuento de duplicados cede
 el hilo cada 1.000 nodos, como el explorador de duplicados.
@@ -1179,7 +1182,17 @@ dentro de un campo manda el pegado normal.
 
 **Enfoque.** Encima del árbol de carpetas: reloj con saludo según la hora, un
 foco del día de una línea (se guarda por fecha en `localStorage`) y un
-Pomodoro de 25/5 minutos con Start/Pause/Reset. Todo local, sin red.
+Pomodoro de 25/5 minutos con Start/Pause/Reset. Todo local, sin red. Debajo
+van los **feeds RSS**: se añaden a mano y sólo se refrescan al pulsar Refresh
+(nunca al abrir), con el permiso de red pedido en ese gesto.
+
+**Wayback y menú contextual.** Con marcadores seleccionados, **Archive** (o el
+comando de la paleta) guarda copias en la Wayback Machine —pidiendo el
+acceso a `web.archive.org` en ese gesto y recordando qué se archivó para no
+repetir—. El atajo **`Alt+B`** guarda la pestaña actual como marcador y
+`Alt+Shift+B` abre el panel (vía `commands`, sin permiso). Y el comando
+**Enable right-click save menu…** activa dos ítems en el menú del botón
+derecho («Save page/link…»), con el permiso `contextMenus` opcional.
 
 **Títulos vacíos.** La salud de la biblioteca ofrece **Fix untitled**: pone como
 título el dominio (sin `www.`) de cada marcador sin nombre, en tandas de 8 y con
@@ -1548,7 +1561,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **158 secciones y 1595 comprobaciones**, todas
+Al final imprime el total: hoy son **162 secciones y 1630 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1641,6 +1654,10 @@ reintroducir:
 | Pegar un enlace fuera de un campo lo guarda | Que Ctrl+V en la rejilla se pierda, o que pegando dentro del buscador cree un marcador. |
 | El popup guarda la página sin permisos base | Que `activeTab`/`tabs` pasen a obligatorios al instalar, o que el popup duplique lo ya guardado. |
 | El enfoque no entra en el reparto de la columna | Que el reloj y el Pomodoro desmonten los pesos guardados de las cuatro zonas. |
+| Subir http a https desde la salud | Que se cambie la URL sin comprobar que la https responde, o sin Undo para devolver la http. |
+| Archivar en Wayback pide el host en el gesto | Que se archive sin permiso, en bucle sobre lo mismo, o que el permiso pase a ser de instalación. |
+| `Alt+B` y el menú contextual sin permisos base | Que guardar la pestaña o el enlace exija `tabs`/`contextMenus` obligatorios. |
+| El RSS no toca la red al abrir | Que los feeds se refresquen solos en cada pestaña nueva, con su permiso de golpe. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

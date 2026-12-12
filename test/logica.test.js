@@ -401,6 +401,7 @@ function buildDom(doc) {
   moverBarra.disabled = true;
   barra.appendChild(moverBarra);
   barra.appendChild(mk('button', null, 'seleccion-abrir'));
+  barra.appendChild(mk('button', null, 'seleccion-archivar'));
   barra.appendChild(mk('button', 'is-peligro', 'seleccion-borrar'));
   barra.appendChild(mk('button', null, 'seleccion-cancelar'));
   mainPanel.appendChild(barra);
@@ -436,6 +437,14 @@ function buildDom(doc) {
   pomodoroMw.appendChild(mk('button', 'ext-pie-btn is-hidden', 'pomodoro-pausar'));
   pomodoroMw.appendChild(mk('button', 'ext-pie-btn', 'pomodoro-reiniciar'));
   panelEnfoque.appendChild(pomodoroMw);
+  const rssMw = mk('div', 'rss');
+  rssMw.appendChild(mk('input', 'rss-url', 'rss-url'));
+  const rssAccionesMw = mk('div', 'rss-acciones');
+  rssAccionesMw.appendChild(mk('button', 'ext-pie-btn', 'rss-anadir'));
+  rssAccionesMw.appendChild(mk('button', 'ext-pie-btn', 'rss-refrescar'));
+  rssMw.appendChild(rssAccionesMw);
+  rssMw.appendChild(mk('div', 'rss-lista', 'rss-lista'));
+  panelEnfoque.appendChild(rssMw);
   sidebar.appendChild(panelEnfoque);
 
   const panelCarpetas = mk('section', 'sidebar-panel', 'panel-carpetas');
@@ -10291,6 +10300,196 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     ok(h161.acciones.bookmarksCreados.some((c) => c.url === 'https://ejemplo161.example.com/x'),
       'y al guardar crea el marcador en la carpeta elegida');
     eq(h161.doc.getElementById('popup-aviso').textContent, 'Saved', 'con su aviso');
+  }
+
+  console.log('\n== 162. Salud: subir http a https donde la versión https responde ==');
+  {
+    const h162 = await cargar();
+    const work162 = h162.arbol.children[0].children[0];
+    work162.children.push({
+      id: 'http162', title: 'Sitio', url: 'http://sitio162.example.com/pagina',
+      dateAdded: Date.now(), parentId: work162.id, index: 95,
+    });
+
+    h162.doc.readyState = 'loading';
+    await vm.runInContext('init()', h162.ctx);
+    await esperar(40);
+    h162.doc.getElementById('salud-scan').click();
+    await esperar(120);
+
+    eq(await leer(h162.ctx, "estadoSalud.datos.limpieza.http.some((c) => c.id === 'http162' && c.urlHttps === 'https://sitio162.example.com/pagina')"), true,
+      'el http público cuya https no está en Chrome es candidato');
+    ok((await leer(h162.ctx, 'estadoSalud.datos.porRaiz.length')) >= 1,
+      'y hay conteo por raíz');
+    ok(await leer(h162.ctx, "typeof estadoSalud.datos.carpetaMasProfunda.titulo === 'string'"),
+      'y carpeta más profunda medida');
+
+    const pedidos162 = [];
+    h162.chrome.permissions = {
+      request: (req, cb) => { pedidos162.push(req); if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    await vm.runInContext(
+      "comprobarEnlaces = async (enlaces) => ({ resultados: enlaces.map((e) => ({ id: e.id, url: e.url, severidad: 'sano', motivo: 'sano' })), unidades: enlaces.length })",
+      h162.ctx
+    );
+
+    const botonCheck162 = h162.doc.getElementById('salud-limpieza').querySelectorAll('button')
+      .find((b) => b.textContent.includes('Check https'));
+    ok(!!botonCheck162, 'la sección http→https ofrece comprobar las versiones');
+    botonCheck162.click();
+    await esperar(150);
+
+    ok(pedidos162.length > 0 &&
+       pedidos162[0].origins.includes('https://sitio162.example.com/*'),
+      'el permiso pedido lleva el origen https concreto del candidato');
+    eq(await leer(h162.ctx, "estadoSalud.datos.httpsListos.some((c) => c.id === 'http162')"), true,
+      'la que responde sana queda lista para subir');
+    eq(await leer(h162.ctx, "estadoSalud.seleccionHttps.has('http162')"), true,
+      'y viene premarcada');
+
+    const botonSubir162 = h162.doc.getElementById('salud-limpieza').querySelectorAll('button')
+      .find((b) => b.textContent.includes('Upgrade selected'));
+    botonSubir162.click();
+    await esperar(150);
+    ok(h162.acciones.actualizaciones.some(
+      (a) => a.id === 'http162' && a.cambios.url === 'https://sitio162.example.com/pagina'
+    ), 'y al subir se actualiza la URL a https');
+  }
+
+  console.log('\n== 163. Wayback: archivar con permiso bajo gesto y sin repetir ==');
+  {
+    const h163 = await cargar();
+    h163.doc.readyState = 'loading';
+    await vm.runInContext('init()', h163.ctx);
+    await esperar(40);
+
+    const llamadas163 = [];
+    const pedidos163 = [];
+    h163.chrome.permissions = {
+      request: (req, cb) => { pedidos163.push(req); if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    h163.sandbox.fetch = async (url) => {
+      llamadas163.push(String(url));
+      return { ok: true, status: 200, url: 'https://web.archive.org/web/2026/' + url };
+    };
+
+    const archivadas163 = await leer(h163.ctx,
+      "guardarUrlsEnWayback(['https://a163.example.com/x', 'chrome://extensions', 'https://a163.example.com/x'])");
+    eq(archivadas163, 1, 'se archiva la única http nueva (la interna y la repetida fuera)');
+    eq(llamadas163.length, 1, 'y se pide una sola vez a web.archive.org');
+    ok(llamadas163[0].startsWith('https://web.archive.org/save/https://a163.example.com/x'),
+      'contra el endpoint save/');
+    ok(pedidos163.some((p) => (p.origins || []).includes('https://web.archive.org/*')),
+      'pidiendo el origen de web.archive.org');
+    ok(Object.keys(JSON.parse(h163.almacen.waybackArchivados)).length === 1,
+      'y la marca de archivado queda guardada');
+
+    const segunda163 = await leer(h163.ctx, "guardarUrlsEnWayback(['https://a163.example.com/x'])");
+    eq(segunda163, 0, 'la segunda vez no vuelve a archivar lo mismo');
+    eq(llamadas163.length, 1, 'ni hace otra petición');
+
+    const h163b = await cargar();
+    h163b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h163b.ctx);
+    await esperar(40);
+    let llamadas163b = 0;
+    h163b.chrome.permissions = {
+      request: (req, cb) => { if (cb) cb(false); return Promise.resolve(false); },
+      contains: (q, cb) => cb(false),
+    };
+    h163b.sandbox.fetch = async () => { llamadas163b++; return { ok: true, url: '' }; };
+    const denegado163 = await leer(h163b.ctx, "guardarUrlsEnWayback(['https://b163.example.com/'])");
+    eq(denegado163, 0, 'sin permiso no se archiva nada');
+    eq(llamadas163b, 0, 'ni se toca la red');
+  }
+
+  console.log('\n== 164. Atajo global y menú contextual (commands + contextMenus) ==');
+  {
+    const manifiesto164 = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+    eq(manifiesto164.commands['guardar-pagina-actual'].suggested_key.default, 'Alt+B',
+      'Alt+B guarda la pestaña actual');
+    ok(!!manifiesto164.commands['abrir-panel'], 'y hay atajo para abrir el panel');
+    ok(manifiesto164.optional_permissions.includes('contextMenus'),
+      'contextMenus es opcional');
+    eq(manifiesto164.permissions.slice().sort().join(','), 'bookmarks,favicon,nativeMessaging',
+      'sin permisos base nuevos (commands no es un permiso)');
+
+    const bg164 = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+    ok(bg164.includes('chrome.commands.onCommand'), 'el service worker escucha los comandos');
+    ok(bg164.includes('chrome.contextMenus.onClicked'), 'y los clics del menú contextual');
+    ok(bg164.includes('guardarUrlDesdeMenu'), 'guardando por el mismo camino que el atajo');
+    ok(!bg164.includes('chrome.action.onClicked.addListener'),
+      'sin listener de acción muerto (el icono abre popup)');
+
+    const h164 = await cargar();
+    h164.doc.readyState = 'loading';
+    await vm.runInContext('init()', h164.ctx);
+    await esperar(40);
+    const menus164 = [];
+    h164.chrome.contextMenus = {
+      create: (o) => menus164.push(o),
+      removeAll: (cb) => { if (cb) cb(); },
+    };
+    h164.chrome.permissions = {
+      request: (req, cb) => { if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    const habilitado164 = await leer(h164.ctx, 'habilitarMenuContextual()');
+    eq(habilitado164, true, 'habilitar el menú concede y crea');
+    eq(menus164.map((m) => m.id).sort().join(','), 'bd-guardar-enlace,bd-guardar-pagina',
+      'con los dos ítems (página y enlace)');
+  }
+
+  console.log('\n== 165. RSS manual: sin red al abrir, titulares al refrescar ==');
+  {
+    const xml165 =
+      '<?xml version="1.0"?><rss version="2.0"><channel><title>Canal</title>' +
+      '<item><title><![CDATA[Titular &amp; uno]]></title><link>https://a165.example.com/1</link>' +
+      '<pubDate>Fri, 11 Dec 2026 10:00:00 GMT</pubDate></item>' +
+      '<item><title>Segundo &lt;dos&gt;</title><link>https://a165.example.com/2</link></item>' +
+      '</channel></rss>' +
+      '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>De Atom</title>' +
+      '<link href="https://a165.example.com/3"/></entry></feed>';
+
+    const h165 = await cargar();
+    h165.doc.readyState = 'loading';
+    await vm.runInContext('init()', h165.ctx);
+    await esperar(40);
+
+    const extraer165 = await leer(h165.ctx, 'extraerTitularesRss');
+    const items165 = extraer165(xml165);
+    eq(items165[0].titulo, 'Titular & uno', 'el parser desenvuelve CDATA y entidades');
+    eq(items165[0].enlace, 'https://a165.example.com/1', 'y saca el enlace del item');
+    eq(items165[1].titulo, 'Segundo <dos>', 'con las entidades decodificadas');
+    ok(items165.some((i) => i.enlace === 'https://a165.example.com/3'),
+      'y el enlace href de un entry de Atom');
+
+    let llamadas165 = 0;
+    h165.sandbox.fetch = async () => {
+      llamadas165++;
+      return { ok: true, text: async () => xml165 };
+    };
+    h165.chrome.permissions = {
+      request: (req, cb) => { if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    await esperar(60);
+    eq(llamadas165, 0, 'al abrir la pestaña no se toca la red para los feeds');
+
+    const input165 = h165.doc.getElementById('rss-url');
+    input165.value = 'https://feeds165.example.com/rss.xml';
+    h165.doc.getElementById('rss-anadir').click();
+    await esperar(100);
+    ok((JSON.parse(h165.almacen.rssFuentes) || []).includes('https://feeds165.example.com/rss.xml'),
+      'añadir guarda la fuente');
+
+    h165.doc.getElementById('rss-refrescar').click();
+    await esperar(150);
+    ok(llamadas165 >= 1, 'refrescar sí pide la fuente (manual)');
+    ok(h165.doc.getElementById('rss-lista').textContent.includes('Titular & uno'),
+      'y los titulares se pintan en el panel de enfoque');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

@@ -1,15 +1,151 @@
 'use strict';
 
-// El dashboard ya es la página de nueva pestaña (chrome_url_overrides.newtab),
-// así que este service worker solo aporta el atajo del icono de la barra.
+// El dashboard ya es la página de nueva pestaña (chrome_url_overrides.newtab).
+// Este service worker aporta: el omnibox "bm", el atajo de teclado global
+// (commands) y el menú contextual «Guardar…» (sólo existe si el usuario
+// concede el permiso opcional contextMenus desde el panel; sin él, la
+// creación de menús se salta entera).
 //
-// Nota: si algún día se añade "default_popup" a la clave "action" del manifest,
-// el evento onClicked deja de dispararse en silencio.
+// El icono de la barra abre popup.html (default_popup en el manifest), así
+// que action.onClicked ya no se usa: con popup, Chrome ni lo dispara.
 // Se usa chrome.runtime.getURL() porque chrome.tabs.create() espera URLs
 // completamente cualificadas y la resolución de rutas relativas no está documentada.
-chrome.action.onClicked.addListener(() => {
-  chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
-});
+
+/* ---------------------------------------------------- Guardar desde el SW */
+
+/**
+ * Normalización mínima para comparar duplicados desde el service worker
+ * (no puede cargar bookmarks-import.js): minúsculas de protocolo/host, sin
+ * fragmento y sin "/" final. Los parámetros de seguimiento no se tocan
+ * aquí a propósito: ante la duda se guarda, y el panel deduplica mejor.
+ */
+function normalizarParaComparar(url) {
+  try {
+    const u = new URL(String(url || ''));
+    u.protocol = u.protocol.toLowerCase();
+    u.hostname = u.hostname.toLowerCase();
+    u.hash = '';
+    if (u.pathname.length > 1 && u.pathname.endsWith('/')) {
+      u.pathname = u.pathname.slice(0, -1);
+    }
+    return u.toString();
+  } catch (_) {
+    return String(url || '').toLowerCase();
+  }
+}
+
+/** Guarda un enlace en la primera raíz de Chrome si no está ya. */
+async function guardarUrlDesdeMenu(url, titulo) {
+  const limpia = String(url || '').trim();
+  if (!/^https?:\/\//i.test(limpia)) return false;
+  try {
+    const arbol = await chrome.bookmarks.getTree();
+    const norm = normalizarParaComparar(limpia);
+    let duplicado = false;
+    (function rec(nodos) {
+      (nodos || []).forEach((n) => {
+        if (!n) return;
+        if (n.url && normalizarParaComparar(n.url) === norm) duplicado = true;
+        rec(n.children);
+      });
+    })(arbol && arbol[0] ? arbol[0].children : arbol);
+    if (duplicado) return false;
+
+    const raices = (arbol && arbol[0] && arbol[0].children) || [];
+    const raizId = raices[0] && raices[0].id;
+    if (!raizId) return false;
+    await chrome.bookmarks.create({
+      parentId: raizId,
+      title: String(titulo || '').trim() || limpia,
+      url: limpia,
+    });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/* ------------------------------------------------------- Atajo de teclado */
+
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener(async (comando) => {
+    if (comando === 'abrir-panel') {
+      chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
+      return;
+    }
+    if (comando === 'guardar-pagina-actual') {
+      try {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const actual = tabs && tabs[0];
+        if (actual) await guardarUrlDesdeMenu(actual.url, actual.title);
+      } catch (_) {
+        // Sin pestaña legible no hay nada que guardar.
+      }
+    }
+  });
+}
+
+/* ---------------------------------------------------------- Menú contextual */
+
+function asegurarMenusContextuales() {
+  if (!chrome.contextMenus || typeof chrome.contextMenus.create !== 'function') return;
+  const crearAhora = () => {
+    try {
+      chrome.contextMenus.create({
+        id: 'bd-guardar-pagina',
+        title: 'Save page to Bookmarks Dashboard',
+        contexts: ['page'],
+      });
+    } catch (_) {
+      // Ya existía (arranque del service worker): no pasa nada.
+    }
+    try {
+      chrome.contextMenus.create({
+        id: 'bd-guardar-enlace',
+        title: 'Save link to Bookmarks Dashboard',
+        contexts: ['link'],
+      });
+    } catch (_) {
+      // Igual que arriba.
+    }
+  };
+  try {
+    if (typeof chrome.contextMenus.removeAll === 'function') {
+      chrome.contextMenus.removeAll(() => crearAhora());
+    } else {
+      crearAhora();
+    }
+  } catch (_) {
+    // Sin permiso el API ni existe; con él, el panel también los crea.
+  }
+}
+
+if (chrome.contextMenus && chrome.contextMenus.onClicked) {
+  chrome.contextMenus.onClicked.addListener((info) => {
+    if (!info) return;
+    if (info.menuItemId === 'bd-guardar-pagina') {
+      void guardarUrlDesdeMenu(info.pageUrl, info.pageUrl);
+    } else if (info.menuItemId === 'bd-guardar-enlace') {
+      void guardarUrlDesdeMenu(info.linkUrl, info.linkUrl);
+    }
+  });
+}
+
+// Los menús sólo existen si el permiso opcional está concedido.
+try {
+  if (chrome.permissions && typeof chrome.permissions.contains === 'function') {
+    const r = chrome.permissions.contains({ permissions: ['contextMenus'] }, (ok) => {
+      if (ok) asegurarMenusContextuales();
+    });
+    if (r && typeof r.then === 'function') {
+      r.then((ok) => {
+        if (ok) asegurarMenusContextuales();
+      }).catch(() => {});
+    }
+  }
+} catch (_) {
+  // Sin permisos legibles, el panel los creará tras concederlos.
+}
 
 /* ---------------------------------------------------------- Omnibox "bm" */
 

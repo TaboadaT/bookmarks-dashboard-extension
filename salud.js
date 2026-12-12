@@ -17,6 +17,7 @@ const estadoSalud = {
   // cada botón borra sólo lo marcado en su sección).
   seleccionViejos: new Set(),
   seleccionSimilares: new Set(),
+  seleccionHttps: new Set(),
   seleccionVacias: new Set(),
 };
 
@@ -70,6 +71,10 @@ function analizarLimpiezaSalud(raiz) {
   let viejosTotal = 0;
   const porTitulo = new Map();
   let mayorCarpeta = null;
+  let carpetaMasProfunda = null;
+  const http = [];
+  let httpTotal = 0;
+  const enChrome = catalogoUrlsChrome();
 
   const permanentes = new Set();
   ((raiz && raiz.children) || []).forEach((hija) => {
@@ -83,7 +88,7 @@ function analizarLimpiezaSalud(raiz) {
   }
 
   const conteos = new Map();
-  function rec(nodo, ruta) {
+  function rec(nodo, ruta, profundidad) {
     let total = 0;
     (nodo.children || []).forEach((hijo) => {
       if (!hijo) return;
@@ -108,8 +113,31 @@ function analizarLimpiezaSalud(raiz) {
           const grupo = porTitulo.get(claveTitulo);
           if (grupo.length < 50) grupo.push(item);
         }
+        /*
+         * Candidato a https: http público cuya versión https no está ya en
+         * Chrome. Si la https ya existe como marcador, subir éste crearía
+         * un duplicado exacto (eso ya lo cazan similares/duplicados).
+         */
+        if (/^http:\/\//i.test(String(hijo.url))) {
+          let urlHttps = '';
+          try {
+            const u = new URL(hijo.url);
+            if (!esDominioLocal(u.hostname)) {
+              u.protocol = 'https:';
+              urlHttps = u.toString();
+            }
+          } catch (_) {
+            urlHttps = '';
+          }
+          if (urlHttps && !enChrome.has(normalizarUrl(urlHttps))) {
+            httpTotal++;
+            if (http.length < SALUD_MAX_VIEJOS) {
+              http.push({ ...item, urlHttps });
+            }
+          }
+        }
       } else {
-        total += rec(hijo, ruta.concat(hijo.title || '(untitled)'));
+        total += rec(hijo, ruta.concat(hijo.title || '(untitled)'), profundidad + 1);
       }
     });
 
@@ -118,11 +146,20 @@ function analizarLimpiezaSalud(raiz) {
     if (!esRaizTecnica && (!mayorCarpeta || total > mayorCarpeta.recuento)) {
       mayorCarpeta = { titulo: nodo.title || '(untitled)', recuento: total };
     }
+    if (
+      !esRaizTecnica &&
+      (!carpetaMasProfunda || profundidad > carpetaMasProfunda.profundidad)
+    ) {
+      carpetaMasProfunda = {
+        titulo: nodo.title || '(untitled)',
+        profundidad: profundidad,
+      };
+    }
     return total;
   }
 
   if (raiz) {
-    rec(raiz, []);
+    rec(raiz, [], 0);
     // Segunda pasada: sólo las vacías de FUERA (borrar una ya retira las de
     // dentro). Las raíces permanentes nunca se listan.
     (function listar(nodo, ruta, ancestroVacio) {
@@ -156,6 +193,11 @@ function analizarLimpiezaSalud(raiz) {
   });
   similares.sort((a, b) => b.items.length - a.items.length);
 
+  const porRaiz = ((raiz && raiz.children) || []).map((hija) => ({
+    titulo: (hija && hija.title) || '(untitled)',
+    recuento: conteos.get(String(hija && hija.id)) || 0,
+  }));
+
   return {
     vacias,
     viejos,
@@ -164,6 +206,10 @@ function analizarLimpiezaSalud(raiz) {
     similaresTotal: similares.length,
     similaresCopias,
     mayorCarpeta,
+    carpetaMasProfunda,
+    porRaiz,
+    http,
+    httpTotal,
   };
 }
 
@@ -204,6 +250,7 @@ async function abrirSalud() {
   const limpieza = analizarLimpiezaSalud(arbol[0]);
   estadoSalud.seleccionViejos = new Set();
   estadoSalud.seleccionSimilares = new Set();
+  estadoSalud.seleccionHttps = new Set();
   estadoSalud.seleccionVacias = new Set(limpieza.vacias.map((v) => v.id));
 
   estadoSalud.datos = {
@@ -219,6 +266,11 @@ async function abrirSalud() {
     similaresGrupos: limpieza.similaresTotal,
     similaresCopias: limpieza.similaresCopias,
     mayorCarpeta: limpieza.mayorCarpeta,
+    carpetaMasProfunda: limpieza.carpetaMasProfunda,
+    porRaiz: limpieza.porRaiz,
+    httpTotal: limpieza.httpTotal,
+    httpsComprobado: false,
+    httpsListos: [],
     limpieza,
   };
   estadoSalud.escaneando = false;
@@ -260,13 +312,23 @@ function pintarSalud() {
   const d = estadoSalud.datos || {
     marcadores: 0, carpetas: 0, sinTitulo: 0, grupos: 0, copiasExtra: 0,
     problemas: 0, comprobado: false, vacias: 0, viejosTotal: 0,
-    similaresGrupos: 0, similaresCopias: 0, mayorCarpeta: null, limpieza: null,
+    similaresGrupos: 0, similaresCopias: 0, mayorCarpeta: null,
+    carpetaMasProfunda: null, porRaiz: [], httpTotal: 0,
+    httpsComprobado: false, httpsListos: [], limpieza: null,
   };
 
   if (sub) sub.textContent = d.marcadores + ' bookmarks · ' + d.carpetas + ' folders';
 
   grid.appendChild(tarjetaDeSalud('Bookmarks', d.marcadores, 'in this browser'));
-  grid.appendChild(tarjetaDeSalud('Folders', d.carpetas, 'including subfolders'));
+  grid.appendChild(
+    tarjetaDeSalud(
+      'Folders',
+      d.carpetas,
+      d.porRaiz && d.porRaiz.length > 0
+        ? d.porRaiz.map((r) => r.titulo + ': ' + r.recuento).join(' · ')
+        : 'including subfolders'
+    )
+  );
   grid.appendChild(
     tarjetaDeSalud(
       'Untitled',
@@ -321,6 +383,22 @@ function pintarSalud() {
       )
     );
   }
+  if (d.carpetaMasProfunda) {
+    grid.appendChild(
+      tarjetaDeSalud(
+        'Deepest folder',
+        d.carpetaMasProfunda.profundidad,
+        d.carpetaMasProfunda.titulo
+      )
+    );
+  }
+  grid.appendChild(
+    tarjetaDeSalud(
+      'http bookmarks',
+      d.httpTotal,
+      d.httpTotal === 0 ? 'everything is already https' : 'could be https (see below)'
+    )
+  );
 
   if (resumen) {
     resumen.textContent =
@@ -476,6 +554,193 @@ function pintarLimpiezaSalud(d) {
     seccion.appendChild(botonSimilares);
     cont.appendChild(seccion);
   }
+
+  if (limpieza.httpTotal > 0) {
+    const seccion = crearElemento('div', 'salud-seccion');
+    seccion.appendChild(
+      crearElemento(
+        'h3',
+        'salud-seccion-titulo',
+        'http → https (' + limpieza.httpTotal + ' candidates)'
+      )
+    );
+
+    if (!d.httpsComprobado) {
+      seccion.appendChild(
+        crearElemento(
+          'p',
+          'salud-seccion-nota',
+          'Checks whether the https version of each http bookmark answers, then offers to switch the ones that do.'
+        )
+      );
+      const botonComprobar = crearElemento('button', 'ext-accion', 'Check https versions');
+      botonComprobar.type = 'button';
+      botonComprobar.addEventListener('click', () => {
+        // El permiso se pide SIN await por delante, dentro del gesto del clic.
+        const promesaPermiso = pedirPermisoHttpsDeSalud(limpieza.http);
+        void promesaPermiso.then((concedido) => {
+          if (!concedido) {
+            anunciar('copiar-live', 'Web access was not granted');
+            return;
+          }
+          void ejecutarComprobacionHttps();
+        });
+      });
+      seccion.appendChild(botonComprobar);
+    } else if ((d.httpsListos || []).length === 0) {
+      seccion.appendChild(
+        crearElemento('p', 'salud-seccion-nota', 'No https version answered OK.')
+      );
+    } else {
+      d.httpsListos.forEach((item) => {
+        seccion.appendChild(
+          filaConCasilla(
+            item,
+            { conjunto: estadoSalud.seleccionHttps, estado: estadoSalud.seleccionHttps.has(item.id) },
+            item.urlHttps || ''
+          )
+        );
+      });
+      const botonSubir = crearElemento('button', 'ext-accion is-peligro', 'Upgrade selected to https');
+      botonSubir.type = 'button';
+      botonSubir.addEventListener('click', () => void subirHttpsSeleccionados());
+      seccion.appendChild(botonSubir);
+    }
+    cont.appendChild(seccion);
+  }
+}
+
+/**
+ * Pide permiso de red para los orígenes https de los candidatos, SIN await
+ * previo: la llamada debe salir dentro del gesto del clic. Devuelve promesa.
+ */
+function pedirPermisoHttpsDeSalud(candidatos) {
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.permissions ||
+    typeof chrome.permissions.request !== 'function'
+  ) {
+    return Promise.resolve(false);
+  }
+  const origenesSet = new Set();
+  (candidatos || []).forEach((c) => {
+    try {
+      origenesSet.add('https://' + new URL(c.urlHttps).host + '/*');
+    } catch (_) {
+      // Candidato raro: no aporta origen.
+    }
+  });
+  const origenes =
+    origenesSet.size > 20 ? ['*://*/*'] : Array.from(origenesSet);
+  if (origenes.length === 0) return Promise.resolve(false);
+  try {
+    return Promise.resolve(
+      comoPromesa(() => chrome.permissions.request({ origins: origenes })).then(
+        (v) => !!v,
+        () => false
+      )
+    );
+  } catch (_) {
+    return Promise.resolve(false);
+  }
+}
+
+/** Comprueba las versiones https candidatas y deja la lista lista para subir. */
+async function ejecutarComprobacionHttps() {
+  const d = estadoSalud.datos;
+  if (!d || !d.limpieza) return;
+
+  const porUrlHttps = new Map();
+  (d.limpieza.http || []).forEach((c) => {
+    if (!porUrlHttps.has(c.urlHttps)) porUrlHttps.set(c.urlHttps, c);
+  });
+  const enlaces = Array.from(porUrlHttps.keys()).map((urlHttps) => ({
+    id: urlHttps,
+    titulo: '',
+    url: urlHttps,
+    dominio: typeof dominioDe === 'function' ? dominioDe(urlHttps) : '',
+    local: false,
+    ruta: '',
+  }));
+
+  let salida = null;
+  try {
+    salida = await comprobarEnlaces(enlaces, { solicitar: solicitarDeRed });
+  } catch (_) {
+    anunciar('copiar-live', 'Could not check the https versions');
+    return;
+  }
+
+  const sanas = new Set(
+    ((salida && salida.resultados) || [])
+      .filter((r) => r && r.severidad === 'sano')
+      .map((r) => normalizarUrl(r.url))
+  );
+  d.httpsListos = (d.limpieza.http || []).filter((c) =>
+    sanas.has(normalizarUrl(c.urlHttps))
+  );
+  d.httpsComprobado = true;
+  estadoSalud.seleccionHttps = new Set(d.httpsListos.map((i) => i.id));
+  pintarSalud();
+}
+
+/** Cambia las URLs http elegidas a https, con Undo que devuelve las viejas. */
+async function subirHttpsSeleccionados() {
+  const d = estadoSalud.datos;
+  if (!d) return;
+  const lista = (d.httpsListos || []).filter((i) =>
+    estadoSalud.seleccionHttps.has(i.id)
+  );
+  if (lista.length === 0) {
+    anunciar('copiar-live', 'Nothing selected');
+    return;
+  }
+
+  const cambios = [];
+  for (let i = 0; i < lista.length; i += TOPE_BORADO_PARALELO) {
+    const tanda = lista.slice(i, i + TOPE_BORADO_PARALELO);
+    const salidas = await Promise.all(
+      tanda.map(async (item) => {
+        try {
+          await comoPromesa(() =>
+            chrome.bookmarks.update(item.id, { url: item.urlHttps })
+          );
+          return item;
+        } catch (_) {
+          return null;
+        }
+      })
+    );
+    salidas.forEach((item) => {
+      if (item) cambios.push(item);
+    });
+  }
+
+  cerrarSalud();
+  refrescarVistaActual();
+
+  if (cambios.length > 0) {
+    ofrecerDeshacer(
+      'Upgraded ' + cambios.length + ' bookmark' + (cambios.length === 1 ? '' : 's') + ' to https.',
+      async () => {
+        for (let i = 0; i < cambios.length; i += TOPE_BORADO_PARALELO) {
+          const tanda = cambios.slice(i, i + TOPE_BORADO_PARALELO);
+          await Promise.all(
+            tanda.map(async (item) => {
+              try {
+                await comoPromesa(() =>
+                  chrome.bookmarks.update(item.id, { url: item.url })
+                );
+              } catch (_) {
+                // El marcador pudo desaparecer; no hay nada más que hacer.
+              }
+            })
+          );
+        }
+        refrescarVistaActual();
+      }
+    );
+  }
 }
 
 /**
@@ -563,6 +828,7 @@ function cerrarSalud() {
   estadoSalud.escaneando = false;
   estadoSalud.seleccionViejos = new Set();
   estadoSalud.seleccionSimilares = new Set();
+  estadoSalud.seleccionHttps = new Set();
   estadoSalud.seleccionVacias = new Set();
   cerrarDialogo(modal, estadoSalud);
 }

@@ -911,6 +911,54 @@ button:focus-visible {
     text-transform: uppercase;
 }
 
+/* RSS manual del panel de enfoque. */
+.rss {
+    margin-top: 12px;
+    border-top: 1px solid var(--border-color);
+    padding-top: 10px;
+}
+
+.rss-url {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-panel);
+    color: var(--text-primary);
+    font-size: 12px;
+}
+
+.rss-acciones {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.rss-fuente {
+    margin-top: 10px;
+}
+
+.rss-fuente-titulo {
+    color: var(--accent-primary-light);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.rss-item {
+    margin-top: 3px;
+    font-size: 12px;
+}
+
+.rss-item a {
+    color: var(--text-primary);
+    text-decoration: none;
+}
+
+.rss-item a:hover {
+    text-decoration: underline;
+}
+
 /* El divisor es la zona de agarre: 8 px de alto, línea fina en el centro. */
 .sidebar-divisor {
     position: relative;

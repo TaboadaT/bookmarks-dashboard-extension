@@ -7027,6 +7027,9 @@ function sincronizarBarraDeSeleccion() {
   const borrar = document.getElementById('seleccion-borrar');
   if (borrar) borrar.disabled = n === 0;
 
+  const archivar = document.getElementById('seleccion-archivar');
+  if (archivar) archivar.disabled = n === 0;
+
   actualizarTarjetasSeleccionables();
 }
 
@@ -7217,6 +7220,15 @@ function initSeleccion() {
       const ids = Array.from(estadoSeleccion.marcadores.keys());
       if (ids.length === 0) return;
       void borrarMarcadoresConUndo(ids);
+    });
+  }
+
+  const archivar = document.getElementById('seleccion-archivar');
+  if (archivar) {
+    archivar.addEventListener('click', () => {
+      if (typeof archivarSeleccionEnWayback === 'function') {
+        archivarSeleccionEnWayback();
+      }
     });
   }
 

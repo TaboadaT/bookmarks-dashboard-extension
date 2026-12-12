@@ -142,6 +142,22 @@ function comandosDeLaPaleta() {
       palabras: 'guardar pestanas abiertas tabs sesion',
       ejecutar: () => void guardarPestanasAbiertas(),
     },
+    {
+      tipo: 'Command',
+      etiqueta: 'Archive selected on Wayback',
+      palabras: 'wayback archivar guardar copia internet archive',
+      ejecutar: () => {
+        if (typeof archivarSeleccionEnWayback === 'function') {
+          archivarSeleccionEnWayback();
+        }
+      },
+    },
+    {
+      tipo: 'Command',
+      etiqueta: 'Enable right-click save menu…',
+      palabras: 'menu contextual boton derecho guardar pagina enlace context menu',
+      ejecutar: () => void habilitarMenuContextual(),
+    },
   ];
 
   const guardadas = leerBusquedasGuardadas();
