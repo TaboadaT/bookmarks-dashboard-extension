@@ -712,6 +712,15 @@ async function guardarPestanasAbiertas() {
     });
   }
 
+  if (creadas === 0) {
+    // Sin ningún alta buena, la carpeta recién creada no se queda vacía.
+    try {
+      await comoPromesa(() => chrome.bookmarks.removeTree(carpeta.id));
+    } catch (_) {
+      // Ya no está; no hay nada que retirar.
+    }
+  }
+
   if (typeof refrescarVistaActual === 'function') refrescarVistaActual();
   if (creadas > 0 && typeof ofrecerDeshacer === 'function') {
     ofrecerDeshacer(
@@ -1066,11 +1075,28 @@ async function guardarUrlsEnWayback(urls, opciones) {
       yaEstaban++;
       continue;
     }
+    let senalWayback = undefined;
+    let temporizadorWayback = null;
+    if (typeof AbortController === 'function') {
+      const controlWayback = new AbortController();
+      senalWayback = controlWayback.signal;
+      temporizadorWayback = setTimeout(() => {
+        try {
+          controlWayback.abort();
+        } catch (_) {
+          // Ya terminada: no pasa nada.
+        }
+      }, 15000);
+      if (temporizadorWayback && temporizadorWayback.unref) temporizadorWayback.unref();
+    }
     try {
-      const r = await fetch('https://web.archive.org/save/' + encodeURI(url), {
+      // encodeURIComponent, no encodeURI: la query de la URL guardada
+      // (?a=1&b=2) no debe pasar a ser la query del endpoint save/.
+      const r = await fetch('https://web.archive.org/save/' + encodeURIComponent(url), {
         method: 'GET',
         credentials: 'omit',
         redirect: 'follow',
+        signal: senalWayback,
       });
       const final = String((r && r.url) || '');
       if (r && (r.ok || /web\.archive\.org\/web\//.test(final))) {
@@ -1079,7 +1105,9 @@ async function guardarUrlsEnWayback(urls, opciones) {
         archivadas++;
       }
     } catch (_) {
-      // Uno que falla no tumba el lote.
+      // Uno que falla (o que agota el tiempo) no tumba el lote.
+    } finally {
+      if (temporizadorWayback) clearTimeout(temporizadorWayback);
     }
   }
 
@@ -1295,6 +1323,45 @@ function extraerTitularesRss(xml) {
   return items;
 }
 
+/**
+ * Lee el cuerpo de una respuesta con tope de bytes: un feed desbocado no
+ * puede comerse la memoria entera de la pestaña. Con `body.getReader` se
+ * corta al llegar al tope; sin él, se recorta el texto completo.
+ */
+async function leerTextoConTope(respuesta, topeBytes) {
+  const max = Math.max(1024, Number(topeBytes) || 1024 * 1024);
+  try {
+    if (
+      respuesta &&
+      respuesta.body &&
+      typeof respuesta.body.getReader === 'function' &&
+      typeof TextDecoder === 'function'
+    ) {
+      const lector = respuesta.body.getReader();
+      const decodificador = new TextDecoder();
+      let texto = '';
+      let total = 0;
+      while (total < max) {
+        const paso = await lector.read();
+        if (!paso || paso.done) break;
+        total += paso.value ? paso.value.length : 0;
+        texto += decodificador.decode(paso.value, { stream: true });
+      }
+      try {
+        await lector.cancel();
+      } catch (_) {
+        // Ya terminada o cortada: no pasa nada.
+      }
+      return texto.slice(0, max);
+    }
+  } catch (_) {
+    // Se cae al camino entero recortado.
+  }
+  const completo =
+    respuesta && typeof respuesta.text === 'function' ? await respuesta.text() : '';
+  return String(completo || '').slice(0, max);
+}
+
 /** Pide acceso a los orígenes de las fuentes (sin await previo: es un gesto). */
 function pedirPermisoRss(fuentes) {
   if (
@@ -1309,6 +1376,11 @@ function pedirPermisoRss(fuentes) {
     try {
       const parsed = new URL(u);
       origenesSet.add(parsed.protocol + '//' + parsed.host + '/*');
+      // La variante del esquema contrario también: un feed http que
+      // redirige a https (mismo host) necesita ese origen concedido.
+      origenesSet.add(
+        (parsed.protocol === 'https:' ? 'http://' : 'https://') + parsed.host + '/*'
+      );
     } catch (_) {
       // Fuente rara: no aporta origen.
     }
@@ -1408,7 +1480,7 @@ async function refrescarFeedsRss() {
     try {
       const r = await fetch(urlFuente, { credentials: 'omit', cache: 'no-store' });
       if (!r || !r.ok) continue;
-      const items = extraerTitularesRss(await r.text());
+      const items = extraerTitularesRss(await leerTextoConTope(r, 1024 * 1024));
       if (items.length > 0) {
         mapa[urlFuente] = { actualizado: Date.now(), items };
         actualizados++;

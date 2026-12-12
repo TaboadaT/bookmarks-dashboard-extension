@@ -77,9 +77,21 @@ if (chrome.commands && chrome.commands.onCommand) {
       try {
         const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
         const actual = tabs && tabs[0];
-        if (actual) await guardarUrlDesdeMenu(actual.url, actual.title);
+        if (actual && actual.url) {
+          await guardarUrlDesdeMenu(actual.url, actual.title);
+        } else {
+          // Sin el permiso `tabs` la pestaña llega sin url: en silencio el
+          // atajo parecería roto. Se abre el panel, desde donde se concede
+          // («Save open tabs»), en vez de no hacer nada.
+          chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
+        }
       } catch (_) {
-        // Sin pestaña legible no hay nada que guardar.
+        // Sin pestaña legible se abre el panel, que es lo útil que se puede hacer.
+        try {
+          chrome.tabs.create({ url: chrome.runtime.getURL('index.html') });
+        } catch (_) {
+          // Ni abrir se pudo.
+        }
       }
     }
   });

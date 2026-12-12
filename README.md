@@ -1561,7 +1561,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **162 secciones y 1630 comprobaciones**, todas
+Al final imprime el total: hoy son **163 secciones y 1640 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1658,6 +1658,9 @@ reintroducir:
 | Archivar en Wayback pide el host en el gesto | Que se archive sin permiso, en bucle sobre lo mismo, o que el permiso pase a ser de instalación. |
 | `Alt+B` y el menú contextual sin permisos base | Que guardar la pestaña o el enlace exija `tabs`/`contextMenus` obligatorios. |
 | El RSS no toca la red al abrir | Que los feeds se refresquen solos en cada pestaña nueva, con su permiso de golpe. |
+| Wayback codifica la URL destino entera | Que una URL con `?a=1&b=2` se guarde como query del endpoint `save/` en vez de como parte del enlace archivado. |
+| `Alt+B` sin permiso `tabs` abre el panel | Que el atajo parezca muerto la primera vez, sin decir por qué no guardó nada. |
+| Sin duplicar al subir a https ni carpetas vacías de pestañas | Que dos http iguales creen dos https idénticas, o que «Tabs saved» se quede vacía si fallan todas las altas. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

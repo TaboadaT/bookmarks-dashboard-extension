@@ -676,9 +676,15 @@ async function ejecutarComprobacionHttps() {
       .filter((r) => r && r.severidad === 'sano')
       .map((r) => normalizarUrl(r.url))
   );
-  d.httpsListos = (d.limpieza.http || []).filter((c) =>
-    sanas.has(normalizarUrl(c.urlHttps))
-  );
+  // Sin duplicar por urlHttps: dos http iguales en carpetas distintas se
+  // subirían ambos a la misma https creando un duplicado exacto.
+  const httpsVistos = new Set();
+  d.httpsListos = (d.limpieza.http || []).filter((c) => {
+    const normHttps = normalizarUrl(c.urlHttps);
+    if (!sanas.has(normHttps) || httpsVistos.has(normHttps)) return false;
+    httpsVistos.add(normHttps);
+    return true;
+  });
   d.httpsComprobado = true;
   estadoSalud.seleccionHttps = new Set(d.httpsListos.map((i) => i.id));
   pintarSalud();

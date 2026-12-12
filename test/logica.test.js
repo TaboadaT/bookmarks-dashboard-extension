@@ -10379,8 +10379,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       "guardarUrlsEnWayback(['https://a163.example.com/x', 'chrome://extensions', 'https://a163.example.com/x'])");
     eq(archivadas163, 1, 'se archiva la única http nueva (la interna y la repetida fuera)');
     eq(llamadas163.length, 1, 'y se pide una sola vez a web.archive.org');
-    ok(llamadas163[0].startsWith('https://web.archive.org/save/https://a163.example.com/x'),
-      'contra el endpoint save/');
+    ok(llamadas163[0].startsWith('https://web.archive.org/save/https%3A%2F%2Fa163.example.com%2Fx'),
+      'contra el endpoint save/ (URL codificada)');
     ok(pedidos163.some((p) => (p.origins || []).includes('https://web.archive.org/*')),
       'pidiendo el origen de web.archive.org');
     ok(Object.keys(JSON.parse(h163.almacen.waybackArchivados)).length === 1,
@@ -10490,6 +10490,141 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     ok(llamadas165 >= 1, 'refrescar sí pide la fuente (manual)');
     ok(h165.doc.getElementById('rss-lista').textContent.includes('Titular & uno'),
       'y los titulares se pintan en el panel de enfoque');
+  }
+
+  console.log('\n== 166. Revisión: correcciones de los hallazgos (Wayback, https, tabs, RSS) ==');
+  {
+    // 1+5) Wayback: la query viaja codificada y la petición lleva señal de corte.
+    const h166 = await cargar();
+    h166.doc.readyState = 'loading';
+    await vm.runInContext('init()', h166.ctx);
+    await esperar(40);
+
+    let llamada166 = null;
+    h166.chrome.permissions = {
+      request: (req, cb) => { if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    h166.sandbox.fetch = async (url, opciones) => {
+      llamada166 = { url: String(url), opciones: opciones || {} };
+      return { ok: true, status: 200, url: 'https://web.archive.org/web/2026/x' };
+    };
+    const archivadas166 = await leer(h166.ctx,
+      "guardarUrlsEnWayback(['https://q166.example.com/p?a=1&b=2'])");
+    eq(archivadas166, 1, 'la URL con query se archiva');
+    eq(llamada166 && llamada166.url,
+      'https://web.archive.org/save/https%3A%2F%2Fq166.example.com%2Fp%3Fa%3D1%26b%3D2',
+      'y la query viaja codificada dentro de la URL destino, no como query del endpoint');
+    ok(!!(llamada166 && llamada166.opciones.signal &&
+         typeof llamada166.opciones.signal.addEventListener === 'function'),
+      'con señal de corte (timeout) en la petición');
+
+    // 4) Tabs: si todas las altas fallan, la carpeta creada no se queda vacía.
+    const h166b = await cargar();
+    h166b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h166b.ctx);
+    await esperar(40);
+    h166b.chrome.tabs = {
+      query: () => Promise.resolve([{ title: 'Nueva', url: 'https://nueva166.example.com/' }]),
+    };
+    h166b.chrome.permissions = {
+      request: (req, cb) => { if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    const crearOriginal166 = h166b.chrome.bookmarks.create;
+    let llamadasCrear166 = 0;
+    h166b.chrome.bookmarks.create = (opts) => {
+      llamadasCrear166++;
+      if (llamadasCrear166 > 1) return Promise.reject(new Error('fallo simulado'));
+      return crearOriginal166(opts);
+    };
+    await vm.runInContext('(async () => { await guardarPestanasAbiertas(); })()', h166b.ctx);
+    await esperar(80);
+    ok(h166b.acciones.removidosArbol.map(String).includes('creado1'),
+      'si ninguna alta sale, la carpeta «Tabs saved» recién creada se retira');
+  }
+
+  {
+    // 3) https: dos http iguales no suben dos veces a la misma https.
+    const h166c = await cargar();
+    const work166 = h166c.arbol.children[0].children[0];
+    work166.children.push({
+      id: 'http-a166', title: 'Sitio', url: 'http://dup166.example.com/p',
+      dateAdded: Date.now(), parentId: work166.id, index: 96,
+    });
+    work166.children.push({
+      id: 'http-b166', title: 'Sitio bis', url: 'http://dup166.example.com/p',
+      dateAdded: Date.now(), parentId: work166.id, index: 97,
+    });
+    h166c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h166c.ctx);
+    await esperar(40);
+    h166c.chrome.permissions = {
+      request: (req, cb) => { if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    await vm.runInContext(
+      "comprobarEnlaces = async (enlaces) => ({ resultados: enlaces.map((e) => ({ id: e.id, url: e.url, severidad: 'sano', motivo: 'sano' })), unidades: enlaces.length })",
+      h166c.ctx
+    );
+    h166c.doc.getElementById('salud-scan').click();
+    await esperar(120);
+    const botonCheck166 = h166c.doc.getElementById('salud-limpieza').querySelectorAll('button')
+      .find((b) => b.textContent.includes('Check https'));
+    botonCheck166.click();
+    await esperar(150);
+    eq(await leer(h166c.ctx,
+      "estadoSalud.datos.httpsListos.filter((c) => c.urlHttps === 'https://dup166.example.com/p').length"),
+      1,
+      'los dos http iguales dejan una sola https lista para subir');
+  }
+
+  {
+    // 6+7) RSS: lectura con tope y permiso para el esquema contrario.
+    const h166d = await cargar();
+    h166d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h166d.ctx);
+    await esperar(40);
+    h166d.sandbox.TextDecoder = TextDecoder;
+    h166d.sandbox.TextEncoder = TextEncoder;
+
+    const leerTexto166 = await leer(h166d.ctx, 'leerTextoConTope');
+    let pasoDado166 = false;
+    const texto166 = await leerTexto166({
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (pasoDado166) return { done: true };
+            pasoDado166 = true;
+            return { done: false, value: new TextEncoder().encode('a'.repeat(2000000)) };
+          },
+          cancel: async () => {},
+        }),
+      },
+      text: async () => '',
+    });
+    ok(texto166.length <= 1024 * 1024, 'la lectura del feed se corta en el tope (1 MB)');
+
+    let origenes166 = null;
+    h166d.chrome.permissions = {
+      request: (req) => { origenes166 = req.origins || []; return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    const pedir166 = await leer(h166d.ctx, 'pedirPermisoRss');
+    eq(await pedir166(['http://feed166.example.com/rss']), true, 'el permiso del feed se concede');
+    ok(origenes166.includes('http://feed166.example.com/*') &&
+       origenes166.includes('https://feed166.example.com/*'),
+      'y se pide también el esquema contrario (redirect http→https)');
+  }
+
+  {
+    // 2) Alt+B: sin URL legible en la pestaña, el atajo abre el panel en vez de callar.
+    const bg166 = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+    ok(bg166.includes("chrome.runtime.getURL('index.html')"),
+      'el service worker abre el panel cuando la pestaña no es legible (sin permiso tabs)');
+    const manifiesto166 = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+    eq(manifiesto166.permissions.slice().sort().join(','), 'bookmarks,favicon,nativeMessaging',
+      'y todo esto sin permisos base nuevos');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
