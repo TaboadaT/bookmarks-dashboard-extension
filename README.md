@@ -34,10 +34,14 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `index.html` | Estructura del panel. Sin scripts ni estilos inline. |
 | `theme-init.js` | Aplica tema, acento y fondo antes del primer pintado. Es además la **lista de opciones válidas y los topes** de la apariencia (`APARIENCIA_LIMITES`). |
 | `styles.css` | Estilos; los colores viven en tokens (`:root`, los `[data-theme]` y los `[data-accent]`). |
-| `app.js` | Toda la lógica: lectura de marcadores, render, búsqueda, navegación, cuentas de Google, gestión de extensiones e importación desde otros navegadores. |
+| `app.js` | Núcleo: lectura de marcadores, render, búsqueda, navegación, cuentas de Google, gestión de extensiones, carga de módulos diferidos y helpers comunes (`obtenerArbolDeMarcadores`, `esCampoEditable`, `pedirPermisosOpcionales`, diálogos). |
+| `utilidades.js` | En cabeza: exportación (CSV/Markdown/HTML Netscape/JSON), búsquedas guardadas, títulos vacíos y colores de carpeta. |
+| `captura.js` | Diferido: guardar pestañas abiertas, pegar enlace, archivar en Wayback y activar el menú contextual. |
+| `enfoque.js` | Diferido: reloj, foco del día y Pomodoro; feeds RSS manuales. |
+| `popup.html` / `popup.js` | Popup del icono («Save this page»): título editable y carpeta destino recordada. |
 | `bookmarks-import.js` | Módulo puro: parsers de marcadores (HTML, JSON de Chromium, JSON de Firefox), detección de perfiles, normalización de URLs y deduplicación. Sin DOM ni API de Chrome. |
 | `link-check.js` | Módulo puro: reúne los enlaces del árbol de Chrome, traduce la respuesta del servidor a una severidad honesta, agrupa los problemas y lanza la cola de comprobación. Sin DOM ni `fetch` (la red se pasa por parámetros). |
-| `background.js` | Service worker: abre el panel al pulsar el icono. |
+| `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `bookmarks-import.js`). |
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
 
@@ -708,13 +712,18 @@ apuntando a la carpeta anterior.
   `papelera.js` (historial de borrados), `ayudante.js` (protocolo nativo),
   `ajustes.js` (copia y sincronización), `salud.js` (salud de la biblioteca y
   duplicados), `paleta.js` (paleta de comandos y atajos), `importacion.js`
-  (importar de otros navegadores: estado, caché, detección y explorador) y
-  `enlaces.js` (motor de comprobación de enlaces y su explorador) se
+  (importar de otros navegadores: estado, caché, detección y explorador),
+  `enlaces.js` (motor de comprobación de enlaces y su explorador),
+  `enfoque.js` (reloj, foco, Pomodoro y RSS) y `captura.js` (pestañas
+  abiertas, pegar enlace, Wayback y menú contextual) se
   cargan **en diferido** —en idle tras el arranque o al primer uso (Ctrl+K,
   botón de salud, primer gesto en la sección…, con oyentes bootstrap que se
   retiran al cargar el módulo real)—, así que el primer pintado no paga su
   parseo. `app.js` conserva el núcleo (estado, pintado, navegación y
-  búsqueda) y usa todo lo demás en tiempo de ejecución. Ninguna extracción cambia
+  búsqueda) y usa todo lo demás en tiempo de ejecución; lo que el núcleo
+  necesita aunque los diferidos no hayan cargado (`obtenerArbolDeMarcadores`,
+  `esCampoEditable`, `pedirPermisosOpcionales`…) vive en `app.js`. Ninguna
+  extracción cambia
   nombres: la suite pasó intacta tras cada una, y una guarda final comprueba
   que los `id` de `index.html` y los del DOM simulado coinciden y que el orden
   de scripts es el mismo en ambos sitios. El cableado común de diálogos
@@ -728,9 +737,11 @@ apuntando a la carpeta anterior.
   arrancar**: en la misma pasada que cuenta los marcadores (`recorrerNodo`) sólo
   se guardan las URLs **crudas**, que es un `push` por marcador. El conjunto
   normalizado sale bajo demanda (`catalogoUrlsChrome()`), cuando el importador
-  lo necesita, y los cambios que meanwhile lleguen por evento se aplican como
-  un delta. Así la deduplicación sigue sin costar ninguna llamada extra a la
-  API, pero el arranque no normaliza ni una URL que nadie va a mirar.
+  lo necesita, y los cambios que lleguen por evento se aplican como un delta
+  **por cuenta de copias** (no un sí/no): si había dos duplicados y se borra
+  uno, la URL sigue en el catálogo. Así la deduplicación sigue sin costar
+  ninguna llamada extra a la API, pero el arranque no normaliza ni una URL que
+  nadie va a mirar.
 - El destino de la importación sale de `estado.foldersList` (las carpetas raíz
   de Chrome y las de primer nivel del usuario): tampoco hace falta pedir el
   árbol otra vez.
@@ -1561,7 +1572,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **164 secciones y 1666 comprobaciones**, todas
+Al final imprime el total: hoy son **165 secciones y 1695 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1665,6 +1676,11 @@ reintroducir:
 | La salud abre aunque falle el motor de enlaces | Que `estadoComprobacion` indefinido deje el modal en «Scanning…» para siempre. |
 | El catálogo de URLs cuenta copias, no un sí/no | Que borrar una de dos duplicados haga que el importador ofrezca como nuevo un enlace que sigue en Chrome. |
 | El popup comprueba `lastError` y el SW normaliza como él | Que un alta fallida muestre «Saved», o que `Alt+B` con `?utm_` duplique un marcador limpio. |
+| Los permisos opcionales pasan por un helper único (`pedirPermisosOpcionales`) | Que cada módulo reimplemente el puente callback/promesa y que alguno rompa la regla del gesto síncrono. |
+| Los menús contextuales solo los define el service worker | Que el panel y el SW mantengan dos copias de los ítems y se pisen al recrearlos. |
+| El enfoque y la captura son diferidos (`enfoque.js`, `captura.js`) | Que el parseo de reloj, Pomodoro, RSS, pestañas o Wayback pese en el primer pintado; se cargan en idle o al primer uso. |
+| La salud analiza en una pasada que cede cada 1.000 nodos | Que abrir salud recorra el árbol tres veces y congele la pestaña en bibliotecas grandes. |
+| El sync avisa si el payload pasa de 8 KB (límite por ítem) | Que `storage.sync.set` falle en silencio con muchos colores y el botón siga diciendo «On». |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

@@ -110,6 +110,11 @@ if (chrome.commands && chrome.commands.onCommand) {
 
 /* ---------------------------------------------------------- Menú contextual */
 
+/*
+ * Único dueño de los ítems del botón derecho. El panel (captura.js) sólo
+ * pide el permiso opcional y manda el mensaje «recrear-menus»; antes la
+ * definición de los menús estaba duplicada en los dos ficheros.
+ */
 function asegurarMenusContextuales() {
   if (!chrome.contextMenus || typeof chrome.contextMenus.create !== 'function') return;
   const crearAhora = () => {
@@ -139,7 +144,7 @@ function asegurarMenusContextuales() {
       crearAhora();
     }
   } catch (_) {
-    // Sin permiso el API ni existe; con él, el panel también los crea.
+    // Sin permiso el API ni existe.
   }
 }
 
@@ -154,20 +159,39 @@ if (chrome.contextMenus && chrome.contextMenus.onClicked) {
   });
 }
 
-// Los menús sólo existen si el permiso opcional está concedido.
-try {
-  if (chrome.permissions && typeof chrome.permissions.contains === 'function') {
-    const r = chrome.permissions.contains({ permissions: ['contextMenus'] }, (ok) => {
-      if (ok) asegurarMenusContextuales();
-    });
-    if (r && typeof r.then === 'function') {
-      r.then((ok) => {
+if (chrome.runtime && chrome.runtime.onMessage) {
+  chrome.runtime.onMessage.addListener((mensaje, remitente, responder) => {
+    if (!mensaje || mensaje.cmd !== 'recrear-menus') return;
+    asegurarMenusContextuales();
+    if (typeof responder === 'function') responder(true);
+  });
+}
+
+// Los menús sólo existen si el permiso opcional está concedido. Se (re)crean
+// al arrancar el service worker y al instalarse/actualizarse la extensión.
+function crearMenusSiHayPermiso() {
+  try {
+    if (chrome.permissions && typeof chrome.permissions.contains === 'function') {
+      let pedido = false;
+      const alTener = (ok) => {
+        if (pedido) return;
+        pedido = true;
         if (ok) asegurarMenusContextuales();
-      }).catch(() => {});
+      };
+      const r = chrome.permissions.contains({ permissions: ['contextMenus'] }, alTener);
+      if (r && typeof r.then === 'function') {
+        r.then(alTener).catch(() => {});
+      }
     }
+  } catch (_) {
+    // Sin permisos legibles no hay menús que crear todavía.
   }
-} catch (_) {
-  // Sin permisos legibles, el panel los creará tras concederlos.
+}
+
+crearMenusSiHayPermiso();
+
+if (chrome.runtime && chrome.runtime.onInstalled) {
+  chrome.runtime.onInstalled.addListener(() => crearMenusSiHayPermiso());
 }
 
 /* ---------------------------------------------------------- Omnibox "bm" */

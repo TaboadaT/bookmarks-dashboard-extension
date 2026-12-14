@@ -121,13 +121,9 @@ async function comprobarPermisoDeRed() {
     estadoComprobacion.permisoRed = false;
     return false;
   }
-  try {
-    estadoComprobacion.permisoRed = !!(await comoPromesa(() =>
-      chrome.permissions.contains({ origins: origenesDeRed() })
-    ));
-  } catch (_) {
-    estadoComprobacion.permisoRed = false;
-  }
+  estadoComprobacion.permisoRed = await tienePermisosOpcionales({
+    origins: origenesDeRed(),
+  });
   return estadoComprobacion.permisoRed;
 }
 
@@ -141,14 +137,9 @@ async function comprobarPermisoDeRed() {
 async function solicitarPermisoDeRed() {
   if (!apiPermisosDisponible()) return false;
 
-  let concedido = false;
-  try {
-    concedido = !!(await comoPromesa(() =>
-      chrome.permissions.request({ origins: origenesDeRed() })
-    ));
-  } catch (_) {
-    concedido = false;
-  }
+  // pedirPermisosOpcionales entra en la API de forma síncrona: el gesto del
+  // clic sigue vivo aunque esta función sea async.
+  const concedido = !!(await pedirPermisosOpcionales({ origins: origenesDeRed() }));
 
   estadoComprobacion.permisoRed = !!concedido;
   estadoComprobacion.aviso = concedido

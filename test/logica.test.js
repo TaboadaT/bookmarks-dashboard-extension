@@ -27,6 +27,8 @@ const PALETA_JS = path.join(__dirname, '..', 'paleta.js');
 const SALUD_JS = path.join(__dirname, '..', 'salud.js');
 const IMPORTACION_JS = path.join(__dirname, '..', 'importacion.js');
 const ENLACES_JS = path.join(__dirname, '..', 'enlaces.js');
+const ENFOQUE_JS = path.join(__dirname, '..', 'enfoque.js');
+const CAPTURA_JS = path.join(__dirname, '..', 'captura.js');
 const UTILIDADES_JS = path.join(__dirname, '..', 'utilidades.js');
 const IMPORT = path.join(__dirname, '..', 'bookmarks-import.js');
 const CHECK = path.join(__dirname, '..', 'link-check.js');
@@ -1461,6 +1463,8 @@ async function cargar(opciones = {}) {
     vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), ctx, { filename: 'paleta.js' });
     vm.runInContext(fs.readFileSync(IMPORTACION_JS, 'utf8'), ctx, { filename: 'importacion.js' });
     vm.runInContext(fs.readFileSync(ENLACES_JS, 'utf8'), ctx, { filename: 'enlaces.js' });
+    vm.runInContext(fs.readFileSync(ENFOQUE_JS, 'utf8'), ctx, { filename: 'enfoque.js' });
+    vm.runInContext(fs.readFileSync(CAPTURA_JS, 'utf8'), ctx, { filename: 'captura.js' });
   }
   vm.runInContext(fs.readFileSync(APP, 'utf8'), ctx, { filename: 'app.js' });
 
@@ -8654,7 +8658,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
 
     // Los diferidos no van como <script> fijo: los nombra el cargador de app.js.
     const fuenteApp139 = fs.readFileSync(APP, 'utf8');
-    for (const diferido of ['papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js', 'paleta.js', 'importacion.js', 'enlaces.js']) {
+    for (const diferido of ['papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js', 'paleta.js', 'importacion.js', 'enlaces.js', 'enfoque.js', 'captura.js']) {
       ok(fuenteApp139.includes("'" + diferido + "'"),
         'app.js sabe cargar ' + diferido + ' en diferido');
       ok(!scriptsIndex.includes(diferido),
@@ -10427,19 +10431,16 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     h164.doc.readyState = 'loading';
     await vm.runInContext('init()', h164.ctx);
     await esperar(40);
-    const menus164 = [];
-    h164.chrome.contextMenus = {
-      create: (o) => menus164.push(o),
-      removeAll: (cb) => { if (cb) cb(); },
-    };
+    const mensajes164 = [];
+    h164.chrome.runtime.sendMessage = (msg, cb) => { mensajes164.push(msg); if (cb) cb(true); };
     h164.chrome.permissions = {
       request: (req, cb) => { if (cb) cb(true); return Promise.resolve(true); },
       contains: (q, cb) => cb(true),
     };
     const habilitado164 = await leer(h164.ctx, 'habilitarMenuContextual()');
-    eq(habilitado164, true, 'habilitar el menú concede y crea');
-    eq(menus164.map((m) => m.id).sort().join(','), 'bd-guardar-enlace,bd-guardar-pagina',
-      'con los dos ítems (página y enlace)');
+    eq(habilitado164, true, 'habilitar el menú concede el permiso');
+    ok(mensajes164.some((m) => m && m.cmd === 'recrear-menus'),
+      'y pide al service worker que cree los ítems (dueño único de los menús)');
   }
 
   console.log('\n== 165. RSS manual: sin red al abrir, titulares al refrescar ==');
@@ -10847,6 +10848,194 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(await ctx167.guardarUrlDesdeMenu('https://nueva167sw.test/x', 'Nueva'), true,
       'una URL de verdad nueva sí se guarda');
     eq(creados167.length, 1, 'con su llamada de alta');
+  }
+
+  console.log('\n== 168. Refactor 1.40: permisos, menús, módulos nuevos y salud en una pasada ==');
+  {
+    // A) Helper único de permisos: promesa, callback, ausencia y consulta inválida.
+    const h168a = await cargar();
+    let ultima168 = null;
+    h168a.chrome.permissions = {
+      request: (req) => { ultima168 = req; return Promise.resolve(true); },
+    };
+    eq(await leer(h168a.ctx, "pedirPermisosOpcionales({ permissions: ['tabs'] })"), true,
+      'el helper acepta la API por promesa');
+    eq(ultima168 && ultima168.permissions && ultima168.permissions.join(','), 'tabs',
+      'y pasa la consulta tal cual');
+    h168a.chrome.permissions = {
+      request: (req, cb) => { cb(true); },
+    };
+    eq(await leer(h168a.ctx, "pedirPermisosOpcionales({ origins: ['https://x168.test/*'] })"), true,
+      'y también la API por callback');
+    h168a.chrome.permissions = undefined;
+    eq(await leer(h168a.ctx, "pedirPermisosOpcionales({ permissions: ['tabs'] })"), false,
+      'sin API de permisos devuelve false sin lanzar');
+    h168a.chrome.permissions = { remove: () => Promise.resolve(true), contains: (q, cb) => cb(true) };
+    eq(await leer(h168a.ctx, "quitarPermisosOpcionales({ permissions: ['storage'] })"), true,
+      'remove va por el mismo puente');
+    eq(await leer(h168a.ctx, "tienePermisosOpcionales({ permissions: ['storage'] })"), true,
+      'contains también');
+    eq(await leer(h168a.ctx, "pedirPermisosOpcionales({})"), false,
+      'una consulta vacía no llama a la API');
+
+    // B) Los menús contextuales tienen un único dueño: el service worker.
+    ok(await leer(h168a.ctx, "typeof crearMenusContextuales === 'undefined'"),
+      'el panel ya no define los menús (viven solo en background.js)');
+    const menus168 = [];
+    const oyentesMensaje168 = [];
+    const sandbox168 = {
+      console, URL, URLSearchParams,
+      chrome: {
+        runtime: {
+          getURL: (p) => 'chrome-extension://test/' + p,
+          lastError: null,
+          onMessage: { addListener: (fn) => oyentesMensaje168.push(fn) },
+          onInstalled: { addListener: () => {} },
+        },
+        permissions: { contains: (q, cb) => { if (cb) cb(true); return Promise.resolve(true); } },
+        contextMenus: {
+          create: (o) => menus168.push(o),
+          removeAll: (cb) => { if (cb) cb(); },
+        },
+      },
+    };
+    const ctx168 = vm.createContext(sandbox168);
+    sandbox168.importScripts = (nombre) => {
+      vm.runInContext(
+        fs.readFileSync(path.join(__dirname, '..', nombre), 'utf8'),
+        ctx168,
+        { filename: nombre }
+      );
+    };
+    vm.runInContext(
+      fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8'),
+      ctx168,
+      { filename: 'background.js' }
+    );
+    await esperar(10);
+    eq(menus168.map((m) => m.id).sort().join(','), 'bd-guardar-enlace,bd-guardar-pagina',
+      'el service worker crea los dos ítems al arrancar con permiso');
+    const antes168 = menus168.length;
+    oyentesMensaje168.forEach((fn) => fn({ cmd: 'recrear-menus' }, {}, () => {}));
+    eq(menus168.length, antes168 + 2, 'y los recrea al recibir «recrear-menus» del panel');
+
+    // C) enfoque.js y captura.js son diferidos y se inicializan al llegar.
+    const h168b = await cargar({ sinDiferidos: true });
+    h168b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h168b.ctx);
+    await esperar(40);
+    eq(await leer(h168b.ctx, 'typeof initEnfoque'), 'undefined',
+      'sin precargar, enfoque.js no está al arrancar');
+    eq(await leer(h168b.ctx, 'typeof initPegadoDeEnlaces'), 'undefined',
+      'ni captura.js');
+    await vm.runInContext('void cargarModuloEnfoque()', h168b.ctx);
+    await esperar(20);
+    const scriptEnfoque168 = h168b.doc.querySelectorAll('script')
+      .find((s) => s.src === 'enfoque.js');
+    ok(!!scriptEnfoque168, 'cargarModuloEnfoque inyecta enfoque.js');
+    if (scriptEnfoque168) {
+      vm.runInContext(fs.readFileSync(ENFOQUE_JS, 'utf8'), h168b.ctx, { filename: 'enfoque.js' });
+      if (typeof scriptEnfoque168.onload === 'function') scriptEnfoque168.onload();
+    }
+    await esperar(80);
+    ok(/^\d{1,2}:\d{2}/.test(h168b.doc.getElementById('reloj-hora').textContent),
+      'al llegar enfoque.js se inicializa el reloj (bootstrap de init)');
+
+    await vm.runInContext('void cargarModuloCaptura()', h168b.ctx);
+    await esperar(20);
+    const scriptCaptura168 = h168b.doc.querySelectorAll('script')
+      .find((s) => s.src === 'captura.js');
+    ok(!!scriptCaptura168, 'cargarModuloCaptura inyecta captura.js');
+    if (scriptCaptura168) {
+      vm.runInContext(fs.readFileSync(CAPTURA_JS, 'utf8'), h168b.ctx, { filename: 'captura.js' });
+      if (typeof scriptCaptura168.onload === 'function') scriptCaptura168.onload();
+    }
+    await esperar(80);
+    h168b.doc.body.dispatch('paste', {
+      clipboardData: { getData: () => 'https://pegada168.example.com/x' },
+    });
+    await esperar(80);
+    ok(h168b.acciones.bookmarksCreados.some((c) => c.url === 'https://pegada168.example.com/x'),
+      'al llegar captura.js queda instalado el pegado de enlaces');
+
+    // D) La salud analiza en una pasada y cede el hilo cada 1.000 nodos.
+    const h168c = await cargar();
+    const other168 = h168c.arbol.children[1];
+    for (let i = 0; i < 1500; i++) {
+      other168.children.push({
+        id: 'grande168_' + i,
+        title: 'Grande ' + i,
+        url: 'https://grande' + (i % 100) + '.example.com/' + i,
+        parentId: other168.id,
+        index: 500 + i,
+        dateAdded: Date.now(),
+      });
+    }
+    other168.children.push({
+      id: 'grande168_dup1', title: 'Dup 168', url: 'https://dup168grande.example.com/x',
+      parentId: other168.id, index: 3000, dateAdded: Date.now(),
+    });
+    other168.children.push({
+      id: 'grande168_dup2', title: 'Dup 168 bis', url: 'https://dup168grande.example.com/x',
+      parentId: other168.id, index: 3001, dateAdded: Date.now(),
+    });
+    ok(await leer(h168c.ctx, "typeof contarBiblioteca === 'undefined' && typeof analizarLimpiezaSalud === 'undefined'"),
+      'las pasadas antiguas ya no existen; queda analizarSaludCompleta');
+    h168c.sandbox.__arbol168 = h168c.arbol;
+    let corrioTimer168 = false;
+    const timer168 = setTimeout(() => { corrioTimer168 = true; }, 0);
+    const analisis168 = await vm.runInContext('analizarSaludCompleta(__arbol168)', h168c.ctx);
+    clearTimeout(timer168);
+    eq(corrioTimer168, true,
+      'analizarSaludCompleta cede el hilo cada 1.000 nodos (un temporizador a 0 corre durante el escaneo)');
+    ok(analisis168.cuenta.marcadores >= 1500, 'cuenta los marcadores en la misma pasada');
+    ok(analisis168.grupos.some((g) => g.length >= 2),
+      'y encuentra los duplicados sin una segunda pasada');
+    eq(analisis168.limpieza.porRaiz.length, 2, 'con el conteo de las dos raíces');
+
+    // E) Sync con payload mayor que 8 KB (límite por ítem de Chrome): avisa
+    //    en el botón y no manda un set que Chrome rechazaría.
+    const h168e = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        // Ids largos y REALES en el árbol: si no existen, el barrido de
+        // colores huérfanos del arranque los purga antes de sincronizar.
+        const colores168 = {};
+        arbol.children[1].children.forEach((c, i) => {
+          if (!c || c.url) return;
+          c.id = 'carpeta-muy-larga-para-pasar-cuota-' + i;
+          colores168[c.id] = 'blue';
+        });
+        almacen.coloresCarpetas = JSON.stringify(colores168);
+        sandbox.__syncSets = [];
+        sandbox.chrome.storage = {
+          sync: {
+            set: (o, cb) => { sandbox.__syncSets.push(o); if (cb) cb(); return Promise.resolve(); },
+            get: (claves, cb) => {
+              if (cb) cb({ ajustesSync: null });
+              return Promise.resolve({ ajustesSync: null });
+            },
+          },
+        };
+        sandbox.chrome.permissions = {
+          contains: (q, cb) => { if (cb) cb(false); return Promise.resolve(false); },
+          request: (q, cb) => { if (cb) cb(true); return Promise.resolve(true); },
+          remove: (q, cb) => { if (cb) cb(true); return Promise.resolve(true); },
+        };
+      },
+    });
+    h168e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h168e.ctx);
+    await esperar(120);
+    const botonSync168 = h168e.doc.getElementById('sync-activar');
+    eq(botonSync168.textContent, 'Sync settings: Off', 'el sync empieza apagado sin permiso');
+    botonSync168.click();
+    await esperar(150);
+    eq(h168e.sandbox.__syncSets.length, 0,
+      'un payload de más de 8 KB no se manda a storage.sync (Chrome lo rechazaría)');
+    ok(botonSync168.textContent.includes('too large to sync'),
+      'el botón lo dice en vez de seguir con «On» a secas: ' + botonSync168.textContent);
+    ok(h168e.doc.getElementById('copiar-live').textContent.includes('too large to sync'),
+      'y el aviso también');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

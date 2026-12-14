@@ -21,31 +21,6 @@ const estadoSalud = {
   seleccionVacias: new Set(),
 };
 
-/** Cuenta marcadores, carpetas y marcadores sin título de un árbol. */
-function contarBiblioteca(raiz) {
-  const cuenta = { marcadores: 0, carpetas: 0, sinTitulo: 0 };
-  const pila = [raiz];
-
-  while (pila.length > 0) {
-    const nodo = pila.pop();
-    if (!nodo) continue;
-
-    const esRaizTecnica = nodo.id === undefined || nodo.id === ID_RAIZ;
-    if (!esRaizTecnica) {
-      if (nodo.url) {
-        cuenta.marcadores++;
-        if (!String(nodo.title || '').trim()) cuenta.sinTitulo++;
-      } else {
-        cuenta.carpetas++;
-      }
-    }
-
-    (nodo.children || []).forEach((hijo) => pila.push(hijo));
-  }
-
-  return cuenta;
-}
-
 /* -------------------------------------------------- Limpieza de la salud */
 
 /* Tope de filas que se guardan/pintan por sección (el total se cuenta entero). */
@@ -56,26 +31,36 @@ const SALUD_MAX_VIEJOS = 1000;
 const SALUD_EDAD_VIEJO_MS = 3 * 365.25 * 24 * 60 * 60 * 1000;
 
 /**
- * Una pasada sobre el árbol para las listas de limpieza:
- *  - carpetas vacías (sin ningún marcador debajo), sólo las de fuera
- *    (vaciar una de dentro ya sale al borrar su ancestro vacío) y nunca
- *    las raíces permanentes de Chrome,
+ * Una sola pasada (asíncrona) sobre el árbol para TODO el resumen de salud:
+ *  - totales (marcadores, carpetas, sin título),
+ *  - grupos de duplicados por URL normalizada,
+ *  - carpetas vacías de fuera (sin ningún marcador debajo; nunca las raíces
+ *    permanentes de Chrome),
  *  - marcadores añadidos hace más de 3 años,
- *  - títulos parecidos: mismo título normalizado con URLs distintas, y
- *  - la carpeta con más marcadores (estadística).
+ *  - títulos parecidos: mismo título normalizado con URLs distintas,
+ *  - candidatos http→https, carpeta más grande y más profunda y conteo por raíz.
+ *
+ * Antes eran tres recorridos (contarBiblioteca, agruparDuplicados y
+ * analizarLimpiezaSalud) y el último no cedía el hilo: con bibliotecas
+ * grandes eso congela la pestaña. Ahora es una pasada que cede cada 1.000
+ * nodos, como el explorador de duplicados.
  */
-function analizarLimpiezaSalud(raiz) {
+async function analizarSaludCompleta(raiz) {
   const ahora = Date.now();
+  const cuenta = { marcadores: 0, carpetas: 0, sinTitulo: 0 };
+  const duplicados = new Map();
   const vacias = [];
   const viejos = [];
   let viejosTotal = 0;
   const porTitulo = new Map();
-  let mayorCarpeta = null;
-  let carpetaMasProfunda = null;
   const http = [];
   let httpTotal = 0;
-  const enChrome = catalogoUrlsChrome();
+  let mayorCarpeta = null;
+  let carpetaMasProfunda = null;
+  const conteos = new Map();
+  let procesados = 0;
 
+  const enChrome = catalogoUrlsChrome();
   const permanentes = new Set();
   ((raiz && raiz.children) || []).forEach((hija) => {
     if (hija && hija.id !== undefined && hija.id !== null) permanentes.add(String(hija.id));
@@ -87,13 +72,16 @@ function analizarLimpiezaSalud(raiz) {
     return base.trim().replace(/\s+/g, ' ');
   }
 
-  const conteos = new Map();
-  function rec(nodo, ruta, profundidad) {
+  async function rec(nodo, ruta, profundidad) {
     let total = 0;
-    (nodo.children || []).forEach((hijo) => {
-      if (!hijo) return;
+    for (const hijo of nodo.children || []) {
+      if (!hijo) continue;
+      procesados++;
       if (hijo.url) {
         total++;
+        cuenta.marcadores++;
+        if (!String(hijo.title || '').trim()) cuenta.sinTitulo++;
+
         const item = {
           id: String(hijo.id),
           url: hijo.url,
@@ -103,6 +91,20 @@ function analizarLimpiezaSalud(raiz) {
           ruta: ruta.join(' / '),
           dateAdded: Number(hijo.dateAdded) || 0,
         };
+
+        // Grupo de duplicados (sólo URLs mostrables, como el explorador).
+        const urlLimpia = typeof urlSegura === 'function' ? urlSegura(hijo.url) : hijo.url;
+        if (urlLimpia) {
+          const norm = normalizarUrl(urlLimpia);
+          if (norm) {
+            if (!duplicados.has(norm)) duplicados.set(norm, []);
+            const grupo = duplicados.get(norm);
+            if (grupo.length < DUP_MAX_POR_GRUPO) {
+              grupo.push({ ...item, url: urlLimpia });
+            }
+          }
+        }
+
         if (item.dateAdded > 0 && ahora - item.dateAdded > SALUD_EDAD_VIEJO_MS) {
           viejosTotal++;
           if (viejos.length < SALUD_MAX_VIEJOS) viejos.push(item);
@@ -110,8 +112,8 @@ function analizarLimpiezaSalud(raiz) {
         const claveTitulo = tituloParaAgrupar(hijo.title);
         if (claveTitulo.length >= 3) {
           if (!porTitulo.has(claveTitulo)) porTitulo.set(claveTitulo, []);
-          const grupo = porTitulo.get(claveTitulo);
-          if (grupo.length < 50) grupo.push(item);
+          const grupoTitulo = porTitulo.get(claveTitulo);
+          if (grupoTitulo.length < 50) grupoTitulo.push(item);
         }
         /*
          * Candidato a https: http público cuya versión https no está ya en
@@ -137,9 +139,13 @@ function analizarLimpiezaSalud(raiz) {
           }
         }
       } else {
-        total += rec(hijo, ruta.concat(hijo.title || '(untitled)'), profundidad + 1);
+        cuenta.carpetas++;
+        total += await rec(hijo, ruta.concat(hijo.title || '(untitled)'), profundidad + 1);
       }
-    });
+      if (procesados % 1000 === 0) {
+        await new Promise((resolver) => setTimeout(resolver, 0));
+      }
+    }
 
     conteos.set(String(nodo.id), total);
     const esRaizTecnica = nodo.id === undefined || nodo.id === ID_RAIZ;
@@ -150,18 +156,15 @@ function analizarLimpiezaSalud(raiz) {
       !esRaizTecnica &&
       (!carpetaMasProfunda || profundidad > carpetaMasProfunda.profundidad)
     ) {
-      carpetaMasProfunda = {
-        titulo: nodo.title || '(untitled)',
-        profundidad: profundidad,
-      };
+      carpetaMasProfunda = { titulo: nodo.title || '(untitled)', profundidad };
     }
     return total;
   }
 
   if (raiz) {
-    rec(raiz, [], 0);
-    // Segunda pasada: sólo las vacías de FUERA (borrar una ya retira las de
-    // dentro). Las raíces permanentes nunca se listan.
+    await rec(raiz, [], 0);
+    // Segunda pasada (barata, en memoria): sólo las vacías de FUERA (borrar
+    // una ya retira las de dentro). Las raíces permanentes nunca se listan.
     (function listar(nodo, ruta, ancestroVacio) {
       (nodo.children || []).forEach((hijo) => {
         if (!hijo || hijo.url) return;
@@ -193,23 +196,31 @@ function analizarLimpiezaSalud(raiz) {
   });
   similares.sort((a, b) => b.items.length - a.items.length);
 
+  const grupos = Array.from(duplicados.values())
+    .filter((g) => g.length > 1)
+    .slice(0, DUP_MAX_GRUPOS);
+
   const porRaiz = ((raiz && raiz.children) || []).map((hija) => ({
     titulo: (hija && hija.title) || '(untitled)',
     recuento: conteos.get(String(hija && hija.id)) || 0,
   }));
 
   return {
-    vacias,
-    viejos,
-    viejosTotal,
-    similares: similares.slice(0, SALUD_MAX_LISTA),
-    similaresTotal: similares.length,
-    similaresCopias,
-    mayorCarpeta,
-    carpetaMasProfunda,
-    porRaiz,
-    http,
-    httpTotal,
+    cuenta,
+    grupos,
+    limpieza: {
+      vacias,
+      viejos,
+      viejosTotal,
+      similares: similares.slice(0, SALUD_MAX_LISTA),
+      similaresTotal: similares.length,
+      similaresCopias,
+      mayorCarpeta,
+      carpetaMasProfunda,
+      porRaiz,
+      http,
+      httpTotal,
+    },
   };
 }
 
@@ -259,8 +270,8 @@ async function abrirSalud() {
     return;
   }
 
-  const cuenta = contarBiblioteca(arbol[0]);
-  const grupos = await agruparDuplicados(arbol[0]);
+  // Una sola pasada (cede el hilo cada 1.000 nodos): totales, duplicados y limpieza.
+  const analisis = await analizarSaludCompleta(arbol[0]);
   if (!estadoSalud.abierto) return;
 
   const resultadosComprobacion = resultadosDeComprobacionSeguros();
@@ -269,7 +280,9 @@ async function abrirSalud() {
       ? listaDeProblemas(resultadosComprobacion).length
       : 0;
 
-  const limpieza = analizarLimpiezaSalud(arbol[0]);
+  const cuenta = analisis.cuenta;
+  const grupos = analisis.grupos;
+  const limpieza = analisis.limpieza;
   estadoSalud.seleccionViejos = new Set();
   estadoSalud.seleccionSimilares = new Set();
   estadoSalud.seleccionHttps = new Set();
@@ -442,6 +455,178 @@ function pintarSalud() {
   }
 }
 
+/** Fila con casilla de una lista de limpieza (marca/desmarca en su conjunto). */
+function filaConCasillaDeSalud(item, conjunto, detalle) {
+  const fila = crearElemento('div', 'imp-nodo');
+  const check = document.createElement('input');
+  check.type = 'checkbox';
+  check.className = 'imp-check';
+  check.checked = conjunto.has(item.id);
+  check.setAttribute('aria-label', item.titulo || item.url || 'bookmark');
+  check.addEventListener('change', () => {
+    if (check.checked) conjunto.add(item.id);
+    else conjunto.delete(item.id);
+  });
+  fila.appendChild(check);
+  const etiqueta = crearElemento('span', 'imp-etiqueta', item.titulo || item.url || '(untitled)');
+  etiqueta.title = item.url || '';
+  fila.appendChild(etiqueta);
+  if (detalle) fila.appendChild(crearElemento('span', 'dup-ruta', detalle));
+  return fila;
+}
+
+/** Caja de sección con su título; devuelve { seccion, cuerpo }. */
+function seccionDeSalud(titulo) {
+  const seccion = crearElemento('div', 'salud-seccion');
+  seccion.appendChild(crearElemento('h3', 'salud-seccion-titulo', titulo));
+  return seccion;
+}
+
+function botonDeSalud(texto, clases, alPulsar) {
+  const boton = crearElemento('button', 'ext-accion' + (clases ? ' ' + clases : ''), texto);
+  boton.type = 'button';
+  boton.addEventListener('click', alPulsar);
+  return boton;
+}
+
+function pintarSeccionVaciasSalud(cont, limpieza) {
+  if (limpieza.vacias.length === 0) return;
+  const seccion = seccionDeSalud('Empty folders (' + limpieza.vacias.length + ')');
+  limpieza.vacias.slice(0, SALUD_MAX_LISTA).forEach((vacia) => {
+    seccion.appendChild(
+      filaConCasillaDeSalud(vacia, estadoSalud.seleccionVacias, vacia.ruta || '')
+    );
+  });
+  if (limpieza.vacias.length > SALUD_MAX_LISTA) {
+    seccion.appendChild(
+      crearElemento(
+        'p',
+        'salud-seccion-nota',
+        'Showing the first ' + SALUD_MAX_LISTA + ' of ' + limpieza.vacias.length + '.'
+      )
+    );
+  }
+  seccion.appendChild(
+    botonDeSalud('Remove selected empty folders', 'is-peligro', () =>
+      void borrarCarpetasVaciasSeleccionadas()
+    )
+  );
+  cont.appendChild(seccion);
+}
+
+function pintarSeccionViejosSalud(cont, limpieza) {
+  if (limpieza.viejosTotal <= 0) return;
+  const seccion = seccionDeSalud(
+    'Added over 3 years ago (' + limpieza.viejosTotal + ')'
+  );
+  limpieza.viejos.slice(0, SALUD_MAX_LISTA).forEach((viejo) => {
+    const anio = viejo.dateAdded ? String(new Date(viejo.dateAdded).getFullYear()) : '';
+    seccion.appendChild(
+      filaConCasillaDeSalud(
+        viejo,
+        estadoSalud.seleccionViejos,
+        (viejo.ruta ? viejo.ruta + ' · ' : '') + anio
+      )
+    );
+  });
+  if (limpieza.viejosTotal > Math.min(limpieza.viejos.length, SALUD_MAX_LISTA)) {
+    seccion.appendChild(
+      crearElemento(
+        'p',
+        'salud-seccion-nota',
+        'Showing the first ' + Math.min(limpieza.viejos.length, SALUD_MAX_LISTA) +
+          ' of ' + limpieza.viejosTotal + '.'
+      )
+    );
+  }
+  seccion.appendChild(
+    botonDeSalud('Remove selected old bookmarks', 'is-peligro', () =>
+      void borrarMarcadoresDeSalud(
+        Array.from(estadoSalud.seleccionViejos),
+        'old bookmark',
+        cerrarSalud
+      )
+    )
+  );
+  cont.appendChild(seccion);
+}
+
+function pintarSeccionSimilaresSalud(cont, limpieza) {
+  if (limpieza.similares.length === 0) return;
+  const seccion = seccionDeSalud(
+    'Similar titles (' + limpieza.similaresTotal + ' groups)'
+  );
+  limpieza.similares.forEach((grupo) => {
+    seccion.appendChild(
+      crearElemento(
+        'p',
+        'salud-grupo-titulo',
+        (grupo.titulo || '(untitled)') + ' · ' + grupo.items.length + ' addresses'
+      )
+    );
+    grupo.items.forEach((item) => {
+      seccion.appendChild(
+        filaConCasillaDeSalud(item, estadoSalud.seleccionSimilares, item.url || '')
+      );
+    });
+  });
+  seccion.appendChild(
+    botonDeSalud('Remove selected similar-title bookmarks', 'is-peligro', () =>
+      void borrarMarcadoresDeSalud(
+        Array.from(estadoSalud.seleccionSimilares),
+        'bookmark',
+        cerrarSalud
+      )
+    )
+  );
+  cont.appendChild(seccion);
+}
+
+function pintarSeccionHttpsSalud(cont, d, limpieza) {
+  if (limpieza.httpTotal <= 0) return;
+  const seccion = seccionDeSalud(
+    'http → https (' + limpieza.httpTotal + ' candidates)'
+  );
+
+  if (!d.httpsComprobado) {
+    seccion.appendChild(
+      crearElemento(
+        'p',
+        'salud-seccion-nota',
+        'Checks whether the https version of each http bookmark answers, then offers to switch the ones that do.'
+      )
+    );
+    seccion.appendChild(
+      botonDeSalud('Check https versions', '', () => {
+        // El permiso se pide SIN await por delante, dentro del gesto del clic.
+        void pedirPermisoHttpsDeSalud(limpieza.http).then((concedido) => {
+          if (!concedido) {
+            anunciar('copiar-live', 'Web access was not granted');
+            return;
+          }
+          void ejecutarComprobacionHttps();
+        });
+      })
+    );
+  } else if ((d.httpsListos || []).length === 0) {
+    seccion.appendChild(
+      crearElemento('p', 'salud-seccion-nota', 'No https version answered OK.')
+    );
+  } else {
+    d.httpsListos.forEach((item) => {
+      seccion.appendChild(
+        filaConCasillaDeSalud(item, estadoSalud.seleccionHttps, item.urlHttps || '')
+      );
+    });
+    seccion.appendChild(
+      botonDeSalud('Upgrade selected to https', 'is-peligro', () =>
+        void subirHttpsSeleccionados()
+      )
+    );
+  }
+  cont.appendChild(seccion);
+}
+
 function pintarLimpiezaSalud(d) {
   const cont = document.getElementById('salud-limpieza');
   if (!cont) return;
@@ -450,186 +635,10 @@ function pintarLimpiezaSalud(d) {
   const limpieza = d && d.limpieza;
   if (!limpieza) return;
 
-  const filaConCasilla = (item, alCambiar, detalle) => {
-    const fila = crearElemento('div', 'imp-nodo');
-    const check = document.createElement('input');
-    check.type = 'checkbox';
-    check.className = 'imp-check';
-    check.checked = !!alCambiar.estado;
-    check.setAttribute('aria-label', item.titulo || item.url || 'bookmark');
-    check.addEventListener('change', () => {
-      if (check.checked) alCambiar.conjunto.add(item.id);
-      else alCambiar.conjunto.delete(item.id);
-    });
-    fila.appendChild(check);
-    const etiqueta = crearElemento('span', 'imp-etiqueta', item.titulo || item.url || '(untitled)');
-    etiqueta.title = item.url || '';
-    fila.appendChild(etiqueta);
-    if (detalle) fila.appendChild(crearElemento('span', 'dup-ruta', detalle));
-    return fila;
-  };
-
-  if (limpieza.vacias.length > 0) {
-    const seccion = crearElemento('div', 'salud-seccion');
-    seccion.appendChild(
-      crearElemento(
-        'h3',
-        'salud-seccion-titulo',
-        'Empty folders (' + limpieza.vacias.length + ')'
-      )
-    );
-    limpieza.vacias.slice(0, SALUD_MAX_LISTA).forEach((vacia) => {
-      seccion.appendChild(
-        filaConCasilla(
-          vacia,
-          { conjunto: estadoSalud.seleccionVacias, estado: estadoSalud.seleccionVacias.has(vacia.id) },
-          vacia.ruta || ''
-        )
-      );
-    });
-    if (limpieza.vacias.length > SALUD_MAX_LISTA) {
-      seccion.appendChild(
-        crearElemento(
-          'p',
-          'salud-seccion-nota',
-          'Showing the first ' + SALUD_MAX_LISTA + ' of ' + limpieza.vacias.length + '.'
-        )
-      );
-    }
-    const botonVacias = crearElemento('button', 'ext-accion is-peligro', 'Remove selected empty folders');
-    botonVacias.type = 'button';
-    botonVacias.addEventListener('click', () => void borrarCarpetasVaciasSeleccionadas());
-    seccion.appendChild(botonVacias);
-    cont.appendChild(seccion);
-  }
-
-  if (limpieza.viejosTotal > 0) {
-    const seccion = crearElemento('div', 'salud-seccion');
-    seccion.appendChild(
-      crearElemento(
-        'h3',
-        'salud-seccion-titulo',
-        'Added over 3 years ago (' + limpieza.viejosTotal + ')'
-      )
-    );
-    limpieza.viejos.slice(0, SALUD_MAX_LISTA).forEach((viejo) => {
-      const anio = viejo.dateAdded ? String(new Date(viejo.dateAdded).getFullYear()) : '';
-      seccion.appendChild(
-        filaConCasilla(
-          viejo,
-          { conjunto: estadoSalud.seleccionViejos, estado: estadoSalud.seleccionViejos.has(viejo.id) },
-          (viejo.ruta ? viejo.ruta + ' · ' : '') + anio
-        )
-      );
-    });
-    if (limpieza.viejosTotal > Math.min(limpieza.viejos.length, SALUD_MAX_LISTA)) {
-      seccion.appendChild(
-        crearElemento(
-          'p',
-          'salud-seccion-nota',
-          'Showing the first ' + Math.min(limpieza.viejos.length, SALUD_MAX_LISTA) +
-            ' of ' + limpieza.viejosTotal + '.'
-        )
-      );
-    }
-    const botonViejos = crearElemento('button', 'ext-accion is-peligro', 'Remove selected old bookmarks');
-    botonViejos.type = 'button';
-    botonViejos.addEventListener('click', () =>
-      void borrarMarcadoresDeSalud(Array.from(estadoSalud.seleccionViejos), 'old bookmark', cerrarSalud)
-    );
-    seccion.appendChild(botonViejos);
-    cont.appendChild(seccion);
-  }
-
-  if (limpieza.similares.length > 0) {
-    const seccion = crearElemento('div', 'salud-seccion');
-    seccion.appendChild(
-      crearElemento(
-        'h3',
-        'salud-seccion-titulo',
-        'Similar titles (' + limpieza.similaresTotal + ' groups)'
-      )
-    );
-    limpieza.similares.forEach((grupo) => {
-      seccion.appendChild(
-        crearElemento(
-          'p',
-          'salud-grupo-titulo',
-          (grupo.titulo || '(untitled)') + ' · ' + grupo.items.length + ' addresses'
-        )
-      );
-      grupo.items.forEach((item) => {
-        seccion.appendChild(
-          filaConCasilla(
-            item,
-            { conjunto: estadoSalud.seleccionSimilares, estado: estadoSalud.seleccionSimilares.has(item.id) },
-            item.url || ''
-          )
-        );
-      });
-    });
-    const botonSimilares = crearElemento('button', 'ext-accion is-peligro', 'Remove selected similar-title bookmarks');
-    botonSimilares.type = 'button';
-    botonSimilares.addEventListener('click', () =>
-      void borrarMarcadoresDeSalud(Array.from(estadoSalud.seleccionSimilares), 'bookmark', cerrarSalud)
-    );
-    seccion.appendChild(botonSimilares);
-    cont.appendChild(seccion);
-  }
-
-  if (limpieza.httpTotal > 0) {
-    const seccion = crearElemento('div', 'salud-seccion');
-    seccion.appendChild(
-      crearElemento(
-        'h3',
-        'salud-seccion-titulo',
-        'http → https (' + limpieza.httpTotal + ' candidates)'
-      )
-    );
-
-    if (!d.httpsComprobado) {
-      seccion.appendChild(
-        crearElemento(
-          'p',
-          'salud-seccion-nota',
-          'Checks whether the https version of each http bookmark answers, then offers to switch the ones that do.'
-        )
-      );
-      const botonComprobar = crearElemento('button', 'ext-accion', 'Check https versions');
-      botonComprobar.type = 'button';
-      botonComprobar.addEventListener('click', () => {
-        // El permiso se pide SIN await por delante, dentro del gesto del clic.
-        const promesaPermiso = pedirPermisoHttpsDeSalud(limpieza.http);
-        void promesaPermiso.then((concedido) => {
-          if (!concedido) {
-            anunciar('copiar-live', 'Web access was not granted');
-            return;
-          }
-          void ejecutarComprobacionHttps();
-        });
-      });
-      seccion.appendChild(botonComprobar);
-    } else if ((d.httpsListos || []).length === 0) {
-      seccion.appendChild(
-        crearElemento('p', 'salud-seccion-nota', 'No https version answered OK.')
-      );
-    } else {
-      d.httpsListos.forEach((item) => {
-        seccion.appendChild(
-          filaConCasilla(
-            item,
-            { conjunto: estadoSalud.seleccionHttps, estado: estadoSalud.seleccionHttps.has(item.id) },
-            item.urlHttps || ''
-          )
-        );
-      });
-      const botonSubir = crearElemento('button', 'ext-accion is-peligro', 'Upgrade selected to https');
-      botonSubir.type = 'button';
-      botonSubir.addEventListener('click', () => void subirHttpsSeleccionados());
-      seccion.appendChild(botonSubir);
-    }
-    cont.appendChild(seccion);
-  }
+  pintarSeccionVaciasSalud(cont, limpieza);
+  pintarSeccionViejosSalud(cont, limpieza);
+  pintarSeccionSimilaresSalud(cont, limpieza);
+  pintarSeccionHttpsSalud(cont, d, limpieza);
 }
 
 /**
@@ -655,16 +664,8 @@ function pedirPermisoHttpsDeSalud(candidatos) {
   const origenes =
     origenesSet.size > 20 ? ['*://*/*'] : Array.from(origenesSet);
   if (origenes.length === 0) return Promise.resolve(false);
-  try {
-    return Promise.resolve(
-      comoPromesa(() => chrome.permissions.request({ origins: origenes })).then(
-        (v) => !!v,
-        () => false
-      )
-    );
-  } catch (_) {
-    return Promise.resolve(false);
-  }
+  // El helper llama a chrome.permissions.request en este mismo tick (gesto).
+  return pedirPermisosOpcionales({ origins: origenes });
 }
 
 /** Comprueba las versiones https candidatas y deja la lista lista para subir. */

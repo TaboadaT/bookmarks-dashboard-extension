@@ -245,6 +245,14 @@ function initAjustes() {
  */
 const CLAVE_SYNC_TS = 'ajustesSyncLocalTs';
 let sincronizacionActiva = false;
+/*
+ * Chrome limita a 8 KB CADA ítem de chrome.storage.sync (QUOTA_BYTES_PER_ITEM).
+ * Todo el payload viaja en un solo ítem `ajustesSync`, así que con muchos
+ * colores puede no caber aunque sobre cuota total: antes `set` fallaba y el
+ * botón seguía diciendo «On» sin más. Ahora se detecta y se avisa.
+ */
+let sincronizacionBloqueadaPorTamano = false;
+const MAX_BYTES_ITEM_SYNC = 8000;
 let sincronizandoAplicando = false;
 let temporizadorSync = null;
 
@@ -262,67 +270,17 @@ function storageSyncDisponible() {
   }
 }
 
+/* Los tres van por el helper común de app.js (puente callback/promesa). */
 function permisoStorageSync() {
-  return new Promise((resolver) => {
-    try {
-      if (
-        typeof chrome === 'undefined' ||
-        !chrome.permissions ||
-        typeof chrome.permissions.contains !== 'function'
-      ) {
-        resolver(false);
-        return;
-      }
-      const r = chrome.permissions.contains({ permissions: ['storage'] }, (ok) =>
-        resolver(!!ok)
-      );
-      if (r && typeof r.then === 'function') r.then((ok) => resolver(!!ok), () => resolver(false));
-    } catch (_) {
-      resolver(false);
-    }
-  });
+  return tienePermisosOpcionales({ permissions: ['storage'] });
 }
 
 function pedirPermisoStorageSync() {
-  return new Promise((resolver) => {
-    try {
-      if (
-        typeof chrome === 'undefined' ||
-        !chrome.permissions ||
-        typeof chrome.permissions.request !== 'function'
-      ) {
-        resolver(false);
-        return;
-      }
-      const r = chrome.permissions.request({ permissions: ['storage'] }, (ok) =>
-        resolver(!!ok)
-      );
-      if (r && typeof r.then === 'function') r.then((ok) => resolver(!!ok), () => resolver(false));
-    } catch (_) {
-      resolver(false);
-    }
-  });
+  return pedirPermisosOpcionales({ permissions: ['storage'] });
 }
 
 function quitarPermisoStorageSync() {
-  return new Promise((resolver) => {
-    try {
-      if (
-        typeof chrome === 'undefined' ||
-        !chrome.permissions ||
-        typeof chrome.permissions.remove !== 'function'
-      ) {
-        resolver(false);
-        return;
-      }
-      const r = chrome.permissions.remove({ permissions: ['storage'] }, (ok) =>
-        resolver(!!ok)
-      );
-      if (r && typeof r.then === 'function') r.then((ok) => resolver(!!ok), () => resolver(false));
-    } catch (_) {
-      resolver(false);
-    }
-  });
+  return quitarPermisosOpcionales({ permissions: ['storage'] });
 }
 
 function leerAjustesRemotos() {
@@ -399,7 +357,7 @@ function construirPayloadSync() {
   };
 
   try {
-    if (JSON.stringify(payload).length > 90000) return null;
+    if (JSON.stringify(payload).length > MAX_BYTES_ITEM_SYNC) return null;
   } catch (_) {
     return null;
   }
@@ -417,9 +375,19 @@ function programarSyncAjustes() {
 async function sincronizarAjustesAhora() {
   if (!sincronizacionActiva) return false;
   const payload = construirPayloadSync();
-  if (!payload) return false;
+  if (!payload) {
+    sincronizacionBloqueadaPorTamano = true;
+    pintarBotonSync();
+    return false;
+  }
   const ok = await escribirAjustesRemotos(payload);
-  if (ok) guardarMarcaSync(payload.guardadoEn);
+  if (ok) {
+    guardarMarcaSync(payload.guardadoEn);
+    if (sincronizacionBloqueadaPorTamano) {
+      sincronizacionBloqueadaPorTamano = false;
+      pintarBotonSync();
+    }
+  }
   return ok;
 }
 
@@ -452,13 +420,18 @@ async function aplicarAjustesRemotos(payload) {
 function pintarBotonSync() {
   const boton = document.getElementById('sync-activar');
   if (!boton) return;
-  boton.textContent = sincronizacionActiva ? 'Sync settings: On' : 'Sync settings: Off';
+  boton.textContent = !sincronizacionActiva
+    ? 'Sync settings: Off'
+    : sincronizacionBloqueadaPorTamano
+      ? 'Sync settings: On · too large to sync'
+      : 'Sync settings: On';
   boton.setAttribute('aria-pressed', sincronizacionActiva ? 'true' : 'false');
 }
 
 async function alternarSincronizacion() {
   if (sincronizacionActiva) {
     sincronizacionActiva = false;
+    sincronizacionBloqueadaPorTamano = false;
     await quitarPermisoStorageSync();
     pintarBotonSync();
     anunciar('copiar-live', 'Settings sync off on this device');
@@ -477,12 +450,17 @@ async function alternarSincronizacion() {
   }
 
   sincronizacionActiva = true;
+  sincronizacionBloqueadaPorTamano = false;
   pintarBotonSync();
   await borrarTrozosNotasSyncRemotos();
   const subido = await sincronizarAjustesAhora();
   anunciar(
     'copiar-live',
-    subido ? 'Settings sync on: this device now uploads its settings' : 'Settings sync on'
+    subido
+      ? 'Settings sync on: this device now uploads its settings'
+      : sincronizacionBloqueadaPorTamano
+        ? 'Settings sync on: too large to sync with Chrome sync'
+        : 'Settings sync on'
   );
 }
 

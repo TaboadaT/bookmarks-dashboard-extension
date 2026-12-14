@@ -28,6 +28,27 @@ const estadoPaleta = {
  * cargue, y no puede depender de que paleta.js esté ya presente.
  */
 
+/*
+ * Ejecuta una función de captura.js (diferido). Si el módulo aún no cargó,
+ * lo pide y la llama al llegar; el gesto del clic sigue fresco para los
+ * permisos opcionales que la función solicite (tabs, Wayback, contextMenus).
+ */
+function ejecutarConCaptura(nombre) {
+  const lanzar = () => {
+    const fn = typeof globalThis !== 'undefined' ? globalThis[nombre] : null;
+    if (typeof fn === 'function') fn();
+  };
+  if (typeof globalThis !== 'undefined' && typeof globalThis[nombre] === 'function') {
+    lanzar();
+    return;
+  }
+  if (typeof cargarModuloCaptura === 'function') {
+    void cargarModuloCaptura().then((ok) => {
+      if (ok) lanzar();
+    });
+  }
+}
+
 function comandosDeLaPaleta() {
   const comandos = [
     {
@@ -137,23 +158,19 @@ function comandosDeLaPaleta() {
       tipo: 'Command',
       etiqueta: 'Save open tabs',
       palabras: 'guardar pestanas abiertas tabs sesion',
-      ejecutar: () => void guardarPestanasAbiertas(),
+      ejecutar: () => ejecutarConCaptura('guardarPestanasAbiertas'),
     },
     {
       tipo: 'Command',
       etiqueta: 'Archive selected on Wayback',
       palabras: 'wayback archivar guardar copia internet archive',
-      ejecutar: () => {
-        if (typeof archivarSeleccionEnWayback === 'function') {
-          archivarSeleccionEnWayback();
-        }
-      },
+      ejecutar: () => ejecutarConCaptura('archivarSeleccionEnWayback'),
     },
     {
       tipo: 'Command',
       etiqueta: 'Enable right-click save menu…',
       palabras: 'menu contextual boton derecho guardar pagina enlace context menu',
-      ejecutar: () => void habilitarMenuContextual(),
+      ejecutar: () => ejecutarConCaptura('habilitarMenuContextual'),
     },
   ];
 

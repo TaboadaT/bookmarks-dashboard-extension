@@ -45,7 +45,8 @@ try {
         'manifest.json', 'index.html', 'styles.css', 'background.js',
         'theme-init.js', 'bookmarks-import.js', 'link-check.js', 'deshacer.js',
         'utilidades.js', 'papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js',
-        'paleta.js', 'importacion.js', 'enlaces.js', 'app.js', 'README.md',
+        'paleta.js', 'importacion.js', 'enlaces.js', 'enfoque.js', 'captura.js',
+        'app.js', 'README.md',
         'popup.html', 'popup.css', 'popup.js'
     )
     foreach ($nombre in $archivos) {

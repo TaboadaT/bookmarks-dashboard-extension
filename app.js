@@ -683,6 +683,18 @@ function cargarModuloImportacion() {
     : cargarScriptUnaVez('importacion.js');
 }
 
+function cargarModuloEnfoque() {
+  return typeof initEnfoque === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('enfoque.js');
+}
+
+function cargarModuloCaptura() {
+  return typeof initPegadoDeEnlaces === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('captura.js');
+}
+
 const modulosIniciados = new Set();
 
 function iniciarModuloUnaVez(clave, fnInit) {
@@ -775,6 +787,41 @@ function initPaletaBootstrap() {
   }
   document.addEventListener('keydown', despertarPaleta);
   void esperarModulo('paleta.js', 'abrirPaleta').then(alCargarPaleta);
+}
+
+/* --- Bootstrap del enfoque/RSS (enfoque.js): en idle o al estar listo. */
+function alCargarEnfoque(ok) {
+  if (ok === false || typeof initEnfoque !== 'function') return;
+  iniciarModuloUnaVez('enfoque', initEnfoque);
+}
+
+function initEnfoqueBootstrap() {
+  if (typeof initEnfoque === 'function') {
+    alCargarEnfoque(true);
+    return;
+  }
+  void esperarModulo('enfoque.js', 'initEnfoque').then(alCargarEnfoque);
+}
+
+/* --- Bootstrap de la captura (captura.js): pega enlaces y carga al uso. */
+function iniciarPegadoUnaVez() {
+  if (typeof initPegadoDeEnlaces === 'function') {
+    iniciarModuloUnaVez('captura-pegar', initPegadoDeEnlaces);
+  }
+}
+
+function alCargarCaptura(ok) {
+  if (ok === false || typeof initPegadoDeEnlaces !== 'function') return;
+  quitarOyentesBootstrap('captura');
+  iniciarPegadoUnaVez();
+}
+
+function initCapturaBootstrap() {
+  if (typeof initPegadoDeEnlaces === 'function') {
+    iniciarPegadoUnaVez();
+    return;
+  }
+  void esperarModulo('captura.js', 'initPegadoDeEnlaces').then(alCargarCaptura);
 }
 
 /* --- Bootstrap de ajustes/sync: los botones esperan a que cargue ajustes.js. */
@@ -963,6 +1010,8 @@ function programarCargaDiferida() {
     if (typeof detectarConAyudante !== 'function') void cargarScriptUnaVez('ayudante.js');
     if (typeof initComprobacionEnlaces !== 'function') void cargarScriptUnaVez('enlaces.js');
     if (typeof initImportacion !== 'function') void cargarScriptUnaVez('importacion.js');
+    if (typeof initEnfoque !== 'function') void cargarScriptUnaVez('enfoque.js');
+    if (typeof initPegadoDeEnlaces !== 'function') void cargarScriptUnaVez('captura.js');
   };
 
   try {
@@ -996,8 +1045,8 @@ function init() {
     ['buscador', initSearch],
     ['búsquedas guardadas', initBuscadorGuardado],
     ['exportar', initExportar],
-    ['pegar enlace', initPegadoDeEnlaces],
-    ['enfoque', initEnfoque],
+    ['captura (diferida)', initCapturaBootstrap],
+    ['enfoque (diferido)', initEnfoqueBootstrap],
     ['orden y filtros', initVista],
     ['multiselección', initSeleccion],
     ['colores de carpeta', initColoresDeCarpeta],
@@ -5326,6 +5375,69 @@ function comoPromesa(fn) {
   }
 }
 
+/**
+ * Puente callback/promesa para los métodos de chrome.permissions.
+ *
+ * En MV3 los tres (request/contains/remove) devuelven promesa, pero el
+ * arnés y navegadores viejos usan callback: se acepta cualquiera de los dos
+ * y se resuelve una sola vez con un booleano.
+ */
+function llamarAPermisos(metodo, consulta) {
+  if (
+    typeof chrome === 'undefined' ||
+    !chrome.permissions ||
+    typeof chrome.permissions[metodo] !== 'function' ||
+    !consulta
+  ) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolver) => {
+    let resuelto = false;
+    const acabar = (ok) => {
+      if (resuelto) return;
+      resuelto = true;
+      resolver(!!ok);
+    };
+    try {
+      const r = chrome.permissions[metodo](consulta, (ok) => acabar(ok));
+      if (r && typeof r.then === 'function') r.then((ok) => acabar(ok), () => acabar(false));
+    } catch (_) {
+      acabar(false);
+    }
+  });
+}
+
+function consultaDePermisosValida(consulta) {
+  return !!(
+    consulta &&
+    (Array.isArray(consulta.permissions) || Array.isArray(consulta.origins))
+  );
+}
+
+/**
+ * Pide permisos opcionales (permisos y/o orígenes) y resuelve true/false.
+ *
+ * IMPORTANTE: chrome.permissions.request exige un gesto del usuario, así que
+ * debe llamarse de forma síncrona dentro del manejador del clic (sin await
+ * por delante): la petición sale en el primer tick de esta función.
+ */
+function pedirPermisosOpcionales(consulta) {
+  if (!consultaDePermisosValida(consulta)) return Promise.resolve(false);
+  return llamarAPermisos('request', consulta);
+}
+
+/** ¿Están concedidos ya esos permisos/orígenes? */
+function tienePermisosOpcionales(consulta) {
+  if (!consultaDePermisosValida(consulta)) return Promise.resolve(false);
+  return llamarAPermisos('contains', consulta);
+}
+
+/** Retira permisos opcionales concedidos. */
+function quitarPermisosOpcionales(consulta) {
+  if (!consultaDePermisosValida(consulta)) return Promise.resolve(false);
+  return llamarAPermisos('remove', consulta);
+}
+
 /** ¿Es esta la propia extensión (la que está pintando la página)? */
 function esPropiaExtension(ext) {
   if (!ext || !ext.id) return false;
@@ -5400,13 +5512,9 @@ async function comprobarPermisoExtension() {
     return;
   }
 
-  try {
-    estadoExtensiones.permiso = await comoPromesa(() =>
-      chrome.permissions.contains({ permissions: [PERMISO_GESTION] })
-    );
-  } catch (_) {
-    estadoExtensiones.permiso = false;
-  }
+  estadoExtensiones.permiso = await tienePermisosOpcionales({
+    permissions: [PERMISO_GESTION],
+  });
 
   if (estadoExtensiones.permiso || apiGestionDisponible()) {
     // Si la API ya está expuesta, el permiso está concedido aunque contains()
@@ -5429,14 +5537,9 @@ async function comprobarPermisoExtension() {
 async function solicitarPermisoGestion() {
   if (!apiPermisosDisponible()) return;
 
-  let concedido = false;
-  try {
-    concedido = await comoPromesa(() =>
-      chrome.permissions.request({ permissions: [PERMISO_GESTION] })
-    );
-  } catch (_) {
-    concedido = false;
-  }
+  const concedido = await pedirPermisosOpcionales({
+    permissions: [PERMISO_GESTION],
+  });
 
   estadoExtensiones.permiso = !!concedido;
 
@@ -7294,7 +7397,15 @@ function initSeleccion() {
     archivar.addEventListener('click', () => {
       if (typeof archivarSeleccionEnWayback === 'function') {
         archivarSeleccionEnWayback();
+        return;
       }
+      // captura.js es diferido: si aún no está, se pide y se archiva al llegar
+      // (el permiso de Wayback se pide dentro de ese mismo gesto encadenado).
+      void cargarModuloCaptura().then((ok) => {
+        if (ok && typeof archivarSeleccionEnWayback === 'function') {
+          archivarSeleccionEnWayback();
+        }
+      });
     });
   }
 
