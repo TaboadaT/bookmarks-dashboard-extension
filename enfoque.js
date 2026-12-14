@@ -279,43 +279,23 @@ function extraerTitularesRss(xml) {
   return items;
 }
 
-/**
- * Lee el cuerpo de una respuesta con tope de bytes: un feed desbocado no
- * puede comerse la memoria entera de la pestaña. Con `body.getReader` se
- * corta al llegar al tope; sin él, se recorta el texto completo.
+/*
+ * leerTextoConTope vive en link-check.js (script en cabeza): lo comparten el
+ * comprobador de enlaces y el lector de RSS.
  */
-async function leerTextoConTope(respuesta, topeBytes) {
-  const max = Math.max(1024, Number(topeBytes) || 1024 * 1024);
+
+/**
+ * ¿La URL del feed apunta a este equipo o a la red local? Mismo criterio que
+ * el comprobador de enlaces: la extensión no sondea la LAN. `esDominioLocal`
+ * vive en link-check.js y ya normaliza puntos finales (`localhost.`).
+ */
+function esFuenteRssLocal(url) {
   try {
-    if (
-      respuesta &&
-      respuesta.body &&
-      typeof respuesta.body.getReader === 'function' &&
-      typeof TextDecoder === 'function'
-    ) {
-      const lector = respuesta.body.getReader();
-      const decodificador = new TextDecoder();
-      let texto = '';
-      let total = 0;
-      while (total < max) {
-        const paso = await lector.read();
-        if (!paso || paso.done) break;
-        total += paso.value ? paso.value.length : 0;
-        texto += decodificador.decode(paso.value, { stream: true });
-      }
-      try {
-        await lector.cancel();
-      } catch (_) {
-        // Ya terminada o cortada: no pasa nada.
-      }
-      return texto.slice(0, max);
-    }
+    const host = new URL(String(url)).hostname;
+    return typeof esDominioLocal === 'function' && esDominioLocal(host);
   } catch (_) {
-    // Se cae al camino entero recortado.
+    return false;
   }
-  const completo =
-    respuesta && typeof respuesta.text === 'function' ? await respuesta.text() : '';
-  return String(completo || '').slice(0, max);
 }
 
 /** Pide acceso a los orígenes de las fuentes (sin await previo: es un gesto). */
@@ -331,6 +311,9 @@ function pedirPermisoRss(fuentes) {
   (fuentes || []).forEach((u) => {
     try {
       const parsed = new URL(u);
+      // Nunca se pide permiso para hosts locales/LAN (aunque estuvieran en
+      // localStorage por edición manual).
+      if (esFuenteRssLocal(u)) return;
       origenesSet.add(parsed.protocol + '//' + parsed.host + '/*');
       // La variante del esquema contrario también: un feed http que
       // redirige a https (mismo host) necesita ese origen concedido.
@@ -411,7 +394,9 @@ function pintarFeedsRss() {
  * El permiso se pide al entrar, todavía dentro del gesto del clic.
  */
 async function refrescarFeedsRss() {
-  const fuentes = leerFuentesRss();
+  // Se filtran las fuentes locales/LAN también aquí: si alguien editó
+  // localStorage a mano, no se sondea la red de casa.
+  const fuentes = leerFuentesRss().filter((u) => !esFuenteRssLocal(u));
   if (fuentes.length === 0) {
     pintarFeedsRss();
     return false;
@@ -458,6 +443,10 @@ async function anadirFuenteRss() {
   }
   if (!valida) {
     anunciar('copiar-live', 'Enter a valid feed URL');
+    return false;
+  }
+  if (esFuenteRssLocal(url)) {
+    anunciar('copiar-live', 'Local or private feed addresses are not allowed');
     return false;
   }
   const fuentes = leerFuentesRss();

@@ -821,6 +821,19 @@ acceso a todas las webs, cuando hay 20 hosts distintos o menos; si hay más, o e
 árbol aún no está cargado, se pide el comodín. Es el mínimo privilegio posible
 sin convertir la concesión en un diálogo con cincuenta nombres.
 
+**Red local y límites de la comprobación.** El filtro de direcciones locales
+(`esDominioLocal`) cubre localhost, IPv4/IPv6 privadas, CGNAT, `.local`,
+`.internal`, `.lan`, `.home` y nombres sin puntos, **también con punto final**
+(`localhost.`, `nas.local.`, que antes se colaban como dominios públicos).
+Quedan dos límites asumidos: un **nombre DNS público que resuelva a una IP
+privada** (`localtest.me`, `127.0.0.1.nip.io`) no se puede detectar sin resolver
+DNS, y un **redirect** del comprobador hace la petición antes de saber dónde
+acaba (si acaba en local no se lee su cuerpo). El cuerpo de la página se lee
+siempre en streaming con tope de 200 KB (`leerTextoConTope`), aunque falte
+`content-length` o mienta. Los feeds RSS rechazan los hosts locales/LAN y nunca
+piden permiso para ellos; importar ajustes rechaza ficheros de más de 1 MB; y
+el service worker solo atiende mensajes cuyo remitente es la propia extensión.
+
 ### Severidades, no un "sí o no"
 
 | Severidad | Cuándo | Motivos (etiqueta en la interfaz) |
@@ -1572,7 +1585,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **165 secciones y 1695 comprobaciones**, todas
+Al final imprime el total: hoy son **166 secciones y 1716 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1681,6 +1694,11 @@ reintroducir:
 | El enfoque y la captura son diferidos (`enfoque.js`, `captura.js`) | Que el parseo de reloj, Pomodoro, RSS, pestañas o Wayback pese en el primer pintado; se cargan en idle o al primer uso. |
 | La salud analiza en una pasada que cede cada 1.000 nodos | Que abrir salud recorra el árbol tres veces y congele la pestaña en bibliotecas grandes. |
 | El sync avisa si el payload pasa de 8 KB (límite por ítem) | Que `storage.sync.set` falle en silencio con muchos colores y el botón siga diciendo «On». |
+| `localhost.` y `nas.local.` con punto final son locales | Que el punto de la raíz DNS esquive el filtro anti-LAN y el comprobador sondee la red de casa. |
+| El cuerpo comprobado se lee en streaming con tope | Que una página hostil con `chunked` o `content-length` mentido agote la memoria con `respuesta.text()`. |
+| RSS rechaza hosts locales y no pide su permiso | Que se pueda añadir/sondear `192.168.x.x` o `localhost` como feed saltándose la regla anti-LAN. |
+| El SW solo atiende mensajes de la propia extensión | Que cualquier emisor que alcance `onMessage` pueda recrear los menús. |
+| Importar ajustes rechaza ficheros de más de 1 MB | Que un JSON enorme elegido a mano se cargue entero en memoria con `file.text()`. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

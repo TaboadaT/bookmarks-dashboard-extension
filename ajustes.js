@@ -18,6 +18,8 @@
  */
 const AJUSTES_TIPO = 'bookmarks-dashboard-ajustes';
 const AJUSTES_VERSION = 1;
+/* Tope de tamaño de un fichero de ajustes importado (un respaldo real pesa KB). */
+const MAX_BYTES_AJUSTES = 1024 * 1024;
 
 function construirCopiaAjustes() {
   const colores = {};
@@ -182,6 +184,11 @@ function exportarAjustes() {
 
 async function importarAjustesDesdeArchivo(file) {
   if (!file) return false;
+  // Un fichero enorme no se lee siquiera (file.text() cargaría todo en memoria).
+  if (Number(file.size) > MAX_BYTES_AJUSTES) {
+    anunciar('copiar-live', 'That settings file is too large');
+    return false;
+  }
 
   let texto = '';
   try {

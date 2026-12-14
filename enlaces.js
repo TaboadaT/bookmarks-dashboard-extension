@@ -214,8 +214,12 @@ async function solicitarDeRed(url, opciones = {}) {
     if (opciones.pedirTexto && !finalEsLocal && /text\/html|application\/xml|text\/plain/i.test(tipoContenido)) {
       const longitud = Number(cabeceras && cabeceras.get('content-length')) || 0;
       if (longitud <= COMPROBACION_TOPE_TEXTO) {
-        const bruto = typeof respuesta.text === 'function' ? await respuesta.text() : '';
-        salida.texto = String(bruto || '').slice(0, COMPROBACION_TOPE_TEXTO);
+        /*
+         * No basta con mirar content-length (puede faltar con chunked o
+         * mentir): leerTextoConTope corta en streaming al llegar al tope y
+         * cancela el resto, así una página hostil no agota la memoria.
+         */
+        salida.texto = await leerTextoConTope(respuesta, COMPROBACION_TOPE_TEXTO);
       }
     }
     return salida;

@@ -10887,6 +10887,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       console, URL, URLSearchParams,
       chrome: {
         runtime: {
+          id: 'testext',
           getURL: (p) => 'chrome-extension://test/' + p,
           lastError: null,
           onMessage: { addListener: (fn) => oyentesMensaje168.push(fn) },
@@ -10917,6 +10918,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'el service worker crea los dos ítems al arrancar con permiso');
     const antes168 = menus168.length;
     oyentesMensaje168.forEach((fn) => fn({ cmd: 'recrear-menus' }, {}, () => {}));
+    eq(menus168.length, antes168, 'ignora el mensaje si el remitente no es la propia extensión');
+    oyentesMensaje168.forEach((fn) => fn({ cmd: 'recrear-menus' }, { id: 'testext' }, () => {}));
     eq(menus168.length, antes168 + 2, 'y los recrea al recibir «recrear-menus» del panel');
 
     // C) enfoque.js y captura.js son diferidos y se inicializan al llegar.
@@ -11036,6 +11039,134 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'el botón lo dice en vez de seguir con «On» a secas: ' + botonSync168.textContent);
     ok(h168e.doc.getElementById('copiar-live').textContent.includes('too large to sync'),
       'y el aviso también');
+  }
+
+  console.log('\n== 169. Seguridad: hosts con punto final, tope de lectura, RSS local, remitente y ajustes ==');
+  {
+    // S2) El punto final del nombre DNS no esquiva el filtro anti-LAN.
+    const h169a = await cargar();
+    const local169 = await leer(h169a.ctx, 'esDominioLocal');
+    eq(local169('localhost.'), true, 'localhost. (con punto final) se considera local');
+    eq(local169('nas.local.'), true, 'y nas.local. también');
+    eq(local169('LOCALHOST..'), true, 'aunque haya mayúsculas o varios puntos');
+    eq(local169('example.com.'), false, 'un dominio público con punto final no es local');
+    eq(local169(''), false, 'y un host vacío tampoco');
+
+    const preparar169 = await leer(h169a.ctx, 'prepararEnlacesDelArbol');
+    const preparados169 = preparar169({
+      id: '0', title: '', children: [{
+        id: '1', title: 'Bar', children: [
+          { id: 'm1', title: 'Loop', url: 'http://localhost./x' },
+          { id: 'm2', title: 'Nas', url: 'http://nas.local./y' },
+          { id: 'm3', title: 'Ok', url: 'https://example.com/' },
+        ],
+      }],
+    });
+    ok(preparados169.enlaces.every((e) => e.local === (e.id !== 'm3')),
+      'localhost. y nas.local. se marcan como locales; el público no');
+    let pedidas169 = 0;
+    const comprobar169 = await leer(h169a.ctx, 'comprobarEnlaces');
+    const comprobados169 = await comprobar169(preparados169.enlaces, {
+      solicitar: async (url) => {
+        pedidas169++;
+        return { estado: 200, urlFinal: url, texto: '', tipoContenido: 'text/html' };
+      },
+    });
+    ok(comprobados169.resultados.filter((r) => r.id !== 'm3').every((r) => r.motivo === 'red-local'),
+      'el comprobador los deja en red-local');
+    eq(pedidas169, 1, 'y no hace ninguna petición de red para los hosts con punto final');
+
+    // S1) El cuerpo de la página se lee en streaming con tope, no con text() entero.
+    const h169b = await cargar();
+    let textoLlamado169 = false;
+    let cancelado169 = false;
+    let servido169 = false;
+    const bytes169 = new TextEncoder().encode('a'.repeat(300000));
+    h169b.sandbox.fetchImpl = async () => ({
+      status: 200,
+      url: 'https://pagina169.example.com/',
+      headers: { get: (n) => (n === 'content-type' ? 'text/html' : null) },
+      body: {
+        getReader: () => ({
+          read: async () => {
+            if (servido169) return { done: true };
+            servido169 = true;
+            return { done: false, value: bytes169 };
+          },
+          cancel: async () => { cancelado169 = true; },
+        }),
+      },
+      text: async () => { textoLlamado169 = true; return 'entero'; },
+    });
+    const res169b = await leer(h169b.ctx,
+      "solicitarDeRed('https://pagina169.example.com/', { pedirTexto: true, temporizadorMs: 0 })");
+    eq(textoLlamado169, false, 'con cuerpo en streaming no se llama a text() entero');
+    eq(cancelado169, true, 'se cancela el lector al llegar al tope');
+    eq(res169b.texto.length, 200000, 'el texto se corta en COMPROBACION_TOPE_TEXTO');
+
+    // S3) RSS: los hosts locales/LAN se rechazan y nunca se les pide permiso.
+    const h169c = await cargar();
+    h169c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h169c.ctx);
+    await esperar(40);
+    let fetch169 = 0;
+    let origenesPedidos169 = null;
+    h169c.chrome.permissions = {
+      request: (req, cb) => { origenesPedidos169 = req.origins || null; if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    h169c.sandbox.fetchImpl = async () => {
+      fetch169++;
+      return { ok: true, text: async () => '<rss><channel></channel></rss>' };
+    };
+    const inputRss169 = h169c.doc.getElementById('rss-url');
+    inputRss169.value = 'http://192.168.1.1/rss';
+    h169c.doc.getElementById('rss-anadir').click();
+    await esperar(80);
+    ok(!JSON.parse(h169c.almacen.rssFuentes || '[]').includes('http://192.168.1.1/rss'),
+      'un feed a una IP privada no se añade');
+    ok(h169c.doc.getElementById('copiar-live').textContent.includes('Local or private'),
+      'y se explica que es una dirección local/privada');
+    inputRss169.value = 'http://localhost./feed';
+    h169c.doc.getElementById('rss-anadir').click();
+    await esperar(80);
+    ok(!JSON.parse(h169c.almacen.rssFuentes || '[]').includes('http://localhost./feed'),
+      'localhost. tampoco se añade como feed');
+    inputRss169.value = 'https://feeds169.example.com/rss.xml';
+    h169c.doc.getElementById('rss-anadir').click();
+    await esperar(80);
+    ok(JSON.parse(h169c.almacen.rssFuentes || '[]').includes('https://feeds169.example.com/rss.xml'),
+      'un feed público sí se añade');
+
+    // Con localStorage manipulado: se filtra y no se pide permiso del host LAN.
+    h169c.almacen.rssFuentes = JSON.stringify([
+      'http://192.168.1.1/rss',
+      'https://publica169.example.com/rss.xml',
+    ]);
+    h169c.doc.getElementById('rss-refrescar').click();
+    await esperar(120);
+    eq(fetch169, 1, 'al refrescar sólo se pide el feed público');
+    ok(Array.isArray(origenesPedidos169) &&
+       origenesPedidos169.includes('https://publica169.example.com/*') &&
+       !origenesPedidos169.some((o) => o.includes('192.168.1.1')),
+      'y el permiso no incluye el origen de la LAN: ' + JSON.stringify(origenesPedidos169));
+
+    // S5) Importar ajustes rechaza ficheros de más de 1 MB sin leerlos.
+    const h169d = await cargar();
+    h169d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h169d.ctx);
+    await esperar(40);
+    let leido169d = false;
+    const importar169d = await leer(h169d.ctx, 'importarAjustesDesdeArchivo');
+    const grande169d = await importar169d({
+      name: 'gordo.json',
+      size: 2 * 1024 * 1024,
+      text: async () => { leido169d = true; return '{}'; },
+    });
+    eq(grande169d, false, 'un fichero de ajustes de más de 1 MB se rechaza');
+    eq(leido169d, false, 'sin llegar a leerlo');
+    ok(h169d.doc.getElementById('copiar-live').textContent.includes('too large'),
+      'y se avisa de que es demasiado grande');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

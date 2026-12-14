@@ -161,6 +161,9 @@ if (chrome.contextMenus && chrome.contextMenus.onClicked) {
 
 if (chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((mensaje, remitente, responder) => {
+    // Sólo páginas de esta extensión: sin comprobar el remitente, cualquier
+    // otro emisor que llegara a onMessage podría tocar los menús.
+    if (!remitente || !chrome.runtime.id || remitente.id !== chrome.runtime.id) return;
     if (!mensaje || mensaje.cmd !== 'recrear-menus') return;
     asegurarMenusContextuales();
     if (typeof responder === 'function') responder(true);

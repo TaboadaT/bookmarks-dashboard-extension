@@ -167,7 +167,15 @@ function esEnlaceComprobable(url) {
 
 /** localhost y direcciones privadas: el servidor puede existir en la LAN. */
 function esDominioLocal(dominio) {
-  const host = String(dominio || '').toLowerCase();
+  /*
+   * Se quitan los puntos finales del nombre: `localhost.` y `nas.local.` son
+   * el mismo host que sin punto (el punto es la raíz DNS) y antes se colaban
+   * como dominios públicos. `new URL('http://localhost./').hostname` devuelve
+   * `localhost.` tal cual.
+   */
+  const host = String(dominio || '')
+    .toLowerCase()
+    .replace(/\.+$/, '');
   if (!host) return false;
   if (host === 'localhost' || host.endsWith('.localhost')) return true;
 
@@ -225,6 +233,47 @@ function esDominioLocal(dominio) {
   if (/\.(local|internal|lan|home)$/.test(host)) return true;
 
   return /^[a-z0-9-]+$/.test(host); // un nombre sin puntos: red de casa
+}
+
+/**
+ * Lee el cuerpo de una respuesta con tope de bytes: una página o un feed
+ * desbocado no puede comerse la memoria entera de la pestaña. Con
+ * `body.getReader` se corta al llegar al tope (y se cancela el resto); sin
+ * él, se recorta el texto completo. Compartida por el comprobador de enlaces
+ * y el lector de RSS.
+ */
+async function leerTextoConTope(respuesta, topeBytes) {
+  const max = Math.max(1024, Number(topeBytes) || 1024 * 1024);
+  try {
+    if (
+      respuesta &&
+      respuesta.body &&
+      typeof respuesta.body.getReader === 'function' &&
+      typeof TextDecoder === 'function'
+    ) {
+      const lector = respuesta.body.getReader();
+      const decodificador = new TextDecoder();
+      let texto = '';
+      let total = 0;
+      while (total < max) {
+        const paso = await lector.read();
+        if (!paso || paso.done) break;
+        total += paso.value ? paso.value.length : 0;
+        texto += decodificador.decode(paso.value, { stream: true });
+      }
+      try {
+        await lector.cancel();
+      } catch (_) {
+        // Ya terminada o cortada: no pasa nada.
+      }
+      return texto.slice(0, max);
+    }
+  } catch (_) {
+    // Se cae al camino entero recortado.
+  }
+  const completo =
+    respuesta && typeof respuesta.text === 'function' ? await respuesta.text() : '';
+  return String(completo || '').slice(0, max);
 }
 
 /** Clave para no pedir la misma URL dos veces al comprobar. */
