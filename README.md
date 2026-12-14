@@ -1561,7 +1561,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **163 secciones y 1640 comprobaciones**, todas
+Al final imprime el total: hoy son **164 secciones y 1666 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1661,6 +1661,10 @@ reintroducir:
 | Wayback codifica la URL destino entera | Que una URL con `?a=1&b=2` se guarde como query del endpoint `save/` en vez de como parte del enlace archivado. |
 | `Alt+B` sin permiso `tabs` abre el panel | Que el atajo parezca muerto la primera vez, sin decir por qué no guardó nada. |
 | Sin duplicar al subir a https ni carpetas vacías de pestañas | Que dos http iguales creen dos https idénticas, o que «Tabs saved» se quede vacía si fallan todas las altas. |
+| El núcleo no depende de diferidos para exportar, duplicados, `/` ni `Delete` | Que abrir la pestaña y usar algo antes de que cargue un módulo (o si falla) lance `ReferenceError`: `obtenerArbolDeMarcadores` y `esCampoEditable` viven en `app.js`. |
+| La salud abre aunque falle el motor de enlaces | Que `estadoComprobacion` indefinido deje el modal en «Scanning…» para siempre. |
+| El catálogo de URLs cuenta copias, no un sí/no | Que borrar una de dos duplicados haga que el importador ofrezca como nuevo un enlace que sigue en Chrome. |
+| El popup comprueba `lastError` y el SW normaliza como él | Que un alta fallida muestre «Saved», o que `Alt+B` con `?utm_` duplique un marcador limpio. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

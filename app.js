@@ -158,13 +158,21 @@ const estado = {
   urlsChromeListo: false,
 
   /*
+   * Cuántas veces existe cada URL normalizada (sólo cuando el catálogo está
+   * construido). Con duplicados en Chrome la URL debe seguir en el catálogo
+   * mientras quede al menos una copia: un booleano no basta.
+   */
+  conteoUrlsChrome: new Map(),
+
+  /*
    * Cambios en las URLs de Chrome que han llegado por evento (onCreated /
    * onRemoved) DESPUÉS de la última lectura del árbol.
    *
    * El Set sólo puede construirse cuando hace falta, y para entonces puede
-   * que el árbol sea más viejo que los eventos. Este mapa guarda el delta:
-   * URL normalizada -> ¿está presente? Al construir el catálogo se aplica
-   * encima de la foto del árbol.
+   * que el árbol sea más viejo que los eventos. Este mapa guarda el delta
+   * como CUENTA NETA: URL normalizada -> cuántas copias se han sumado (+1
+   * por alta, -1 por baja) desde la foto del árbol. Así, si había dos copias
+   * y se borra una, el total queda en 1 y la URL no desaparece del catálogo.
    */
   deltaUrlsChrome: new Map(),
 };
@@ -711,6 +719,21 @@ function quitarOyentesBootstrap(modulo) {
     }
   }
   oyentesBootstrap[modulo] = [];
+}
+
+/**
+ * ¿El foco está en un sitio donde se escribe? (para no robar la "/" ni
+ * llevarse el Delete de un campo).
+ *
+ * Vive en el núcleo porque la usan el despertador de la paleta y el Delete
+ * del modo selección antes de que paleta.js (diferido) haya cargado.
+ */
+function esCampoEditable(el) {
+  if (!el) return false;
+  const tag = String(el.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  if (el.isContentEditable) return true;
+  return !!(el.getAttribute && el.getAttribute('contenteditable') === 'true');
 }
 
 /* --- Bootstrap de la paleta: Ctrl+K y / hasta que paleta.js esté cargado. */
@@ -2234,10 +2257,9 @@ function eventoEliminado(id, removeInfo) {
   }
 
   /*
-   * La URL deja de estar en Chrome: se quita del catálogo para que el
-   * importador la vuelva a ofrecer. Si el marcador estaba duplicado, el
-   * catálogo queda de menos; refrescar el árbol completo (getTree) es lo que
-   * lo vuelve a reconstruir entero, que es el único camino fiable.
+   * Se anota la baja en el catálogo. Con duplicados, la URL sólo sale si
+   * era la última copia: el catálogo lleva la cuenta de copias vivas
+   * (conteoUrlsChrome), no un simple sí/no.
    */
   if (nodo.url) anotarCambioUrlChrome(nodo.url, false);
   return true;
@@ -2256,10 +2278,17 @@ function anotarCambioUrlChrome(url, presente) {
   const norm = normalizarUrl(url);
   if (!norm) return;
 
-  estado.deltaUrlsChrome.set(norm, presente);
+  const paso = presente ? 1 : -1;
+  estado.deltaUrlsChrome.set(norm, (estado.deltaUrlsChrome.get(norm) || 0) + paso);
   if (estado.urlsChromeListo) {
-    if (presente) estado.urlsChrome.add(norm);
-    else estado.urlsChrome.delete(norm);
+    const total = (estado.conteoUrlsChrome.get(norm) || 0) + paso;
+    if (total > 0) {
+      estado.conteoUrlsChrome.set(norm, total);
+      estado.urlsChrome.add(norm);
+    } else {
+      estado.conteoUrlsChrome.delete(norm);
+      estado.urlsChrome.delete(norm);
+    }
   }
 }
 
@@ -2277,19 +2306,21 @@ function anotarCambioUrlChrome(url, presente) {
 function catalogoUrlsChrome() {
   if (estado.urlsChromeListo) return estado.urlsChrome;
 
-  const set = new Set();
+  const conteo = new Map();
   for (const url of estado.urlsChromeCrudas) {
     const norm = normalizarUrl(url);
-    if (norm) set.add(norm);
+    if (norm) conteo.set(norm, (conteo.get(norm) || 0) + 1);
   }
-  for (const [norm, presente] of estado.deltaUrlsChrome) {
-    if (presente) set.add(norm);
-    else set.delete(norm);
+  for (const [norm, delta] of estado.deltaUrlsChrome) {
+    const total = (conteo.get(norm) || 0) + delta;
+    if (total > 0) conteo.set(norm, total);
+    else conteo.delete(norm);
   }
 
-  estado.urlsChrome = set;
+  estado.conteoUrlsChrome = conteo;
+  estado.urlsChrome = new Set(conteo.keys());
   estado.urlsChromeListo = true;
-  return set;
+  return estado.urlsChrome;
 }
 
 /** onChanged(id, changeInfo) */
@@ -2534,6 +2565,37 @@ function snapshotArbolVigente() {
     : null;
 }
 
+/**
+ * Árbol de marcadores en promesa (el formato de callbacks de Chrome importa).
+ *
+ * Con { cache: true } reutiliza el snapshot del último getTree mientras no
+ * haya eventos que lo invaliden (ver snapshotArbolVigente). Sin esa opción
+ * pide el árbol nuevo, como siempre.
+ *
+ * Vive en el núcleo (no en enlaces.js) porque la usan módulos que pueden
+ * cargar sin el motor de enlaces: exportar (script en cabeza), duplicados
+ * (salud.js) y el respaldo de capturarSubarbol. Solo depende de variables
+ * de este fichero (ultimoError, ultimoArbolRaiz, versionContenido).
+ */
+function obtenerArbolDeMarcadores(opciones) {
+  if (opciones && opciones.cache) {
+    const vigente = snapshotArbolVigente();
+    if (vigente) return Promise.resolve([vigente]);
+  }
+
+  return new Promise((resolver) => {
+    chrome.bookmarks.getTree((tree) => {
+      const err = ultimoError();
+      if (err || !Array.isArray(tree) || tree.length === 0) resolver(null);
+      else {
+        ultimoArbolRaiz = tree[0];
+        ultimoArbolVersion = versionContenido;
+        resolver(tree);
+      }
+    });
+  });
+}
+
 /** Lista plana con título/URL ya normalizados, cacheada por versión del árbol. */
 function indiceMarcadores() {
   const raiz = snapshotArbolVigente();
@@ -2554,9 +2616,12 @@ function indiceMarcadores() {
 async function asegurarIndiceMarcadores() {
   const enCache = indiceMarcadores();
   if (enCache) return enCache;
-  // obtenerArbolDeMarcadores vive en el módulo diferido de enlaces: si la
-  // búsqueda llega antes de que cargue, se pide primero.
-  if (typeof obtenerArbolDeMarcadores !== 'function') await cargarModuloEnlaces();
+  // El árbol ya lo lee el núcleo (obtenerArbolDeMarcadores), pero la búsqueda
+  // por operadores también mira el estado del motor de enlaces (has:broken):
+  // si la búsqueda llega antes de que cargue, se pide primero.
+  if (typeof estadoComprobacion === 'undefined' && typeof cargarModuloEnlaces === 'function') {
+    await cargarModuloEnlaces();
+  }
   const arbol = await obtenerArbolDeMarcadores({ cache: true });
   if (!arbol || !arbol[0]) return null;
   return indiceMarcadores();
@@ -2568,6 +2633,7 @@ function procesarArbol(raiz) {
   estado.urlsChromeCrudas = [];
   estado.urlsChrome = new Set();
   estado.urlsChromeListo = false;
+  estado.conteoUrlsChrome = new Map();
   estado.deltaUrlsChrome = new Map();
   fijarCarpetas([]);
   if (!raiz) return;

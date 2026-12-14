@@ -10627,6 +10627,228 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'y todo esto sin permisos base nuevos');
   }
 
+  console.log('\n== 167. Revisión: sin módulos diferidos no se rompen núcleo ni salud ==');
+  {
+    const simularCarga167 = (h, nombre, ruta) => {
+      const script = h.doc.querySelectorAll('script').find((s) => s.src === nombre);
+      if (!script) return false;
+      vm.runInContext(fs.readFileSync(ruta, 'utf8'), h.ctx, { filename: nombre });
+      if (typeof script.onload === 'function') script.onload();
+      return true;
+    };
+    const scriptDe167 = (h, nombre) =>
+      h.doc.querySelectorAll('script').find((s) => s.src === nombre) || null;
+
+    // a) Exportar en la raíz sin enlaces.js: obtenerArbolDeMarcadores es del núcleo.
+    const h167a = await cargar({ sinDiferidos: true });
+    h167a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h167a.ctx);
+    await esperar(40);
+    eq(await leer(h167a.ctx, 'typeof obtenerArbolDeMarcadores'), 'function',
+      'obtenerArbolDeMarcadores está en el núcleo aunque enlaces.js no haya cargado');
+    const filas167a = await leer(h167a.ctx, 'datosParaExportar()');
+    ok(Array.isArray(filas167a) && filas167a.some((f) => f.url === 'https://a.example.com/1'),
+      'y exportar desde la raíz obtiene las filas sin ReferenceError');
+
+    // b) Duplicados sin enlaces.js: el explorador se abre y termina el escaneo.
+    const h167b = await cargar({ sinDiferidos: true });
+    h167b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h167b.ctx);
+    await esperar(40);
+    h167b.doc.getElementById('dup-scan').click();
+    await esperar(30);
+    ok(simularCarga167(h167b, 'salud.js', SALUD_JS), 'se inyecta salud.js al pedir duplicados');
+    await esperar(140);
+    ok(!h167b.doc.getElementById('dup-modal').classList.contains('is-hidden'),
+      'el explorador de duplicados se abre con solo salud.js (sin enlaces.js)');
+    eq(await leer(h167b.ctx, 'estadoDuplicados.escaneando'), false,
+      'y termina el escaneo, sin quedarse colgado');
+
+    // c) "/" sin paleta cargada no lanza ReferenceError y pide paleta.js;
+    //    Delete sobre un campo en selección no borra.
+    const h167c = await cargar({ sinDiferidos: true });
+    const bar167 = h167c.arbol.children[0];
+    const work167 = bar167.children[0];
+    bar167.children.forEach((c, i) => { c.parentId = bar167.id; c.index = i; });
+    work167.children.forEach((b, i) => { b.parentId = work167.id; b.index = i; });
+    h167c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h167c.ctx);
+    await esperar(40);
+    eq(await leer(h167c.ctx, 'typeof esCampoEditable'), 'function',
+      'esCampoEditable está en el núcleo aunque paleta.js no haya cargado');
+    const ev167c = h167c.doc.dispatch('keydown', { key: '/', target: h167c.doc.body });
+    await esperar(20);
+    eq(ev167c.defaultPrevented, true, '"/" se atiende sin ReferenceError y pide la paleta');
+    ok(!!scriptDe167(h167c, 'paleta.js'), 'inyectando paleta.js');
+    const grid167c = h167c.doc.getElementById('main-content-grid');
+    grid167c.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar167.id)).click();
+    await esperar(50);
+    grid167c.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work167.id)).click();
+    await esperar(50);
+    h167c.doc.getElementById('seleccion-btn').click();
+    await esperar(20);
+    const evDelete167c = h167c.doc.dispatch('keydown', {
+      key: 'Delete',
+      target: h167c.doc.getElementById('foco-dia'),
+    });
+    eq(evDelete167c.defaultPrevented, false,
+      'Delete dentro de un campo editable no se lo queda la selección');
+    eq(h167c.acciones.bookmarksRemovidos.length, 0, 'y no borra nada');
+
+    // d) Salud con enlaces.js fallido: abre igualmente y no se queda escaneando.
+    const h167d = await cargar({ sinDiferidos: true });
+    h167d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h167d.ctx);
+    await esperar(40);
+    h167d.doc.getElementById('salud-scan').click();
+    await esperar(30);
+    simularCarga167(h167d, 'salud.js', SALUD_JS);
+    await esperar(50);
+    const scriptEnlaces167 = scriptDe167(h167d, 'enlaces.js');
+    ok(!!scriptEnlaces167, 'la salud pide enlaces.js para contar problemas');
+    if (scriptEnlaces167 && typeof scriptEnlaces167.onerror === 'function') {
+      scriptEnlaces167.onerror();
+    }
+    await esperar(180);
+    ok(!h167d.doc.getElementById('salud-modal').classList.contains('is-hidden'),
+      'si enlaces.js falla, el panel de salud se abre igual');
+    eq(await leer(h167d.ctx, 'estadoSalud.escaneando'), false,
+      'y deja de escanear (no se queda en «Scanning…» para siempre)');
+    eq(await leer(h167d.ctx, 'estadoSalud.datos.comprobado'), false,
+      'con «sin comprobación» en lugar de reventar');
+  }
+
+  {
+    // B2) Catálogo de URLs con duplicados: borrar una copia no retira la URL.
+    const añadirDuplicados167 = (h) => {
+      const work = h.arbol.children[0].children[0];
+      work.children.push({
+        id: 'dup167a', title: 'Dup A', url: 'https://dup167.test/a',
+        dateAdded: 500, parentId: work.id, index: 90,
+      });
+      work.children.push({
+        id: 'dup167b', title: 'Dup B', url: 'https://dup167.test/a/?utm_source=x',
+        dateAdded: 500, parentId: work.id, index: 91,
+      });
+      return work;
+    };
+    const borrar167 = (h, id, work) => {
+      h.listeners.onRemoved.forEach((f) =>
+        f(id, {
+          parentId: work.id,
+          index: 90,
+          node: { id, title: 'Dup', url: 'https://dup167.test/a', parentId: work.id },
+        })
+      );
+    };
+
+    const h167e = await cargar();
+    const work167e = añadirDuplicados167(h167e);
+    h167e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h167e.ctx);
+    await esperar(40);
+    eq(await leer(h167e.ctx, 'catalogoUrlsChrome().has("https://dup167.test/a")'), true,
+      'el catálogo incluye la URL duplicada');
+    borrar167(h167e, 'dup167a', work167e);
+    eq(await leer(h167e.ctx, 'catalogoUrlsChrome().has("https://dup167.test/a")'), true,
+      'al borrar UNA de las dos copias la URL sigue en el catálogo');
+    borrar167(h167e, 'dup167b', work167e);
+    eq(await leer(h167e.ctx, 'catalogoUrlsChrome().has("https://dup167.test/a")'), false,
+      'y sólo sale cuando se borra la última copia');
+
+    // Y también si la baja llega ANTES de construir el catálogo (delta por cuenta).
+    const h167f = await cargar();
+    const work167f = añadirDuplicados167(h167f);
+    h167f.doc.readyState = 'loading';
+    await vm.runInContext('init()', h167f.ctx);
+    await esperar(40);
+    borrar167(h167f, 'dup167a', work167f);
+    eq(await leer(h167f.ctx, 'catalogoUrlsChrome().has("https://dup167.test/a")'), true,
+      'una baja antes de construir el catálogo tampoco retira la URL con otra copia viva');
+    borrar167(h167f, 'dup167b', work167f);
+    eq(await leer(h167f.ctx, 'catalogoUrlsChrome().has("https://dup167.test/a")'), false,
+      'y con las dos bajas, ya no está');
+  }
+
+  {
+    // B3) Popup: si chrome.bookmarks.create falla (lastError), no dice «Saved».
+    const h167g = await cargar();
+    const mk167 = (tag, id) => {
+      const el = h167g.doc.createElement(tag);
+      el.id = id;
+      h167g.doc.body.appendChild(el);
+      return el;
+    };
+    mk167('p', 'popup-url');
+    const titulo167 = mk167('input', 'popup-titulo');
+    mk167('select', 'popup-destino');
+    const guardar167 = mk167('button', 'popup-guardar');
+    mk167('p', 'popup-aviso');
+    h167g.chrome.tabs = {
+      query: (q, cb) => cb([{ title: 'Falla 167', url: 'https://falla167.example.com/' }]),
+    };
+    h167g.chrome.bookmarks.create = (opts, cb) => {
+      h167g.chrome.runtime.lastError = { message: 'No folder with id 99' };
+      if (cb) cb(undefined);
+      h167g.chrome.runtime.lastError = null;
+    };
+    vm.runInContext(
+      fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+      h167g.ctx,
+      { filename: 'popup.js' }
+    );
+    await esperar(80);
+    eq(titulo167.value, 'Falla 167', 'el popup se rellena con la pestaña');
+    guardar167.click();
+    await esperar(80);
+    eq(h167g.doc.getElementById('popup-aviso').textContent, 'Could not save the bookmark',
+      'si el alta falla con lastError, el popup lo dice');
+    ok(guardar167.disabled !== true, 'y deja reintentar (no finge «Saved»)');
+  }
+
+  {
+    // B4) El service worker deduplica con el mismo normalizador que el resto.
+    const creados167 = [];
+    const sandbox167 = {
+      console, URL, URLSearchParams,
+      chrome: {
+        runtime: { getURL: (p) => 'chrome-extension://test/' + p, lastError: null },
+        bookmarks: {
+          getTree: async () => [{
+            id: '0', title: '', children: [{
+              id: '1', title: 'Bookmarks bar', children: [
+                { id: 'b1', title: 'Limpia', url: 'https://dup167sw.test/' },
+              ],
+            }],
+          }],
+          create: async (o) => { creados167.push(o); return Object.assign({ id: 'n167' }, o); },
+        },
+      },
+    };
+    const ctx167 = vm.createContext(sandbox167);
+    sandbox167.importScripts = (nombre) => {
+      vm.runInContext(
+        fs.readFileSync(path.join(__dirname, '..', nombre), 'utf8'),
+        ctx167,
+        { filename: nombre }
+      );
+    };
+    vm.runInContext(
+      fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8'),
+      ctx167,
+      { filename: 'background.js' }
+    );
+    eq(await ctx167.guardarUrlDesdeMenu('https://dup167sw.test/?utm_source=boletin', 'Copia'),
+      false,
+      'Alt+B/menú con parámetros de seguimiento reconoce el duplicado existente');
+    eq(creados167.length, 0, 'y no crea otro marcador encima');
+    eq(await ctx167.guardarUrlDesdeMenu('https://nueva167sw.test/x', 'Nueva'), true,
+      'una URL de verdad nueva sí se guarda');
+    eq(creados167.length, 1, 'con su llamada de alta');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

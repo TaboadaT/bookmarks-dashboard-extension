@@ -22,14 +22,11 @@ const estadoPaleta = {
   focoOrigen: null,
 };
 
-/** ¿El foco está en un sitio donde se escribe? (para no robar la "/"). */
-function esCampoEditable(el) {
-  if (!el) return false;
-  const tag = String(el.tagName || '').toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
-  if (el.isContentEditable) return true;
-  return !!(el.getAttribute && el.getAttribute('contenteditable') === 'true');
-}
+/*
+ * esCampoEditable() vive en app.js (núcleo): la usan también el despertador
+ * de la paleta ("/") y el Delete de la selección antes de que este módulo
+ * cargue, y no puede depender de que paleta.js esté ya presente.
+ */
 
 function comandosDeLaPaleta() {
   const comandos = [

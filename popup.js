@@ -12,10 +12,20 @@
     return document.getElementById(id);
   }
 
+  /*
+   * Envuelve una API de Chrome (callback o promesa) en promesa. En el
+   * camino de callback se comprueba `chrome.runtime.lastError`: sin esto,
+   * un alta fallida (p. ej. la carpeta destino ya no existe) resolvía con
+   * `undefined` y el popup decía «Saved» sin haber guardado nada.
+   */
   function promesaDe(fn) {
     return new Promise((resolver, rechazar) => {
       try {
-        const r = fn((v) => resolver(v));
+        const r = fn((v) => {
+          const err = chrome.runtime && chrome.runtime.lastError;
+          if (err) rechazar(new Error(err.message || 'Chrome API error'));
+          else resolver(v);
+        });
         if (r && typeof r.then === 'function') r.then(resolver, rechazar);
       } catch (e) {
         rechazar(e);

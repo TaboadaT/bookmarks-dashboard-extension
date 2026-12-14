@@ -13,13 +13,24 @@
 
 /* ---------------------------------------------------- Guardar desde el SW */
 
-/**
- * Normalización mínima para comparar duplicados desde el service worker
- * (no puede cargar bookmarks-import.js): minúsculas de protocolo/host, sin
- * fragmento y sin "/" final. Los parámetros de seguimiento no se tocan
- * aquí a propósito: ante la duda se guarda, y el panel deduplica mejor.
+/*
+ * El normalizador canónico (normalizarUrl) vive en bookmarks-import.js, el
+ * módulo puro que comparten el importador y el popup. El service worker lo
+ * carga con importScripts para deduplicar EXACTAMENTE igual que ellos
+ * (incluidos los parámetros de seguimiento utm_*, fbclid…). Si no se puede
+ * cargar (contextos de prueba sin importScripts), se usa un respaldo mínimo.
  */
+if (typeof importScripts === 'function') {
+  try {
+    importScripts('bookmarks-import.js');
+  } catch (_) {
+    // Sin el módulo puro queda el respaldo de abajo (menos estricto).
+  }
+}
+
+/** Normalización para comparar duplicados desde el service worker. */
 function normalizarParaComparar(url) {
+  if (typeof normalizarUrl === 'function') return normalizarUrl(String(url || ''));
   try {
     const u = new URL(String(url || ''));
     u.protocol = u.protocol.toLowerCase();

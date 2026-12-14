@@ -236,31 +236,11 @@ async function solicitarDeRed(url, opciones = {}) {
   }
 }
 
-/**
- * Árbol de marcadores en promesa (el formato de callbacks de Chrome importa).
- *
- * Con { cache: true } reutiliza el snapshot del último getTree mientras no
- * haya eventos que lo invaliden (ver snapshotArbolVigente). Sin esa opción
- * pide el árbol nuevo, como siempre.
+/*
+ * obtenerArbolDeMarcadores() vive en app.js (núcleo): la usan también
+ * utilidades.js (script en cabeza), salud.js (duplicados) y el respaldo de
+ * capturarSubarbol, que deben funcionar aunque este módulo no haya cargado.
  */
-function obtenerArbolDeMarcadores(opciones) {
-  if (opciones && opciones.cache) {
-    const vigente = snapshotArbolVigente();
-    if (vigente) return Promise.resolve([vigente]);
-  }
-
-  return new Promise((resolver) => {
-    chrome.bookmarks.getTree((tree) => {
-      const err = ultimoError();
-      if (err || !Array.isArray(tree) || tree.length === 0) resolver(null);
-      else {
-        ultimoArbolRaiz = tree[0];
-        ultimoArbolVersion = versionContenido;
-        resolver(tree);
-      }
-    });
-  });
-}
 
 /** ids de todos los marcadores que existen ahora mismo en Chrome. */
 async function idsDeMarcadoresVivos() {
@@ -816,7 +796,17 @@ function construirFilaDeResultado(resultado) {
   });
   fila.appendChild(etiqueta);
 
-  fila.appendChild(crearElemento('span', 'imp-marca is-duplicado', etiquetaDeMotivo(resultado.motivo)));
+  const marcaMotivo = crearElemento(
+    'span',
+    'imp-marca is-duplicado',
+    etiquetaDeMotivo(resultado.motivo)
+  );
+  // La explicación del motivo (p. ej. por qué un 200 puede ser un vídeo
+  // borrado) ya estaba en la tabla de motivos; se enseña como ayuda.
+  const explicacion =
+    typeof descripcionDeMotivo === 'function' ? descripcionDeMotivo(resultado.motivo) : '';
+  if (explicacion) marcaMotivo.title = explicacion;
+  fila.appendChild(marcaMotivo);
   return fila;
 }
 

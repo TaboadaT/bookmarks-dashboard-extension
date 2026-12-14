@@ -1811,11 +1811,6 @@ function estadoSeleccionNodo(nodo) {
   return 'parte';
 }
 
-/** ¿Está la carpeta marcada a medias? */
-function estadoIndeterminado(nodo) {
-  return estadoSeleccionNodo(nodo) === 'parte';
-}
-
 /** ¿Hay algo marcado dentro de esta carpeta? */
 function tieneSeleccionados(nodo) {
   if (!nodo) return false;

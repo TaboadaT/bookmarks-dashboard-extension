@@ -2032,16 +2032,6 @@ button:focus-visible {
     text-decoration: underline;
 }
 
-.imp-url {
-    flex: 1;
-    min-width: 0;
-    color: var(--text-secondary);
-    font-size: 10px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
 .imp-marca {
     flex-shrink: 0;
     color: var(--text-secondary);

@@ -213,6 +213,27 @@ function analizarLimpiezaSalud(raiz) {
   };
 }
 
+/**
+ * Resultados de la última comprobación de enlaces, o lista vacía si el motor
+ * (enlaces.js, diferido) no está cargado o falló al cargar. La salud no puede
+ * depender de él para abrirse: antes, sin enlaces.js, lanzaba ReferenceError
+ * y el modal se quedaba en «Scanning your library…» para siempre.
+ */
+function resultadosDeComprobacionSeguros() {
+  try {
+    if (
+      typeof estadoComprobacion !== 'undefined' &&
+      estadoComprobacion &&
+      Array.isArray(estadoComprobacion.resultados)
+    ) {
+      return estadoComprobacion.resultados;
+    }
+  } catch (_) {
+    // Referencia no disponible: como si nunca se hubiera comprobado.
+  }
+  return [];
+}
+
 async function abrirSalud() {
   const modal = document.getElementById('salud-modal');
   if (!modal || estadoSalud.abierto) return;
@@ -242,9 +263,10 @@ async function abrirSalud() {
   const grupos = await agruparDuplicados(arbol[0]);
   if (!estadoSalud.abierto) return;
 
+  const resultadosComprobacion = resultadosDeComprobacionSeguros();
   const problemas =
     typeof listaDeProblemas === 'function'
-      ? listaDeProblemas(estadoComprobacion.resultados).length
+      ? listaDeProblemas(resultadosComprobacion).length
       : 0;
 
   const limpieza = analizarLimpiezaSalud(arbol[0]);
@@ -260,7 +282,7 @@ async function abrirSalud() {
     grupos: grupos.length,
     copiasExtra: grupos.reduce((suma, g) => suma + g.length - 1, 0),
     problemas,
-    comprobado: estadoComprobacion.resultados.length > 0,
+    comprobado: resultadosComprobacion.length > 0,
     vacias: limpieza.vacias.length,
     viejosTotal: limpieza.viejosTotal,
     similaresGrupos: limpieza.similaresTotal,
