@@ -161,6 +161,7 @@ function aplicarAjustesNormalizados(ajustes) {
 
   if (ajustes.colores) {
     coloresCarpetas = new Map(Object.entries(ajustes.colores));
+    coloresRevision++;
     guardarColoresCarpetas();
     pintarArbolCarpetas();
     actualizarColoresDeTarjetas();

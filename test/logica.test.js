@@ -428,7 +428,7 @@ function buildDom(doc) {
   sidebar.clientHeight = 800;
 
   // Enfoque: clase propia (no sidebar-panel) para no entrar en el reparto.
-  const panelEnfoque = mk('section', 'enfoque-panel', 'panel-enfoque');
+  const panelEnfoque = mk('section', 'enfoque-panel');
   panelEnfoque.appendChild(mk('div', 'reloj-hora', 'reloj-hora'));
   panelEnfoque.appendChild(mk('div', 'reloj-saludo', 'reloj-saludo'));
   panelEnfoque.appendChild(mk('input', 'foco-dia', 'foco-dia'));
@@ -630,7 +630,7 @@ function buildDom(doc) {
   btn.setAttribute('aria-haspopup', 'dialog');
   btn.appendChild(mk('span', 'google-avatar', 'google-avatar'));
   const panel = mk('div', 'google-panel is-hidden', 'google-panel');
-  panel.appendChild(mk('span', 'google-panel-hint', 'google-active-label'));
+  panel.appendChild(mk('span', 'google-panel-hint'));
   panel.appendChild(mk('ul', 'google-cuentas', 'google-cuentas'));
   panel.appendChild(mk('button', 'google-link-btn', 'google-add-cuenta'));
   panel.appendChild(mk('button', 'google-link-btn', 'google-gestionar'));
@@ -679,7 +679,7 @@ function buildDom(doc) {
   apCuerpo.appendChild(mk('h3', 'ap-seccion', 'ap-fondo-titulo'));
   apCuerpo.appendChild(apGrupo('ap-fondos', 'ap-fondo-titulo', 'ap-fila'));
 
-  apCuerpo.appendChild(mk('h3', 'ap-seccion', 'ap-ui-titulo'));
+  apCuerpo.appendChild(mk('h3', 'ap-seccion'));
   const apUi = mk('div', 'ap-linea');
   apUi.appendChild(mk('span', 'ap-etiqueta', 'ap-densidad-etiqueta'));
   const densidades = mk('div', 'ap-segmentos', 'ap-densidad');
@@ -735,7 +735,7 @@ function buildDom(doc) {
   filaFoto.appendChild(campo);
   apCuerpo.appendChild(filaFoto);
 
-  apCuerpo.appendChild(mk('p', 'ap-ayuda', 'appearance-ayuda'));
+  apCuerpo.appendChild(mk('p', 'ap-ayuda'));
   const avisoDeApariencia = mk('p', 'ap-aviso is-hidden', 'appearance-aviso');
   avisoDeApariencia.setAttribute('role', 'status');
   apCuerpo.appendChild(avisoDeApariencia);
@@ -744,7 +744,7 @@ function buildDom(doc) {
   apPie.appendChild(mk('button', 'ext-accion', 'appearance-quitar'));
   apPie.appendChild(mk('button', 'ext-accion', 'appearance-restablecer'));
   apCuerpo.appendChild(apPie);
-  apCuerpo.appendChild(mk('h3', 'ap-seccion', 'ap-ajustes-titulo'));
+  apCuerpo.appendChild(mk('h3', 'ap-seccion'));
   const ajustesPie = mk('div', 'ap-acciones');
   ajustesPie.appendChild(mk('button', 'ext-accion', 'ajustes-exportar'));
   ajustesPie.appendChild(mk('button', 'ext-accion', 'ajustes-importar'));
@@ -758,7 +758,7 @@ function buildDom(doc) {
   const paletteHead = mk('div', 'ap-modal-head');
   const paletteTitulos = mk('div', 'ap-modal-titulos');
   paletteTitulos.appendChild(mk('h2', 'ap-modal-title', 'palette-title'));
-  paletteTitulos.appendChild(mk('p', 'ap-modal-sub', 'palette-sub'));
+  paletteTitulos.appendChild(mk('p', 'ap-modal-sub'));
   paletteHead.appendChild(paletteTitulos);
   paletteHead.appendChild(mk('button', 'ap-modal-cerrar', 'palette-cerrar'));
   palette.appendChild(paletteHead);
@@ -824,7 +824,7 @@ function buildDom(doc) {
   const atajosHead = mk('div', 'ap-modal-head');
   const atajosTitulos = mk('div', 'ap-modal-titulos');
   atajosTitulos.appendChild(mk('h2', 'ap-modal-title', 'atajos-modal-title'));
-  atajosTitulos.appendChild(mk('p', 'ap-modal-sub', 'atajos-modal-sub'));
+  atajosTitulos.appendChild(mk('p', 'ap-modal-sub'));
   atajosHead.appendChild(atajosTitulos);
   atajosHead.appendChild(mk('button', 'ap-modal-cerrar', 'atajos-cerrar'));
   atajosModal.appendChild(atajosHead);
@@ -838,7 +838,7 @@ function buildDom(doc) {
   const papeleraHead = mk('div', 'ap-modal-head');
   const papeleraTitulos = mk('div', 'ap-modal-titulos');
   papeleraTitulos.appendChild(mk('h2', 'ap-modal-title', 'papelera-modal-title'));
-  papeleraTitulos.appendChild(mk('p', 'ap-modal-sub', 'papelera-modal-sub'));
+  papeleraTitulos.appendChild(mk('p', 'ap-modal-sub'));
   papeleraHead.appendChild(papeleraTitulos);
   papeleraHead.appendChild(mk('button', 'ap-modal-cerrar', 'papelera-cerrar'));
   papeleraModal.appendChild(papeleraHead);
@@ -5044,6 +5044,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(h.doc.documentElement.getAttribute('data-accent'), 'blue',
       'de partida el acento es el azul de siempre: se escribe SIEMPRE, asi el par claro (light/sepia + blue) esta siempre puesto');
 
+    // Los controles del modal se montan al abrirlo (no en el arranque).
+    await vm.runInContext('abrirPanelDeApariencia()', h.ctx);
     const acentos = h.doc.getElementById('ap-acentos');
     eq(acentos.children.length, 6, 'una opcion por cada acento de la lista');
     const teal = acentos.children.find((b) => b.getAttribute('data-accent') === 'teal');
@@ -6434,6 +6436,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(tarjetas[0].getAttribute('href'), 'https://a.example.com/1', 'el más usado primero');
     eq(tarjetas[1].getAttribute('href'), 'https://b.example.com/2', 'y después el otro');
 
+    // El guardado del histórico va diferido 400 ms para no escribir en el clic.
+    await esperar(450);
     const guardado = JSON.parse(h108.almacen.accesosRapidos);
     eq(guardado['https://a.example.com/1'].n, 2, 'el contador se guarda en local');
     ok(!!guardado['https://a.example.com/1'].t, 'con la hora de la última apertura');
@@ -11291,6 +11295,157 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     ok(opcionesWb170 && opcionesWb170.referrerPolicy === 'no-referrer' &&
        opcionesWb170.credentials === 'omit',
       'y su fetch tampoco manda referrer ni cookies');
+  }
+
+  console.log('\n== 171. Fase 1: limpieza, selector perezoso, árbol incremental, accesos y guardado diferido ==');
+  {
+    // A) L1: los ids huérfanos ya no están en el HTML ni en el arnés.
+    const html171 = fs.readFileSync(INDEX, 'utf8');
+    const doc171 = buildDom(makeDocument());
+    for (const id of ['google-active-label', 'panel-enfoque', 'atajos-modal-sub',
+      'papelera-modal-sub', 'ap-ui-titulo', 'appearance-ayuda', 'ap-ajustes-titulo',
+      'palette-sub']) {
+      ok(!html171.includes('id="' + id + '"'), 'id huérfano fuera de index.html: ' + id);
+      ok(!doc171.getElementById(id), 'y del DOM simulado: ' + id);
+    }
+
+    // B) L2: esDestinoEditable ya no existe; el pegado usa esCampoEditable.
+    const h171a = await cargar();
+    h171a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h171a.ctx);
+    await esperar(40);
+    eq(await leer(h171a.ctx, 'typeof esDestinoEditable'), 'undefined',
+      'captura.js reutiliza esCampoEditable y no duplica la función');
+    h171a.doc.body.dispatch('paste', {
+      clipboardData: { getData: () => 'https://peg171.example.com/x' },
+    });
+    await esperar(60);
+    ok(h171a.acciones.bookmarksCreados.some((c) => c.url === 'https://peg171.example.com/x'),
+      'pegar en el cuerpo sigue guardando el enlace');
+
+    // C) O1: el selector de destinos no se construye hasta entrar en selección.
+    const h171b = await cargar();
+    const bar171 = h171b.arbol.children[0];
+    const work171 = bar171.children[0];
+    bar171.children.forEach((c, i) => { c.parentId = bar171.id; c.index = i; });
+    work171.children.forEach((b, i) => { b.parentId = work171.id; b.index = i; });
+    h171b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h171b.ctx);
+    await esperar(40);
+    const select171 = h171b.doc.getElementById('seleccion-destino');
+    eq(select171.children.length, 0,
+      'en el arranque no se crean <option> para el desplegable de destinos');
+    const grid171 = h171b.doc.getElementById('main-content-grid');
+    grid171.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar171.id)).click();
+    await esperar(50);
+    grid171.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work171.id)).click();
+    await esperar(50);
+    h171b.doc.getElementById('seleccion-btn').click();
+    await esperar(20);
+    const totalCarpetas171 = await leer(h171b.ctx, 'estado.foldersList.length');
+    eq(select171.children.length, totalCarpetas171 + 1,
+      'al entrar en selección se rellena (carpetas + "Move to…")');
+    const version171 = await leer(h171b.ctx, 'estado.foldersVersion');
+    eq(select171.getAttribute('data-firma'), String(version171),
+      'la firma es la versión de carpetas (sin ordenar ni unir la lista en cada clic)');
+    const primeraOpcion171 = select171.children[1];
+    await vm.runInContext('sincronizarBarraDeSeleccion()', h171b.ctx);
+    ok(select171.children[1] === primeraOpcion171,
+      'sin cambios en las carpetas no se reconstruyen las opciones');
+    await vm.runInContext('estado.foldersVersion++; sincronizarBarraDeSeleccion()', h171b.ctx);
+    ok(select171.children[1] !== primeraOpcion171,
+      'si cambia la versión de carpetas, sí se reconstruye');
+
+    // D) O2: el modal de Apariencia no monta sus controles en el arranque.
+    eq(h171a.doc.getElementById('ap-temas').children.length, 0,
+      'los controles de Apariencia no se montan en init');
+    await vm.runInContext('abrirPanelDeApariencia()', h171a.ctx);
+    eq(h171a.doc.getElementById('ap-temas').children.length, 6,
+      'se montan al abrir el modal');
+
+    // E) O3: navegar mueve is-actual sin reconstruir el árbol lateral.
+    const filaDe171 = (h, id) => h.doc.getElementById('folder-tree')
+      .querySelectorAll('.tree-row')
+      .find((f) => f.getAttribute('data-carpeta-id') === String(id));
+    await vm.runInContext('irANivel(0)', h171b.ctx);
+    await esperar(40);
+    // Con la rama desplegada (como cuando el usuario la abre), Work ya tiene fila.
+    filaDe171(h171b, bar171.id).querySelector('.tree-twisty').click();
+    await esperar(20);
+    const filaWork171 = filaDe171(h171b, work171.id);
+    ok(!!filaWork171, 'con Bookmarks bar desplegada, Work tiene fila en el árbol');
+    filaWork171.querySelector('.tree-name').click();
+    await esperar(50);
+    const mismaFila171 = filaDe171(h171b, work171.id);
+    ok(mismaFila171 === filaWork171,
+      'al navegar a una carpeta visible, la fila es el MISMO elemento (sin recrear el árbol)');
+    ok(mismaFila171.classList.contains('is-actual'), 'y se marca como carpeta actual');
+    const empty171 = bar171.children.find((c) => c.title === 'Empty');
+    const filaEmpty171 = filaDe171(h171b, empty171.id);
+    ok(!!filaEmpty171 && !filaEmpty171.classList.contains('is-actual'),
+      'la fila hermana sigue ahí sin la marca');
+    filaEmpty171.querySelector('.tree-name').click();
+    await esperar(50);
+    ok(filaDe171(h171b, empty171.id) === filaEmpty171 &&
+       filaEmpty171.classList.contains('is-actual') &&
+       !filaWork171.classList.contains('is-actual'),
+      'al cambiar a otra carpeta visible se mueve is-actual sin reconstruir');
+    await vm.runInContext('irANivel(0)', h171b.ctx);
+    await esperar(40);
+    ok(filaDe171(h171b, work171.id) === filaWork171,
+      'al volver a la raíz se sigue reutilizando la misma fila');
+    ok(!filaWork171.classList.contains('is-actual'), 'y deja de estar marcada');
+    // Un color cambia aunque no cambie foldersVersion: debe repintar el árbol.
+    await vm.runInContext("ponerColorDeCarpeta('" + String(work171.id) + "', 'teal')", h171b.ctx);
+    await esperar(30);
+    const filaConColor171 = filaDe171(h171b, work171.id);
+    ok(filaConColor171 && filaConColor171 !== filaWork171,
+      'un cambio de color sí reconstruye el árbol');
+    ok(!!filaConColor171.querySelector('.tree-color-dot'),
+      'y pinta el punto de color de la carpeta');
+
+    // F) O4+O7: accesos rápidos cacheados y guardado del histórico diferido.
+    const h171c = await cargar({
+      antesDeThemeInit: (sandbox) => {
+        sandbox.__oyentes171 = {};
+        sandbox.window.addEventListener = (tipo, fn) => {
+          (sandbox.__oyentes171[tipo] = sandbox.__oyentes171[tipo] || []).push(fn);
+        };
+      },
+    });
+    h171c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h171c.ctx);
+    await esperar(40);
+    await leer(h171c.ctx,
+      "registrarUso('https://uso171.example.com/a', 'A'); registrarUso('https://uso171.example.com/a', 'A'); registrarUso('https://uso171.example.com/b', 'B');");
+    await esperar(20);
+    eq(h171c.almacen.accesosRapidos, undefined,
+      'el histórico no se escribe en localStorage en el mismo clic (debounce)');
+    const listaQuick171 = h171c.doc.getElementById('quick-access-list');
+    eq(listaQuick171.children.length, 2, 'los accesos rápidos se pintan tras el clic');
+    const tarjetaQuick171 = listaQuick171.children[0];
+    await vm.runInContext('refrescarAccesosRapidos()', h171c.ctx);
+    ok(listaQuick171.children[0] === tarjetaQuick171,
+      'con el mismo histórico no se reconstruyen las tarjetas de acceso rápido');
+    await esperar(440);
+    const guardado171 = JSON.parse(h171c.almacen.accesosRapidos || '{}');
+    eq(guardado171['https://uso171.example.com/a'].n, 2,
+      'tras el debounce el histórico queda guardado');
+    // pagehide vuelca lo pendiente.
+    await leer(h171c.ctx, "registrarUso('https://uso171.example.com/b', 'B'); registrarUso('https://uso171.example.com/b', 'B');");
+    eq((JSON.parse(h171c.almacen.accesosRapidos)['https://uso171.example.com/b'] || {}).n, 1,
+      'el segundo uso aún no se ha escrito');
+    (h171c.sandbox.__oyentes171.pagehide || []).forEach((fn) => fn());
+    eq(JSON.parse(h171c.almacen.accesosRapidos)['https://uso171.example.com/b'].n, 3,
+      'pagehide vuelca el histórico pendiente');
+    // Clear cancela el temporizador y deja el almacén vacío de verdad.
+    await leer(h171c.ctx, "registrarUso('https://uso171.example.com/c', 'C')");
+    h171c.doc.getElementById('quick-access-clear').click();
+    await esperar(450);
+    eq(h171c.almacen.accesosRapidos, '{}',
+      'Clear escribe vacío al momento y el temporizador cancelado no lo pisa después');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

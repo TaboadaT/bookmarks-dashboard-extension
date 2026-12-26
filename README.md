@@ -1080,6 +1080,11 @@ o de comparar las dos implementaciones sobre los mismos datos
 | P11 | Cada evento del mando de intensidad reescribía la data URL de la foto y volvía a serializar `--fondo-image`. | Memoria de la última foto escrita/aplicada: sólo se reescribe si cambia. | Con una foto de 1.200.000 caracteres: **8,7 ms → 0,85 ms** por evento |
 | P12 | `faviconUrl()` construía una `URL` con `searchParams` por icono y por repintado (dos veces por marcador). | Memo por `tamaño + página`, con corte a 2.000 entradas. | Una construcción por combinación, no una por tarjeta |
 | P13 | `dominioDe()` analizaba la misma URL varias veces por enlace y por unidad. | Memo con corte a 5.000 entradas (el fallo también se memoiza). | Una construcción por cadena |
+| P14 | El desplegable «Move to…» se construía en el primer pintado (barra oculta) y en cada sincronización se ordenaba la lista completa y se unía una firma gigante. | Se puebla **al entrar en modo selección**; la lista ordenada se cachea por `estado.foldersVersion` y la firma es esa versión. | 5 000 carpetas: **0,39 ms → ~0,0001 ms** por sincronización y 5 001 `<option>` menos al arrancar |
+| P15 | `initApariencia()` montaba los controles del modal oculto (temas, acentos, fondos, muestras y listeners). | Se montan en `abrirPanelDeApariencia()`, que ya se llama al abrir; el arranque no construye nada de un diálogo cerrado. | 17 botones + muestras fuera del arranque |
+| P16 | Cada navegación destruía y recreaba el árbol lateral entero (hasta 600 nodos / ~2 000 elementos con listeners). | Navegar sólo mueve `is-actual` si la estructura (carpetas, colores, desplegados, tope) no cambió y la carpeta destino ya tiene fila; si no, reconstruye. | Navegación entre carpetas visibles sin recrear nodos |
+| P17 | `refrescarAccesosRapidos()` limpiaba y ordenaba los usos en cada repintado, incluso dentro de una carpeta donde la fila está oculta. | Dentro de una carpeta sale antes de tocar la lista; en la raíz reutiliza las tarjetas mientras el histórico no cambie (`usosVersion`). | Sin trabajo ni DOM en navegación de carpetas |
+| P18 | `registrarUso()` escribía todo el histórico (hasta 200 entradas) en `localStorage` en el mismo clic de abrir un marcador. | Guardado diferido 400 ms; se vuelca en `pagehide` y `Clear` lo cancela y escribe vacío al momento. | Una escritura por ráfaga de aperturas, fuera del clic |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1589,7 +1594,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **167 secciones y 1731 comprobaciones**, todas
+Al final imprime el total: hoy son **168 secciones y 1772 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1706,6 +1711,11 @@ reintroducir:
 | Sin enlaces públicos no se pide el comodín de red | Que una biblioteca de solo locales o vacía dispare el diálogo de «todos los sitios» sin nada que comprobar. |
 | Doble clic en «Save bookmark» sólo crea un marcador | Que dos clics seguidos, antes de que termine el primer alta, pasen ambos la comprobación de duplicado. |
 | RSS y Wayback no mandan referrer | Que el `fetch` filtre el origen `chrome-extension://` de la extensión al servidor del feed o al archivo. |
+| El selector de destinos no se construye hasta entrar en selección | Que el arranque cree un `<option>` por carpeta (miles) y reordene toda la lista en cada sincronización de la barra. |
+| El modal de Apariencia monta sus controles al abrirse | Que el arranque construya botones, muestras y listeners de un diálogo oculto. |
+| Navegar por el árbol lateral reutiliza las filas | Que cada clic de carpeta destruya y recree hasta 600 nodos con sus listeners; un cambio de color o de desplegados sí reconstruye. |
+| Los accesos rápidos se cachean y su histórico se guarda diferido | Que cada repintado recree las tarjetas en vano, que cada apertura escriba el histórico en el clic o que el temporizador pise un Clear. |
+| La limpieza no deja ids huérfanos ni helpers duplicados | Que vuelvan ids sin referencia en `index.html` o una copia de `esCampoEditable` en `captura.js`. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

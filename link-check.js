@@ -870,6 +870,19 @@ async function comprobarEnlaces(enlaces, opciones = {}) {
    * el que dice la verdad del contenido y además no hay que bajarse la página
    * entera. Si ese anfitrión no se moja, entonces se comprueba la página.
    */
+  const resultadoDeEnlace = (e, decision) => ({
+    id: e.id,
+    url: e.url,
+    titulo: e.titulo,
+    dominio: e.dominio || dominioDe(e.url),
+    ruta: e.ruta,
+    severidad: decision.severidad,
+    motivo: decision.motivo,
+    detalle: decision.detalle,
+    codigo: decision.codigo,
+    verificado: decision.verificado,
+  });
+
   const pedir = async (unidad) => {
     const enlace = unidad.enlaces[0];
     const local = !!enlace.local;
@@ -882,18 +895,14 @@ async function comprobarEnlaces(enlaces, opciones = {}) {
      * o quedarse con el título de un dispositivo interno.
      */
     if (local) {
-      return unidad.enlaces.map((e) => ({
-        id: e.id,
-        url: e.url,
-        titulo: e.titulo,
-        dominio: e.dominio || dominioDe(e.url),
-        ruta: e.ruta,
+      const localSinRed = {
         severidad: SEVERIDAD_NO_COMPROBABLE,
         motivo: 'red-local',
         detalle: 'Local or private address: not checked over the network',
         codigo: null,
         verificado: null,
-      }));
+      };
+      return unidad.enlaces.map((e) => resultadoDeEnlace(e, localSinRed));
     }
 
     if (unidad.punto && unidad.punto.verificar) {
@@ -938,18 +947,7 @@ async function comprobarEnlaces(enlaces, opciones = {}) {
       });
     }
 
-    return unidad.enlaces.map((e) => ({
-      id: e.id,
-      url: e.url,
-      titulo: e.titulo,
-      dominio: e.dominio || dominioDe(e.url),
-      ruta: e.ruta,
-      severidad: decision.severidad,
-      motivo: decision.motivo,
-      detalle: decision.detalle,
-      codigo: decision.codigo,
-      verificado: decision.verificado,
-    }));
+    return unidad.enlaces.map((e) => resultadoDeEnlace(e, decision));
   };
 
   // Cola de trabajo: en hilos, como hace la importación, pero en tandas.

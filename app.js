@@ -2060,8 +2060,9 @@ function initApariencia() {
 
   const restablecer = document.getElementById('appearance-restablecer');
   if (restablecer) restablecer.addEventListener('click', restablecerApariencia);
-
-  pintarControlesDeApariencia();
+  // Los controles del modal (temas, acentos, fondos, velo) se montan al abrirlo
+  // (abrirPanelDeApariencia → pintarControlesDeApariencia): no hace falta
+  // construirlos en el arranque para un diálogo que aún está oculto.
 }
 
 // ---------------------------------------------------------------- Bookmarks
@@ -4527,7 +4528,8 @@ function construirListaArbol(hijos, ancestros, presupuesto, actualId) {
 
     const fila = document.createElement('div');
     fila.className = 'tree-row';
-    if (hijo.id === actualId) fila.classList.add('is-actual');
+    fila.setAttribute('data-carpeta-id', String(hijo.id));
+    if (actualId !== null && String(hijo.id) === String(actualId)) fila.classList.add('is-actual');
 
     const tieneHijos = hijo.hijos.length > 0;
     const expandido = tieneHijos && (estado.expandidos.has(hijo.id) || ancestros.has(hijo.id));
@@ -4596,6 +4598,10 @@ function construirListaArbol(hijos, ancestros, presupuesto, actualId) {
   return ul;
 }
 
+/* Última estructura pintada del árbol lateral y sus filas por id de carpeta. */
+let arbolPintadoClave = '';
+let arbolPintadoFilas = new Map();
+
 /** Pinta el árbol de carpetas de la columna lateral. */
 function pintarArbolCarpetas() {
   const cont = document.getElementById('folder-tree');
@@ -4604,12 +4610,40 @@ function pintarArbolCarpetas() {
   const jerarquia = construirJerarquia();
   const ancestros = idsAncestrosDeActual();
   const actualId = (estado.pila[estado.pila.length - 1] || {}).id || null;
+  const clave =
+    estado.foldersVersion +
+    '|' + (typeof coloresRevision === 'number' ? coloresRevision : 0) +
+    '|' + nodosArbolVisibles +
+    '|' + Array.from(estado.expandidos).sort().join(',');
+
+  /*
+   * Navegar (abrir, atrás, adelante, breadcrumb) sólo cambia la fila marcada
+   * con `is-actual`: si la estructura pintada no cambió y la carpeta destino
+   * ya tiene fila, se mueve la clase sin destruir ni recrear hasta 600 nodos
+   * (con sus botones y listeners). Si el destino está en una rama plegada que
+   * no se pintó, no está en el mapa y se reconstruye para desplegar su camino.
+   */
+  if (
+    arbolPintadoClave === clave &&
+    arbolPintadoFilas.size > 0 &&
+    cont.children.length > 0 &&
+    (actualId === null || arbolPintadoFilas.has(String(actualId)))
+  ) {
+    const destino = actualId === null ? null : String(actualId);
+    arbolPintadoFilas.forEach((fila, id) => {
+      fila.classList.toggle('is-actual', id === destino);
+    });
+    return;
+  }
+
   const presupuesto = { n: nodosArbolVisibles };
 
   // Se guarda el foco ANTES de destruir los nodos: después ya no existe.
   const foco = recordarFocoArbol(cont);
 
   cont.replaceChildren();
+  arbolPintadoFilas = new Map();
+  arbolPintadoClave = '';
 
   if (jerarquia.hijos.length === 0) {
     cont.appendChild(crearElemento('p', 'tree-vacio', 'No folders yet.'));
@@ -4617,6 +4651,11 @@ function pintarArbolCarpetas() {
   }
 
   cont.appendChild(construirListaArbol(jerarquia.hijos, ancestros, presupuesto, actualId));
+  cont.querySelectorAll('.tree-row').forEach((fila) => {
+    const id = fila.getAttribute('data-carpeta-id');
+    if (id !== null) arbolPintadoFilas.set(id, fila);
+  });
+  arbolPintadoClave = clave;
 
   if (presupuesto.n <= 0) {
     /*
@@ -7178,7 +7217,9 @@ function sincronizarBarraDeSeleccion() {
     boton.textContent = estadoSeleccion.activo ? 'Done' : 'Select';
   }
 
-  poblarDestinosDeSeleccion();
+  // El desplegable de destinos sólo hace falta con la barra visible: en el
+  // arranque (barra oculta) no se crean miles de <option> por nada.
+  if (estadoSeleccion.activo) poblarDestinosDeSeleccion();
 
   const mover = document.getElementById('seleccion-mover');
   const destino = document.getElementById('seleccion-destino');
@@ -7196,14 +7237,31 @@ function sincronizarBarraDeSeleccion() {
   actualizarTarjetasSeleccionables();
 }
 
+/*
+ * Lista ordenada de destinos para "Move to…", cacheada por versión de
+ * carpetas: antes se ordenaba toda la lista y se unía una firma enorme en
+ * cada sincronización de la barra (dos veces por navegación).
+ */
+let destinosDeSeleccionCache = { version: -1, lista: [] };
+
+function carpetasParaMover() {
+  if (destinosDeSeleccionCache.version !== estado.foldersVersion) {
+    destinosDeSeleccionCache = {
+      version: estado.foldersVersion,
+      lista: [...estado.foldersList].sort(compararCarpetas),
+    };
+  }
+  return destinosDeSeleccionCache.lista;
+}
+
 /** Rellena el desplegable de "mover a carpeta" sin pisar la elección actual. */
 function poblarDestinosDeSeleccion() {
   const select = document.getElementById('seleccion-destino');
   if (!select) return;
 
-  const carpetas = [...estado.foldersList].sort(compararCarpetas);
-  const firma = carpetas.map((c) => String(c.id)).join('|');
-  if (select.getAttribute('data-firma') === firma) return;
+  const firma = String(estado.foldersVersion);
+  if (select.getAttribute('data-firma') === firma && select.children.length > 0) return;
+  const carpetas = carpetasParaMover();
 
   const valor = select.value || '';
   select.replaceChildren();
@@ -7567,6 +7625,11 @@ const MAX_USOS_GUARDADOS = 200;
 const MAX_ACCESOS_RAPIDOS = 8;
 
 let usosDeMarcadores = leerUsosDeMarcadores();
+/* Versión del histórico (para no repintar los accesos rápidos en balde) y
+ * guardado diferido: escribir hasta 200 entradas no debe ir en el clic. */
+let usosVersion = 0;
+let accesosPintadosVersion = -1;
+let temporizadorGuardarUsos = null;
 
 /** Histórico local de aperturas: url -> { n, t, titulo }. */
 function leerUsosDeMarcadores() {
@@ -7607,6 +7670,26 @@ function guardarUsosDeMarcadores() {
   }
 }
 
+/** Programa el guardado del histórico (400 ms); varios clics = una escritura. */
+function programarGuardadoDeUsos() {
+  if (temporizadorGuardarUsos !== null) return;
+  temporizadorGuardarUsos = setTimeout(() => {
+    temporizadorGuardarUsos = null;
+    guardarUsosDeMarcadores();
+  }, 400);
+  if (temporizadorGuardarUsos && temporizadorGuardarUsos.unref) {
+    temporizadorGuardarUsos.unref();
+  }
+}
+
+/** Vuelca ya el histórico si quedaba un guardado aplazado (pagehide / Clear). */
+function volcarUsosPendientes() {
+  if (temporizadorGuardarUsos === null) return;
+  clearTimeout(temporizadorGuardarUsos);
+  temporizadorGuardarUsos = null;
+  guardarUsosDeMarcadores();
+}
+
 /** Cuenta una apertura. No guarda nada del contenido: sólo url, título y hora. */
 function registrarUso(url, titulo) {
   const segura = urlSegura(url);
@@ -7625,7 +7708,8 @@ function registrarUso(url, titulo) {
     if (masViejo) usosDeMarcadores.delete(masViejo[0]);
   }
 
-  guardarUsosDeMarcadores();
+  usosVersion++;
+  programarGuardadoDeUsos();
 
   /*
    * El repintado va después del clic: si la tarjeta pulsada desaparece a mitad
@@ -7648,15 +7732,27 @@ function refrescarAccesosRapidos() {
   const lista = document.getElementById('quick-access-list');
   if (!caja || !lista) return;
 
-  lista.replaceChildren();
-  const usos = usosPrincipales();
-
   /*
    * En la raíz se ve el acceso rápido; dentro de una carpeta manda el
    * contenido de esa carpeta. Además, un repintado no debe robar el foco.
+   * Dentro de una carpeta ni se ordena ni se toca la lista.
    */
-  if (nivel.tipo !== 'raiz' || usos.length === 0) {
+  if (nivel.tipo !== 'raiz') {
     caja.classList.add('is-hidden');
+    return;
+  }
+
+  // Mismo histórico y tarjetas ya montadas: sólo asegurarse de que se ve.
+  if (accesosPintadosVersion === usosVersion && lista.children.length > 0) {
+    caja.classList.remove('is-hidden');
+    return;
+  }
+
+  lista.replaceChildren();
+  const usos = usosPrincipales();
+  if (usos.length === 0) {
+    caja.classList.add('is-hidden');
+    accesosPintadosVersion = usosVersion;
     return;
   }
 
@@ -7680,10 +7776,16 @@ function refrescarAccesosRapidos() {
     reforzarApertura(a, url);
     lista.appendChild(a);
   });
+  accesosPintadosVersion = usosVersion;
 }
 
 function limpiarAccesosRapidos() {
   usosDeMarcadores = new Map();
+  usosVersion++;
+  if (temporizadorGuardarUsos !== null) {
+    clearTimeout(temporizadorGuardarUsos);
+    temporizadorGuardarUsos = null;
+  }
   guardarUsosDeMarcadores();
   refrescarAccesosRapidos();
 }
@@ -7691,6 +7793,10 @@ function limpiarAccesosRapidos() {
 function initAccesosRapidos() {
   const limpiar = document.getElementById('quick-access-clear');
   if (limpiar) limpiar.addEventListener('click', limpiarAccesosRapidos);
+  // Si la pestaña se cierra antes del debounce, se vuelca lo pendiente.
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', volcarUsosPendientes);
+  }
   refrescarAccesosRapidos();
 }
 

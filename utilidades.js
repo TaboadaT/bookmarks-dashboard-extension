@@ -438,6 +438,11 @@ const CLAVE_COLORES = 'coloresCarpetas';
 const COLORES_CARPETA = ['blue', 'teal', 'green', 'purple', 'pink', 'amber'];
 
 let coloresCarpetas = leerColoresCarpetas();
+/*
+ * Revisión de colores: la usa el árbol lateral para saber si tiene que
+ * repintar los puntos de color (cambian sin que cambie foldersVersion).
+ */
+let coloresRevision = 0;
 
 function leerColoresCarpetas() {
   const mapa = new Map();
@@ -490,7 +495,10 @@ function limpiarColoresHuerfanos(ids) {
     if (estado.foldersMap.has(clave)) continue; // existe: no es huérfana
     if (coloresCarpetas.delete(clave)) retirados++;
   }
-  if (retirados > 0) guardarColoresCarpetas();
+  if (retirados > 0) {
+    guardarColoresCarpetas();
+    coloresRevision++;
+  }
 }
 
 /** Limpieza diferida: cada borrado respeta su propia ventana de Undo. */
@@ -532,6 +540,7 @@ function ponerColorDeCarpeta(id, color) {
 
   if (COLORES_CARPETA.indexOf(color) === -1) coloresCarpetas.delete(clave);
   else coloresCarpetas.set(clave, color);
+  coloresRevision++;
 
   guardarColoresCarpetas();
   sincronizarFilaDeColor();

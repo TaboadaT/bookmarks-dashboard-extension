@@ -153,18 +153,6 @@ async function guardarPestanasAbiertas() {
   return creadas > 0;
 }
 
-/** ¿El evento nació dentro de un campo editable? (ahí manda el pegado normal) */
-function esDestinoEditable(nodo) {
-  let actual = nodo;
-  while (actual) {
-    const tag = actual.tagName ? String(actual.tagName).toUpperCase() : '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-    if (actual.isContentEditable) return true;
-    actual = actual.parentNode;
-  }
-  return false;
-}
-
 /**
  * Pegar un enlace: Ctrl+V fuera de un campo guarda ese enlace en la carpeta
  * actual. Una sola URL http/https, sin espacios; si ya está en Chrome se
@@ -173,7 +161,9 @@ function esDestinoEditable(nodo) {
 async function pegarEnlaceDelPortapapeles(e) {
   try {
     if (!e || e.defaultPrevented) return false;
-    if (esDestinoEditable(e.target)) return false;
+    // Misma regla que el resto de atajos: dentro de un campo manda el pegado
+    // normal (esCampoEditable vive en el núcleo).
+    if (esCampoEditable(e.target)) return false;
     const texto =
       e.clipboardData && typeof e.clipboardData.getData === 'function'
         ? String(e.clipboardData.getData('text') || '').trim()
