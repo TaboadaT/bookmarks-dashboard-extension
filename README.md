@@ -818,8 +818,12 @@ permiso. Con la concesión pendiente, la ayuda lo dice
 
 **Se piden los orígenes concretos de los marcadores** (`https://host/*`), no el
 acceso a todas las webs, cuando hay 20 hosts distintos o menos; si hay más, o el
-árbol aún no está cargado, se pide el comodín. Es el mínimo privilegio posible
-sin convertir la concesión en un diálogo con cincuenta nombres.
+árbol aún no está cargado, se pide el comodín. Si la biblioteca ya está cargada
+y no tiene ningún enlace público que comprobar (solo locales, `chrome://`,
+`javascript:` o vacía), **no se pide permiso de red ni el comodín**: la pasada
+sigue y todo acaba como `red-local` / «no hay enlaces web». Es el mínimo
+privilegio posible sin convertir la concesión en un diálogo con cincuenta
+nombres.
 
 **Red local y límites de la comprobación.** El filtro de direcciones locales
 (`esDominioLocal`) cubre localhost, IPv4/IPv6 privadas, CGNAT, `.local`,
@@ -1585,7 +1589,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **166 secciones y 1716 comprobaciones**, todas
+Al final imprime el total: hoy son **167 secciones y 1731 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1699,6 +1703,9 @@ reintroducir:
 | RSS rechaza hosts locales y no pide su permiso | Que se pueda añadir/sondear `192.168.x.x` o `localhost` como feed saltándose la regla anti-LAN. |
 | El SW solo atiende mensajes de la propia extensión | Que cualquier emisor que alcance `onMessage` pueda recrear los menús. |
 | Importar ajustes rechaza ficheros de más de 1 MB | Que un JSON enorme elegido a mano se cargue entero en memoria con `file.text()`. |
+| Sin enlaces públicos no se pide el comodín de red | Que una biblioteca de solo locales o vacía dispare el diálogo de «todos los sitios» sin nada que comprobar. |
+| Doble clic en «Save bookmark» sólo crea un marcador | Que dos clics seguidos, antes de que termine el primer alta, pasen ambos la comprobación de duplicado. |
+| RSS y Wayback no mandan referrer | Que el `fetch` filtre el origen `chrome-extension://` de la extensión al servidor del feed o al archivo. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

@@ -10931,11 +10931,11 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'sin precargar, enfoque.js no está al arrancar');
     eq(await leer(h168b.ctx, 'typeof initPegadoDeEnlaces'), 'undefined',
       'ni captura.js');
-    await vm.runInContext('void cargarModuloEnfoque()', h168b.ctx);
+    await vm.runInContext("void cargarScriptUnaVez('enfoque.js')", h168b.ctx);
     await esperar(20);
     const scriptEnfoque168 = h168b.doc.querySelectorAll('script')
       .find((s) => s.src === 'enfoque.js');
-    ok(!!scriptEnfoque168, 'cargarModuloEnfoque inyecta enfoque.js');
+    ok(!!scriptEnfoque168, 'el cargador diferido inyecta enfoque.js');
     if (scriptEnfoque168) {
       vm.runInContext(fs.readFileSync(ENFOQUE_JS, 'utf8'), h168b.ctx, { filename: 'enfoque.js' });
       if (typeof scriptEnfoque168.onload === 'function') scriptEnfoque168.onload();
@@ -11167,6 +11167,130 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(leido169d, false, 'sin llegar a leerlo');
     ok(h169d.doc.getElementById('copiar-live').textContent.includes('too large'),
       'y se avisa de que es demasiado grande');
+  }
+
+  console.log('\n== 170. Revisión: sin comodín en local-only, doble clic popup y referrerPolicy ==');
+  {
+    // A) Biblioteca de solo locales/no web: ni se pide el comodín ni se pide permiso.
+    const h170a = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        arbol.children = [{
+          id: 'raiz170a', title: 'Bookmarks bar', children: [
+            { id: 'loc170a', title: 'Local', url: 'http://localhost:3000/x', dateAdded: 1000 },
+            { id: 'loc170b', title: 'Nas', url: 'http://nas.local./y', dateAdded: 1000 },
+            { id: 'loc170c', title: 'Interno', url: 'chrome://settings', dateAdded: 1000 },
+          ],
+        }];
+      },
+    });
+    h170a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h170a.ctx);
+    await esperar(40);
+    eq(await leer(h170a.ctx, 'origenesDeRed().length'), 0,
+      'sin enlaces públicos no hay orígenes que pedir');
+    eq(await leer(h170a.ctx, 'typeof cargarModuloEnfoque'), 'undefined',
+      'y el helper muerto cargarModuloEnfoque ya no existe');
+    ok(!h170a.doc.getElementById('link-ayudante').textContent.includes('permission'),
+      'el texto de ayuda no habla de permiso cuando no se necesita');
+    h170a.doc.getElementById('link-check-start').click();
+    await esperar(140);
+    eq(h170a.acciones.permisosRed.length, 0,
+      'al comprobar solo locales no se pide permiso de red (ni el comodín)');
+    ok((await leer(h170a.ctx, 'estadoComprobacion.resultados')).some((r) => r.motivo === 'red-local'),
+      'y los locales se marcan red-local sin hacer red');
+    eq(await leer(h170a.ctx, 'estadoComprobacion.aviso'), null,
+      'sin aviso de permiso denegado');
+
+    // B) Biblioteca vacía: tampoco se pide permiso; se avisa de que no hay enlaces web.
+    const h170b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        arbol.children = [{ id: 'raiz170b', title: 'Bookmarks bar', children: [] }];
+      },
+    });
+    h170b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h170b.ctx);
+    await esperar(40);
+    h170b.doc.getElementById('link-check-start').click();
+    await esperar(140);
+    eq(h170b.acciones.permisosRed.length, 0, 'con la biblioteca vacía no se pide permiso de red');
+    ok((await leer(h170b.ctx, 'estadoComprobacion.aviso') || '').includes('no web links'),
+      'y se dice que no hay enlaces web que comprobar');
+
+    // C) Popup: doble clic sólo inicia un alta (el guard va antes del primer await).
+    const h170c = await cargar();
+    const mk170c = (tag, id) => {
+      const el = h170c.doc.createElement(tag);
+      el.id = id;
+      h170c.doc.body.appendChild(el);
+      return el;
+    };
+    mk170c('p', 'popup-url');
+    const titulo170c = mk170c('input', 'popup-titulo');
+    mk170c('select', 'popup-destino');
+    const guardar170c = mk170c('button', 'popup-guardar');
+    mk170c('p', 'popup-aviso');
+    h170c.chrome.tabs = {
+      query: (q, cb) => cb([{ title: 'Doble', url: 'https://doble170.example.com/x' }]),
+    };
+    const pendientes170 = [];
+    h170c.chrome.bookmarks.create = (opts, cb) => {
+      pendientes170.push({ opts, cb });
+    };
+    vm.runInContext(
+      fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+      h170c.ctx,
+      { filename: 'popup.js' }
+    );
+    await esperar(80);
+    eq(titulo170c.value, 'Doble', 'el popup se rellena con la pestaña');
+    guardar170c.click();
+    guardar170c.click();
+    await esperar(40);
+    eq(pendientes170.length, 1, 'doble clic en Save bookmark sólo inicia un alta');
+    pendientes170[0].cb({ id: 'n170', title: 'Doble', url: 'https://doble170.example.com/x' });
+    await esperar(40);
+    eq(h170c.doc.getElementById('popup-aviso').textContent, 'Saved', 'y el alta se completa');
+    eq(guardar170c.disabled, true, 'el botón queda deshabilitado tras guardar');
+
+    // D) RSS y Wayback no mandan referrer (origen chrome-extension://) ni cookies.
+    const h170d = await cargar();
+    h170d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h170d.ctx);
+    await esperar(40);
+    let opcionesRss170 = null;
+    let fetch170 = 0;
+    h170d.chrome.permissions = {
+      request: (req, cb) => { if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    h170d.sandbox.fetchImpl = async (url, opciones) => {
+      fetch170++;
+      opcionesRss170 = opciones || {};
+      return {
+        ok: true,
+        text: async () =>
+          '<rss><channel><item><title>T</title><link>https://t170.example.com/</link></item></channel></rss>',
+      };
+    };
+    h170d.almacen.rssFuentes = JSON.stringify(['https://feeds170.example.com/rss.xml']);
+    await vm.runInContext('(async () => { await refrescarFeedsRss(); })()', h170d.ctx);
+    await esperar(60);
+    ok(fetch170 >= 1 && opcionesRss170 &&
+       opcionesRss170.referrerPolicy === 'no-referrer' &&
+       opcionesRss170.credentials === 'omit',
+      'el fetch del RSS no manda referrer ni cookies');
+
+    let opcionesWb170 = null;
+    h170d.sandbox.fetchImpl = async (url, opciones) => {
+      opcionesWb170 = opciones || {};
+      return { ok: true, status: 200, url: 'https://web.archive.org/web/2026/x' };
+    };
+    const wb170 = await leer(h170d.ctx,
+      "guardarUrlsEnWayback(['https://wb170.example.com/p'], { permisoConcedido: true })");
+    eq(wb170, 1, 'Wayback archiva la URL');
+    ok(opcionesWb170 && opcionesWb170.referrerPolicy === 'no-referrer' &&
+       opcionesWb170.credentials === 'omit',
+      'y su fetch tampoco manda referrer ni cookies');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

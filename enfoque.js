@@ -411,7 +411,13 @@ async function refrescarFeedsRss() {
   let actualizados = 0;
   for (const urlFuente of fuentes) {
     try {
-      const r = await fetch(urlFuente, { credentials: 'omit', cache: 'no-store' });
+      const r = await fetch(urlFuente, {
+        credentials: 'omit',
+        cache: 'no-store',
+        // Igual que el comprobador de enlaces: no se filtra el origen
+        // chrome-extension:// de la extensión al servidor del feed.
+        referrerPolicy: 'no-referrer',
+      });
       if (!r || !r.ok) continue;
       const items = extraerTitularesRss(await leerTextoConTope(r, 1024 * 1024));
       if (items.length > 0) {

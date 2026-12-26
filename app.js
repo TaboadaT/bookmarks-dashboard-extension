@@ -683,12 +683,6 @@ function cargarModuloImportacion() {
     : cargarScriptUnaVez('importacion.js');
 }
 
-function cargarModuloEnfoque() {
-  return typeof initEnfoque === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('enfoque.js');
-}
-
 function cargarModuloCaptura() {
   return typeof initPegadoDeEnlaces === 'function'
     ? Promise.resolve(true)

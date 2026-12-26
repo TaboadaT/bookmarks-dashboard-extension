@@ -326,6 +326,8 @@ async function guardarUrlsEnWayback(urls, opciones) {
         method: 'GET',
         credentials: 'omit',
         redirect: 'follow',
+        // No se manda el origen chrome-extension:// de la extensión.
+        referrerPolicy: 'no-referrer',
         signal: senalWayback,
       });
       const final = String((r && r.url) || '');

@@ -111,19 +111,36 @@ function origenesDeRed() {
       // URL rara: no aporta origen.
     }
   }
-  if (origenes.size === 0) return [origenDeRed()];
+  if (origenes.size === 0) {
+    /*
+     * Sin orígenes públicos puede ser que el árbol aún no haya cargado (no
+     * se sabe qué hará falta: comodín) o que la biblioteca ya esté cargada y
+     * no tenga ningún enlace que comprobar por red (solo locales, chrome://,
+     * javascript: o vacía): en ese caso no se pide permiso ninguno.
+     */
+    const arbolCargado = (estado.foldersList || []).length > 0;
+    return arbolCargado ? [] : [origenDeRed()];
+  }
   return Array.from(origenes);
 }
 
-/** ¿El permiso de red está concedido? */
+/**
+ * ¿El permiso de red está concedido?
+ *
+ * Si no hay ningún origen público que pedir devuelve false sin consultar ni
+ * pedir nada (y sin tocar el comodín).
+ */
 async function comprobarPermisoDeRed() {
   if (!apiPermisosDisponible()) {
     estadoComprobacion.permisoRed = false;
     return false;
   }
-  estadoComprobacion.permisoRed = await tienePermisosOpcionales({
-    origins: origenesDeRed(),
-  });
+  const origenes = origenesDeRed();
+  if (origenes.length === 0) {
+    estadoComprobacion.permisoRed = false;
+    return false;
+  }
+  estadoComprobacion.permisoRed = await tienePermisosOpcionales({ origins: origenes });
   return estadoComprobacion.permisoRed;
 }
 
@@ -137,9 +154,16 @@ async function comprobarPermisoDeRed() {
 async function solicitarPermisoDeRed() {
   if (!apiPermisosDisponible()) return false;
 
+  const origenes = origenesDeRed();
+  if (origenes.length === 0) {
+    // No hay ningún enlace público que comprobar: no se pide permiso de red.
+    estadoComprobacion.aviso = null;
+    return true;
+  }
+
   // pedirPermisosOpcionales entra en la API de forma síncrona: el gesto del
   // clic sigue vivo aunque esta función sea async.
-  const concedido = !!(await pedirPermisosOpcionales({ origins: origenesDeRed() }));
+  const concedido = !!(await pedirPermisosOpcionales({ origins: origenes }));
 
   estadoComprobacion.permisoRed = !!concedido;
   estadoComprobacion.aviso = concedido
@@ -318,10 +342,15 @@ async function lanzarComprobacionDeEnlaces() {
     return;
   }
 
-  // El permiso es opcional: sin gesto previo no se pide nada y se avisa.
-  if (!estadoComprobacion.permisoRed) await comprobarPermisoDeRed();
+  /*
+   * El permiso de red sólo hace falta si hay algún enlace público que
+   * comprobar. Con la biblioteca de solo locales (o vacía) no se pide nada y
+   * la pasada sigue: todo acabará como `red-local` / «no hay enlaces».
+   */
+  const necesitaRed = origenesDeRed().length > 0;
+  if (necesitaRed && !estadoComprobacion.permisoRed) await comprobarPermisoDeRed();
 
-  if (!estadoComprobacion.permisoRed) {
+  if (necesitaRed && !estadoComprobacion.permisoRed) {
     estadoComprobacion.aviso = 'Web access is not allowed yet: Chrome will ask again when you check.';
     pintarEstadoDeLaComprobacion();
     return;
@@ -542,7 +571,7 @@ function pintarEstadoDeLaComprobacion() {
     if (estadoComprobacion.aviso) {
       bloque.classList.remove('is-hidden');
       bloque.appendChild(crearElemento('span', 'link-mensaje', estadoComprobacion.aviso));
-    } else if (!estadoComprobacion.permisoRed) {
+    } else if (!estadoComprobacion.permisoRed && origenesDeRed().length > 0) {
       bloque.classList.remove('is-hidden');
       bloque.appendChild(
         crearElemento(
@@ -580,7 +609,7 @@ function textoDeAyudaDeLaComprobacion() {
   if (estadoComprobacion.activa) {
     return 'Checking ' + formatearCantidad(estadoComprobacion.totalUnidades) + ' addresses…';
   }
-  if (!estadoComprobacion.permisoRed) {
+  if (!estadoComprobacion.permisoRed && origenesDeRed().length > 0) {
     return 'Checking links needs Chrome’s permission to make web requests.';
   }
   if (listaDeProblemas(estadoComprobacion.resultados).length > 0) {

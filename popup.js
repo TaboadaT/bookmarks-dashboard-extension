@@ -99,7 +99,16 @@
     if (urlEl) urlEl.textContent = pestana ? pestana.url || '' : '';
     if (pestana && tituloEl) tituloEl.value = pestana.title || '';
 
+    /*
+     * Un doble clic (o dos activaciones seguidas con el teclado) no puede
+     * lanzar dos altas: `guardarBtn.disabled` sólo se ponía al final, después
+     * de getTree y create, y los dos clics pasaban la comprobación de
+     * duplicado antes de que el primero terminara. El guard se activa antes
+     * del primer await y sólo se levanta si no se llegó a guardar.
+     */
+    let guardando = false;
     guardarBtn.addEventListener('click', async () => {
+      if (guardando) return;
       if (!pestana || !pestana.url) {
         avisar('Open this from a web page tab');
         return;
@@ -123,6 +132,9 @@
         return;
       }
 
+      guardando = true;
+      guardarBtn.disabled = true;
+      let guardado = false;
       try {
         const arbol = await promesaDe((cb) => chrome.bookmarks.getTree(cb));
         const norm = typeof normalizarUrl === 'function' ? normalizarUrl(url) : url;
@@ -156,10 +168,13 @@
         } catch (_) {
           // Sin almacenamiento el destino no se recuerda; nada más.
         }
-        guardarBtn.disabled = true;
+        guardado = true;
         avisar('Saved');
       } catch (_) {
         avisar('Could not save the bookmark');
+      } finally {
+        guardando = false;
+        if (!guardado) guardarBtn.disabled = false;
       }
     });
   }
