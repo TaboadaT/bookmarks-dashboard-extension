@@ -44,8 +44,10 @@ try {
     $archivos = @(
         'manifest.json', 'index.html', 'styles.css', 'background.js',
         'theme-init.js', 'bookmarks-import.js', 'link-check.js', 'deshacer.js',
-        'utilidades.js', 'papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js',
-        'paleta.js', 'importacion.js', 'enlaces.js', 'enfoque.js', 'captura.js',
+        'utilidades.js', 'tema.js', 'apariencia.js', 'cuentas.js',
+        'papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js',
+        'paleta.js', 'importacion.js', 'enlaces.js', 'extensiones.js',
+        'enfoque.js', 'captura.js',
         'app.js', 'README.md',
         'popup.html', 'popup.css', 'popup.js'
     )

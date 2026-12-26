@@ -55,13 +55,43 @@ function comandosDeLaPaleta() {
       tipo: 'Command',
       etiqueta: 'Appearance…',
       palabras: 'apariencia tema color fondo wallpaper',
-      ejecutar: () => abrirPanelDeApariencia(),
+      ejecutar: () => {
+        // El panel (apariencia.js) y el estado del tema (tema.js) son
+        // diferidos: si aún no están, se piden y se abre al llegar.
+        const abrir = () => {
+          if (typeof abrirPanelDeApariencia === 'function') abrirPanelDeApariencia();
+        };
+        if (typeof abrirPanelDeApariencia === 'function') {
+          abrir();
+          return;
+        }
+        if (typeof cargarModuloApariencia === 'function') {
+          void cargarModuloApariencia().then((ok) => {
+            if (ok) abrir();
+          });
+        }
+      },
     },
     {
       tipo: 'Command',
       etiqueta: 'Toggle dark / light',
       palabras: 'tema oscuro claro dark light',
-      ejecutar: () => cambiarDeModo(modoDeTema(apariencia.tema) === 'dark' ? 'light' : 'dark'),
+      ejecutar: () => {
+        const alternar = () => {
+          if (typeof apariencia === 'undefined' || typeof modoDeTema !== 'function') return;
+          if (typeof cambiarDeModo !== 'function') return;
+          cambiarDeModo(modoDeTema(apariencia.tema) === 'dark' ? 'light' : 'dark');
+        };
+        if (typeof cambiarDeModo === 'function') {
+          alternar();
+          return;
+        }
+        if (typeof cargarModuloTema === 'function') {
+          void cargarModuloTema().then((ok) => {
+            if (ok) alternar();
+          });
+        }
+      },
     },
     {
       tipo: 'Command',

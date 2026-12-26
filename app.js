@@ -117,7 +117,7 @@ const estado = {
   indiceSeleccionado: -1,
   tokenBusqueda: 0,
 
-  // Cuentas de Google configuradas por el usuario (ver initCuentasGoogle).
+  // Cuentas de Google configuradas por el usuario (ver cuentas.js, diferido).
   cuentas: [],
 
   // Carpetas que el usuario ha desplegado en el árbol de la columna lateral.
@@ -602,13 +602,14 @@ let inicializado = false;
 const marcasRendimientoInit = [];
 
 /*
- * Carga diferida de módulos por sección (paleta.js, ajustes.js, salud.js,
- * papelera.js, ayudante.js, importación.js, enlaces.js, enfoque.js y
- * captura.js): no se cargan al abrir la pestaña. En idle solo entran los
- * ligeros que se usan sin gesto previo (paleta, enfoque y captura; además
- * ajustes.js si Sync settings está activado); el resto se pide en el primer
- * uso con los bootstrap de abajo. Cada módulo se detecta por una global que
- * define (señal): si ya está (el arnés lo precarga), no se inyecta nada.
+ * Carga diferida de módulos por sección (paleta.js, tema.js, apariencia.js,
+ * cuentas.js, ajustes.js, salud.js, papelera.js, ayudante.js, importacion.js,
+ * enlaces.js, extensiones.js, enfoque.js y captura.js): no se cargan al abrir
+ * la pestaña. En idle solo entran los ligeros que se usan sin gesto previo
+ * (paleta, enfoque, captura, tema y cuentas de Google; además ajustes.js si
+ * Sync settings está activado); el resto se pide en el primer uso con los
+ * bootstrap de abajo. Cada módulo se detecta por una global que define
+ * (señal): si ya está (el arnés lo precarga), no se inyecta nada.
  */
 const promesasModulos = {};
 
@@ -654,10 +655,40 @@ function cargarModuloPaleta() {
     : cargarScriptUnaVez('paleta.js');
 }
 
-function cargarModuloAjustes() {
-  return typeof construirCopiaAjustes === 'function'
+function cargarModuloTema() {
+  return typeof initTheme === 'function'
     ? Promise.resolve(true)
-    : cargarScriptUnaVez('ajustes.js');
+    : cargarScriptUnaVez('tema.js');
+}
+
+function cargarModuloApariencia() {
+  if (typeof abrirPanelDeApariencia === 'function') return Promise.resolve(true);
+  // El panel usa el estado y los validadores de tema.js: primero ese módulo.
+  return cargarModuloTema().then((okTema) => {
+    if (!okTema) return false;
+    return cargarScriptUnaVez('apariencia.js');
+  });
+}
+
+function cargarModuloCuentas() {
+  return typeof initCuentasGoogle === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('cuentas.js');
+}
+
+function cargarModuloExtensiones() {
+  return typeof initExtensiones === 'function'
+    ? Promise.resolve(true)
+    : cargarScriptUnaVez('extensiones.js');
+}
+
+function cargarModuloAjustes() {
+  if (typeof construirCopiaAjustes === 'function') return Promise.resolve(true);
+  // Guardar/aplicar ajustes usa la apariencia y sus validadores (tema.js).
+  return cargarModuloTema().then((okTema) => {
+    if (!okTema) return false;
+    return cargarScriptUnaVez('ajustes.js');
+  });
 }
 
 function cargarModuloSalud() {
@@ -817,6 +848,126 @@ function initCapturaBootstrap() {
     return;
   }
   void esperarModulo('captura.js', 'initPegadoDeEnlaces').then(alCargarCaptura);
+}
+
+/* --- Bootstrap del tema (cabecera): tema.js llega en idle o al primer gesto. */
+function alCargarTema(ok) {
+  if (ok === false || typeof initTheme !== 'function') return;
+  quitarOyentesBootstrap('tema');
+  iniciarModuloUnaVez('tema', initTheme);
+}
+
+function initTemaBootstrap() {
+  if (typeof initTheme === 'function') {
+    alCargarTema();
+    return;
+  }
+  void esperarModulo('tema.js', 'initTheme').then(alCargarTema);
+
+  // Si se pulsa el interruptor antes de que llegue el módulo, se pide y se
+  // aplica la elección cuando cargue (initTheme ya sincronizó el checked).
+  const toggle = document.getElementById('checkbox');
+  escucharBootstrap('tema', toggle, 'change', (e) => {
+    const modo = e && e.target && e.target.checked ? 'dark' : 'light';
+    void cargarModuloTema().then((ok) => {
+      if (ok && typeof cambiarDeModo === 'function') cambiarDeModo(modo);
+    });
+  });
+}
+
+/* --- Bootstrap del panel de Apariencia: el botón de la cabecera espera. */
+function alCargarApariencia(ok) {
+  if (ok === false || typeof initApariencia !== 'function') return;
+  quitarOyentesBootstrap('apariencia');
+  iniciarModuloUnaVez('apariencia', initApariencia);
+}
+
+function initAparienciaBootstrap() {
+  if (typeof initApariencia === 'function') {
+    alCargarApariencia();
+    return;
+  }
+  void esperarModulo('apariencia.js', 'initApariencia').then(alCargarApariencia);
+
+  const boton = document.getElementById('appearance-btn');
+  escucharBootstrap('apariencia', boton, 'click', () => {
+    void cargarModuloApariencia().then((ok) => {
+      if (ok && boton) boton.click();
+    });
+  });
+}
+
+/* --- Bootstrap de cuentas de Google (cuentas.js): en idle o al abrir. */
+function alCargarCuentas(ok) {
+  if (ok === false || typeof initCuentasGoogle !== 'function') return;
+  quitarOyentesBootstrap('cuentas');
+  iniciarModuloUnaVez('cuentas', initCuentasGoogle);
+}
+
+function initCuentasGoogleBootstrap() {
+  if (typeof initCuentasGoogle === 'function') {
+    alCargarCuentas();
+    return;
+  }
+  void esperarModulo('cuentas.js', 'initCuentasGoogle').then(alCargarCuentas);
+
+  // Clic en el avatar antes de que llegue el módulo: se pide y se reenvía.
+  const boton = document.getElementById('google-accounts-btn');
+  escucharBootstrap('cuentas', boton, 'click', () => {
+    void cargarModuloCuentas().then((ok) => {
+      if (ok && boton) boton.click();
+    });
+  });
+}
+
+/* --- Bootstrap de extensiones (extensiones.js): se pide bajo demanda. */
+function alCargarExtensiones(ok) {
+  if (ok === false || typeof initExtensiones !== 'function') return;
+  quitarOyentesBootstrap('extensiones');
+  iniciarModuloUnaVez('extensiones', initExtensiones);
+}
+
+function initExtensionesBootstrap() {
+  if (typeof initExtensiones === 'function') {
+    alCargarExtensiones();
+    return;
+  }
+  void esperarModulo('extensiones.js', 'initExtensiones').then(alCargarExtensiones);
+
+  // Tocar la sección la pide sin esperar a un botón (como enlaces/importación).
+  const zona = document.getElementById('panel-extensiones');
+  if (zona) {
+    escucharBootstrap('extensiones', zona, 'pointerdown', () => void cargarModuloExtensiones());
+    escucharBootstrap('extensiones', zona, 'focusin', () => void cargarModuloExtensiones());
+  }
+
+  const refrescar = document.getElementById('extensions-refresh');
+  escucharBootstrap('extensiones', refrescar, 'click', () => {
+    void cargarModuloExtensiones().then((ok) => {
+      if (ok && refrescar) refrescar.click();
+    });
+  });
+
+  const pagina = document.getElementById('extensions-page');
+  escucharBootstrap('extensiones', pagina, 'click', () => {
+    void cargarModuloExtensiones().then((ok) => {
+      if (ok) abrirEnChrome(URL_PAGINA_EXTENSIONS);
+    });
+  });
+
+  // Buscar en la Chrome Web Store desde el formulario de la sección.
+  const form = document.getElementById('extensions-store-form');
+  if (form) {
+    escucharBootstrap('extensiones', form, 'submit', (e) => {
+      if (e && e.preventDefault) e.preventDefault();
+      const consulta = document.getElementById('extensions-store-query');
+      const q = consulta ? String(consulta.value || '').trim() : '';
+      void cargarModuloExtensiones().then((ok) => {
+        if (!ok) return;
+        abrirUrl(q ? URL_TIENDA + 'search/' + encodeURIComponent(q) : URL_TIENDA);
+      });
+    });
+  }
 }
 
 /* --- Bootstrap de ajustes/sync: los botones esperan a que cargue ajustes.js. */
@@ -1045,13 +1196,15 @@ function initImportacionBootstrap() {
 
 /**
  * En idle (o a los 1,2 s) se cargan SOLO los módulos ligeros que se usan sin
- * un gesto previo: la paleta (Ctrl+K y atajos), enfoque (reloj/Pomodoro) y
- * captura (pegado de enlaces). Los módulos pesados —ajustes, papelera,
- * salud, ayudante, importación y enlaces (~196 KB)— no se piden hasta su
- * primer uso real, mediante los bootstrap de arriba.
+ * un gesto previo: la paleta (Ctrl+K y atajos), enfoque (reloj/Pomodoro),
+ * captura (pegado de enlaces), tema (el tema guardado y el interruptor de la
+ * cabecera) y cuentas de Google (el avatar y su panel). Los módulos pesados
+ * —apariencia (el panel), ajustes, papelera, salud, ayudante, importación,
+ * enlaces y extensiones— no se piden hasta su primer uso real, mediante los
+ * bootstrap de arriba.
  *
  * Excepción: si el permiso opcional `storage` ya está concedido (el usuario
- * activó Sync settings), se carga también ajustes.js (15,8 KB) para aplicar
+ * activó Sync settings), se carga también ajustes.js (16,0 KB) para aplicar
  * los ajustes remotos y pintar el estado de Sync como antes.
  */
 function programarCargaDiferida() {
@@ -1059,6 +1212,8 @@ function programarCargaDiferida() {
     if (typeof abrirPaleta !== 'function') void cargarScriptUnaVez('paleta.js');
     if (typeof initEnfoque !== 'function') void cargarScriptUnaVez('enfoque.js');
     if (typeof initPegadoDeEnlaces !== 'function') void cargarScriptUnaVez('captura.js');
+    if (typeof initTheme !== 'function') void cargarScriptUnaVez('tema.js');
+    if (typeof initCuentasGoogle !== 'function') void cargarScriptUnaVez('cuentas.js');
 
     // Sync activo: comprobar el permiso no pide nada al usuario (contains).
     try {
@@ -1066,7 +1221,7 @@ function programarCargaDiferida() {
         tienePermisosOpcionales({ permissions: ['storage'] })
           .then((concedido) => {
             if (concedido && typeof construirCopiaAjustes !== 'function') {
-              void cargarScriptUnaVez('ajustes.js');
+              void cargarModuloAjustes();
             }
           })
           .catch(() => {});
@@ -1101,8 +1256,8 @@ function init() {
   const pasos = [
     ['regiones vivas', initRegionesVivas],
     ['preferencias de interfaz', initPreferenciasUi],
-    ['tema', initTheme],
-    ['apariencia', initApariencia],
+    ['tema (diferido)', initTemaBootstrap],
+    ['apariencia (diferida)', initAparienciaBootstrap],
     ['botones del ratón', initBotonesRaton],
     ['buscador', initSearch],
     ['búsquedas guardadas', initBuscadorGuardado],
@@ -1123,8 +1278,8 @@ function init() {
     ['deshacer', initDeshacer],
     ['botón atrás', initBackButton],
     ['columna lateral', initSidebar],
-    ['cuentas de Google', initCuentasGoogle],
-    ['extensiones', initExtensiones],
+    ['cuentas de Google (diferidas)', initCuentasGoogleBootstrap],
+    ['extensiones (diferidas)', initExtensionesBootstrap],
     ['importación (diferida)', initImportacionBootstrap],
     ['comprobación de enlaces (diferida)', initComprobacionBootstrap],
     ['eventos de bookmarks', initEscuchaBookmarks],
@@ -1282,860 +1437,13 @@ function pintarVersion() {
   destino.title = `Bookmarks Dashboard ${version}`;
 }
 
-// ---------------------------------------------------------------------- Tema
+// --------------------------------------------------- Tema y apariencia
 /*
- * El interruptor rápido de la cabecera (dark/light) y el panel de apariencia
- * (temas, color de adorno y fondo de pantalla) comparten estado: el objeto
- * `apariencia`. El interruptor NO es otro sistema de tema, es un atajo que
- * cambia el tema por su equivalente de modo, y por eso guarda además el último
- * tema oscuro y el último claro (themeModeDark / themeModeLight).
+ * El estado, los validadores y la aplicación de la apariencia viven en
+ * tema.js (diferido en idle); la UI del panel y la imagen de fondo propia, en
+ * apariencia.js (diferido: se pide al abrir el panel). Aquí quedan los
+ * bootstraps y la carga (cargarModuloTema / cargarModuloApariencia).
  */
-function initTheme() {
-  const toggle = document.getElementById('checkbox');
-
-  leerAparienciaGuardada();
-  aplicarApariencia();
-
-  if (!toggle) return;
-
-  // theme-init.js ya dejó data-theme en el <html> antes del pintado; aquí sólo
-  // se sincroniza el interruptor con el tema que hay puesto.
-  actualizarInterruptorDeTema();
-
-  toggle.addEventListener('change', (e) => {
-    const modo = e.target.checked ? 'dark' : 'light';
-    cambiarDeModo(modo);
-  });
-
-  // Si el usuario nunca eligió manualmente, seguir la preferencia del sistema.
-  const mq = window.matchMedia('(prefers-color-scheme: dark)');
-  const alCambiarPreferencia = (e) => {
-    if (aparienciaLeer(APARIENCIA.claves.tema)) return; // hay elección explícita
-
-    elegirTema(e.matches ? 'dark' : 'light', { delSistema: true });
-    actualizarInterruptorDeTema();
-  };
-
-  if (typeof mq.addEventListener === 'function') mq.addEventListener('change', alCambiarPreferencia);
-  else if (typeof mq.addListener === 'function') mq.addListener(alCambiarPreferencia);
-}
-
-// ------------------------------------------------------------- Apariencia
-
-/*
- * Temas, colores de adorno y fondo de pantalla.
- *
- * theme-init.js es quien tiene las listas válidas y los topes (las necesita él
- * solo para poder pintar el fondo ANTES del primer pintado) y las expone en
- * APARIENCIA_LIMITES. Aquí se lee ese objeto: sin él, app.js sigue funcionando
- * con los dos temas de siempre y sin opción de imagen propia. Así no hay dos
- * listas de opciones que puedan descuadrarse.
- */
-const APARIENCIA_SIN_TEMA_INICIAL = {
-  claves: {
-    tema: 'theme',
-    acento: 'themeAccent',
-    fondo: 'themeWallpaper',
-    imagen: 'themeWallpaperImage',
-    velo: 'themeWallpaperVeil',
-    temaModoOscuro: 'themeModeDark',
-    temaModoClaro: 'themeModeLight',
-  },
-  opciones: { tema: ['dark', 'light'], acento: [], fondo: ['ninguno'] },
-  modo: { dark: 'dark', light: 'light' },
-  topes: {
-    pesoDeFicheroBytes: 2 * 1024 * 1024,
-    caracteresDeImagen: 200000,
-    ladoMaximoAlRecomprimir: 1200,
-    calidadAlRecomprimir: 0.8,
-    veloMinimo: 0.1,
-    veloMaximo: 0.9,
-    veloPorDefecto: 0.55,
-  },
-};
-
-const APARIENCIA = (typeof APARIENCIA_LIMITES === 'object' && APARIENCIA_LIMITES)
-  ? APARIENCIA_LIMITES
-  : APARIENCIA_SIN_TEMA_INICIAL;
-
-/** Nombres legibles (en inglés, como el resto de la interfaz). */
-const NOMBRES_DE_TEMA = {
-  dark: 'Midnight',
-  light: 'Paper',
-  pitch: 'Pitch black',
-  slate: 'Slate',
-  sepia: 'Sepia',
-  forest: 'Forest',
-};
-
-const NOMBRES_DE_ACENTO = {
-  blue: 'Blue',
-  teal: 'Teal',
-  green: 'Green',
-  purple: 'Purple',
-  pink: 'Pink',
-  amber: 'Amber',
-};
-
-const NOMBRES_DE_FONDO = {
-  ninguno: 'No background',
-  wave: 'Wave',
-  aurora: 'Aurora',
-  ember: 'Ember',
-  mesh: 'Mesh',
-  personal: 'Own picture',
-};
-
-const ACENTO_SIN_ACENTO = 'blue';
-
-/** Estado de apariencia: es LO QUE HAY EN PANTALLA, no un inventario guardado. */
-const apariencia = {
-  tema: 'dark',
-  acento: ACENTO_SIN_ACENTO,
-  fondo: 'ninguno',
-  imagen: '',
-  velo: 0.55,
-};
-
-// --- Acceso al almacenamiento, con guarda: sin localStorage la UI sigue vale.
-
-function aparienciaLeer(clave) {
-  try {
-    return localStorage.getItem(clave);
-  } catch (_) {
-    return null;
-  }
-}
-
-/*
- * Memoria de lo que YA está escrito: la última foto dejada en el almacén y la
- * última dejada puesta en la variable --fondo-image del <html>. Sirve para no
- * reescribir dos veces la misma cadena.
- *
- * No es un detalle pequeño: la foto propia puede llegar a 1.500.000 caracteres y
- * el mando de intensidad dispara entre 30 y 60 eventos por segundo de arrastre.
- * Medido en Chrome real: 8,7 ms por evento con foto puesta frente a 0,06 ms sin
- * ella, todo el coste en volver a serializar y guardar la foto entera.
- */
-let ultimaImagenGuardada = null;
-let ultimaImagenAplicada = null;
-
-/** Devuelve false si escribir es imposible (sin almacenamiento o sin cuota). */
-function aparienciaEscribir(clave, valor) {
-  try {
-    localStorage.setItem(clave, String(valor));
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
-function aparienciaQuitar(clave) {
-  // Borrar la foto del almacén invalida la memoria: si no, la próxima vez que la
-  // misma cadena vuelva a estar en el estado se daría por escrita y no se guardaría.
-  // Pasa de verdad al restablecer la apariencia y volver a subir la misma foto.
-  if (APARIENCIA.claves && clave === APARIENCIA.claves.imagen) ultimaImagenGuardada = null;
-  try {
-    if (typeof localStorage.removeItem === 'function') localStorage.removeItem(clave);
-    else localStorage.setItem(clave, '');
-  } catch (_) {
-    /* sin almacenamiento: da igual, el atributo ya se ha quitado del DOM */
-  }
-}
-
-// --- Validación: TODO lo que entra por clave pasa por las listas de theme-init.
-
-function temaValido(clave) {
-  return esOpcionDe('tema', clave);
-}
-
-function acentoValido(clave) {
-  return esOpcionDe('acento', clave);
-}
-
-function fondoValido(clave) {
-  return esOpcionDe('fondo', clave);
-}
-
-function esOpcionDe(familia, valor) {
-  const listas = APARIENCIA.opciones || {};
-  return typeof valor === 'string' && Array.isArray(listas[familia]) && listas[familia].indexOf(valor) !== -1;
-}
-
-function modoDeTema(clave) {
-  const mapa = APARIENCIA.modo || {};
-  return mapa[clave] === 'light' ? 'light' : 'dark';
-}
-
-function nombreDeTema(clave) { return NOMBRES_DE_TEMA[clave] || clave; }
-function nombreDeAcento(clave) { return NOMBRES_DE_ACENTO[clave] || clave; }
-function nombreDeFondo(clave) { return NOMBRES_DE_FONDO[clave] || clave; }
-
-/** La data URL saneada (o cadena vacía si no es una imagen admitida). */
-function imagenSegura(valor) {
-  if (typeof APARIENCIA.sanearImagen !== 'function') return '';
-  const sana = APARIENCIA.sanearImagen(valor);
-  return typeof sana === 'string' ? sana : '';
-}
-
-function veloDeAjuste(valor) {
-  if (typeof APARIENCIA.veloValido !== 'function') return 0.55;
-  const velo = APARIENCIA.veloValido(valor);
-  /*
-   * Se queda en centésimas: el mando de intensidad va de 10 en 10 (fuerza), así
-   * que el velo nunca necesita más precisión. Sin el redondeo, la vuelta de un
-   * valor del slider da colas de coma flotante (1 - 70/100 = 0.30000000000000004)
-   * y entonces lo guardado en localStorage y el --fondo-veil-alpha pintado por
-   * CSSOM no cuadran con lo que se comprueba en las pruebas.
-   */
-  return Math.round(velo * 100) / 100;
-}
-
-// --- Lectura y escritura de lo guardado.
-
-function leerAparienciaGuardada() {
-  const claves = APARIENCIA.claves;
-
-  const temaGuardado = aparienciaLeer(claves.tema);
-  apariencia.tema = temaValido(temaGuardado) ? temaGuardado : 'dark';
-
-  const acentoGuardado = aparienciaLeer(claves.acento);
-  apariencia.acento = acentoValido(acentoGuardado) ? acentoGuardado : ACENTO_SIN_ACENTO;
-
-  // La imagen se sanea SIEMPRE al recuperar: quien escriba a mano en
-  // localStorage tampoco se salta la lista blanca de imágenes.
-  apariencia.imagen = imagenSegura(aparienciaLeer(claves.imagen));
-
-  // Lo leído viene del almacén, así que ya está escrito ahí: la memoria arranca
-  // diciéndolo, y el primer guardado no vuelve a escribir 1.500.000 de caracteres.
-  ultimaImagenGuardada = apariencia.imagen || null;
-
-  const fondoGuardado = aparienciaLeer(claves.fondo);
-  apariencia.fondo = fondoValido(fondoGuardado) && fondoGuardado !== 'ninguno' ? fondoGuardado : 'ninguno';
-  if (apariencia.fondo === 'personal' && !apariencia.imagen) apariencia.fondo = 'ninguno';
-
-  apariencia.velo = veloDeAjuste(aparienciaLeer(claves.velo));
-}
-
-/**
- * Escribe el estado actual. Devuelve false si la imagen no cabía en el almacén.
- *
- * La foto NO se reescribe si ya está guardada tal cual (vease la memoria de
- * arriba): es lo que costaba 8,7 ms en cada evento del arrastre del mando de
- * intensidad.
- */
-function guardarApariencia() {
-  const claves = APARIENCIA.claves;
-  const topes = APARIENCIA.topes || {};
-
-  // `tema` es la clave de siempre: no se borra ni se le cambia el formato.
-  aparienciaEscribir(claves.tema, apariencia.tema);
-  aparienciaEscribir(claves.acento, apariencia.acento);
-  aparienciaEscribir(claves.velo, String(apariencia.velo));
-
-  let cupo = true;
-  if (apariencia.fondo === 'ninguno') {
-    aparienciaQuitar(claves.fondo);
-    aparienciaQuitar(claves.imagen);
-  } else {
-    aparienciaEscribir(claves.fondo, apariencia.fondo);
-    if (apariencia.fondo === 'personal') {
-      // Techo extra aquí, además del regex: la data URL entra justita en el
-      // techo de la hoja de caracteres y localStorage ronda 5 MB por origen.
-      const largo = (apariencia.imagen || '').length;
-      const tope = topes.caracteresDeImagen || 0;
-      const yaEscrita = !!apariencia.imagen && apariencia.imagen === ultimaImagenGuardada;
-      if (!apariencia.imagen || largo > tope) {
-        cupo = false;
-      } else if (!yaEscrita && !aparienciaEscribir(claves.imagen, apariencia.imagen)) {
-        cupo = false;
-      }
-      if (cupo) ultimaImagenGuardada = apariencia.imagen;
-      if (!cupo) {
-        aparienciaQuitar(claves.imagen);
-        aparienciaQuitar(claves.fondo);
-      }
-    } else {
-      aparienciaQuitar(claves.imagen);
-    }
-  }
-
-  // El interruptor de la cabecera necesita saber a qué tema volver en cada modo.
-  const ultimoDelModo = modoDeTema(apariencia.tema) === 'dark' ? claves.temaModoOscuro : claves.temaModoClaro;
-  aparienciaEscribir(ultimoDelModo, apariencia.tema);
-
-  if (typeof programarSyncAjustes === 'function') programarSyncAjustes();
-  return cupo;
-}
-
-/** Aplica el estado en el <html> (atributos y variables, todo por CSSOM). */
-function aplicarApariencia() {
-  const raiz = document.documentElement;
-  if (!raiz) return;
-
-  raiz.setAttribute('data-theme', apariencia.tema);
-
-  if (acentoValido(apariencia.acento)) raiz.setAttribute('data-accent', apariencia.acento);
-  else raiz.removeAttribute('data-accent');
-
-  if (apariencia.fondo === 'ninguno' || !fondoValido(apariencia.fondo)) {
-    raiz.removeAttribute('data-fondo');
-    if (ultimaImagenAplicada !== null) {
-      raiz.style.removeProperty('--fondo-image');
-      ultimaImagenAplicada = null;
-    }
-    raiz.style.removeProperty('--fondo-veil-alpha');
-    return;
-  }
-
-  raiz.setAttribute('data-fondo', apariencia.fondo);
-
-  // La imagen propia se escribe por CSSOM: la CSP no permite style="…" en el
-  // HTML ni <style> inline, y JSON.stringify deja el url("…") sin poder colar
-  // otra propiedad (la URL ya viene validada por la lista blanca de imágenes).
-  if (apariencia.fondo === 'personal' && imagenSegura(apariencia.imagen)) {
-    // Con la foto puesta, el mando de intensidad vuelve a pasar por aquí decenas
-    // de veces por segundo: si la variable ya tiene ESA imagen, no se vuelve a
-    // serializar ni a escribir (son hasta 1.500.000 caracteres por pasada).
-    if (apariencia.imagen !== ultimaImagenAplicada) {
-      raiz.style.setProperty('--fondo-image', 'url(' + JSON.stringify(apariencia.imagen) + ')');
-      ultimaImagenAplicada = apariencia.imagen;
-    }
-  } else if (ultimaImagenAplicada !== null) {
-    // Cambiar de la imagen propia a un preset: sin quitar la variable en línea,
-    // la regla del preset no puede con ella y el fondo viejo se quedaría puesto.
-    raiz.style.removeProperty('--fondo-image');
-    ultimaImagenAplicada = null;
-  }
-
-  raiz.style.setProperty('--fondo-veil-alpha', String(apariencia.velo));
-}
-
-function actualizarInterruptorDeTema() {
-  const toggle = document.getElementById('checkbox');
-  if (!toggle) return;
-  toggle.checked = modoDeTema(apariencia.tema) === 'dark';
-}
-
-/** Elige tema y lo deja como tema del modo que corresponda. */
-function elegirTema(clave, opcionesParticulares = {}) {
-  if (!temaValido(clave)) return false;
-  apariencia.tema = clave;
-
-  const claves = APARIENCIA.claves;
-  if (!opcionesParticulares.delSistema) {
-    // El usuario tocó un tema concreto: ese pasa a ser el de su modo, y así el
-    // interruptor rápido de la cabecera puede volver a él más tarde.
-    const claveDelModo = modoDeTema(clave) === 'dark' ? claves.temaModoOscuro : claves.temaModoClaro;
-    aparienciaEscribir(claveDelModo, clave);
-  }
-
-  aplicarApariencia();
-  guardarApariencia();
-  actualizarInterruptorDeTema();
-  pintarControlesDeApariencia();
-  return true;
-}
-
-/** Atajo del interruptor: oscuro/claro sin cambiar el resto de la apariencia. */
-function cambiarDeModo(modo) {
-  const claves = APARIENCIA.claves;
-  const guardadoDelModo = aparienciaLeer(modo === 'dark' ? claves.temaModoOscuro : claves.temaModoClaro);
-  const destino = temaValido(guardadoDelModo) && modoDeTema(guardadoDelModo) === modo
-    ? guardadoDelModo
-    : modo;
-
-  return elegirTema(temaValido(destino) ? destino : (modo === 'dark' ? 'dark' : 'light'));
-}
-
-// ---------------------------------------------------- Panel de la apariencia
-
-// Última pulsación: al cerrar el diálogo el foco tiene que volver al botón de
-// la cabecera (lo contrario dejaría el foco en un elemento oculto).
-let ultimoFocoDelPanelDeApariencia = null;
-
-function abrirPanelDeApariencia() {
-  const modal = document.getElementById('appearance-modal');
-  if (!modal) return;
-
-  pintarControlesDeApariencia();
-  // El modal incluye Export/Import/Sync settings (ajustes.js, ~16 KB): se
-  // pide al abrir el panel, no en el arranque. Al llegar corren initAjustes e
-  // initSincronizacion, que pintan el estado real del botón Sync.
-  if (typeof cargarModuloAjustes === 'function') void cargarModuloAjustes();
-  modal.classList.remove('is-hidden');
-  aislarFondo();
-
-  const boton = document.getElementById('appearance-btn');
-  if (boton) {
-    boton.setAttribute('aria-expanded', 'true');
-    ultimoFocoDelPanelDeApariencia = boton;
-  }
-
-  // El foco entra en el diálogo (y Escape lo devuelve de donde venía).
-  const cerrar = document.getElementById('appearance-modal-cerrar');
-  if (cerrar && typeof cerrar.focus === 'function') cerrar.focus();
-}
-
-function cerrarPanelDeApariencia() {
-  const modal = document.getElementById('appearance-modal');
-  if (!modal) return;
-
-  modal.classList.add('is-hidden');
-  aislarFondo();
-
-  const boton = document.getElementById('appearance-btn');
-  if (boton) boton.setAttribute('aria-expanded', 'false');
-
-  if (ultimoFocoDelPanelDeApariencia && typeof ultimoFocoDelPanelDeApariencia.focus === 'function') {
-    ultimoFocoDelPanelDeApariencia.focus();
-  }
-  ultimoFocoDelPanelDeApariencia = null;
-}
-
-function panelDeAparienciaAbierto() {
-  const modal = document.getElementById('appearance-modal');
-  return !!modal && !modal.classList.contains('is-hidden');
-}
-
-function avisoDeApariencia(mensaje, esError) {
-  const aviso = document.getElementById('appearance-aviso');
-  if (!aviso) return;
-
-  if (!mensaje) {
-    aviso.classList.add('is-hidden');
-    aviso.textContent = '';
-    return;
-  }
-
-  aviso.classList.remove('is-hidden');
-  aviso.classList.toggle('is-error', !!esError);
-  aviso.textContent = String(mensaje);
-}
-
-/** Etiqueta de estado del diálogo: tema, acento y fondo de una ojeada. */
-function etiquetaDeApariencia() {
-  const fondo = nombreDeFondo(apariencia.fondo);
-  return `${nombreDeTema(apariencia.tema)} · ${nombreDeAcento(apariencia.acento)} · ${fondo}`;
-}
-
-/** Pinta las tres hileras de opciones y el estado de los mandos. */
-function pintarControlesDeApariencia() {
-  const subTitulo = document.getElementById('appearance-modal-sub');
-  if (subTitulo) subTitulo.textContent = etiquetaDeApariencia();
-
-  pintarOpcionesDeTema();
-  pintarOpcionesDeAcento();
-  pintarOpcionesDeFondo();
-  pintarMandoDeVelo();
-}
-
-/*
- * Las tres hileras de opciones se MONTAN una vez y después se actualizan en sitio
- * (aria-pressed y los tokens de las muestras). Reconstruirlas en cada clic tenía
- * dos costes: 12,8 ms por clic de tema medidos en Chrome, y el foco perdido — al
- * sustituir el botón pulsado por otro nuevo, document.activeElement se quedaba
- * en <body> dentro de un diálogo con aria-modal, de modo que quien navega con
- * teclado perdía el sitio.
- *
- * `rejillasMontadas` guarda los botones ya montados por caja. Si cambia la lista
- * de opciones se vuelve a montar: sólo pasa al subir o quitar una foto (la opción
- * "own picture" aparece y desaparece), no al elegir tema, acento o fondo.
- */
-const rejillasMontadas = Object.create(null);
-
-function montarRejilla(id, claves, montar, refrescar) {
-  const caja = document.getElementById(id);
-  if (!caja) return;
-
-  const firma = claves.join('|');
-  const montada = rejillasMontadas[id];
-  if (montada && montada.firma === firma) {
-    montada.botones.forEach((boton, i) => refrescar(boton, claves[i]));
-    return;
-  }
-
-  const botones = claves.map((clave) => {
-    const boton = montar(clave);
-    refrescar(boton, clave);
-    return boton;
-  });
-  caja.replaceChildren(...botones);
-  rejillasMontadas[id] = { firma, botones };
-}
-
-function pintarOpcionesDeTema() {
-  const lista = (APARIENCIA.opciones || {}).tema || [];
-
-  montarRejilla('ap-temas', lista, (clave) => {
-    const boton = crearElemento('button', 'ap-opcion');
-    boton.type = 'button';
-    const muestra = crearElemento('div', 'ap-muestra');
-    muestra.appendChild(crearElemento('div', 'ap-muestra-panel'));
-    muestra.appendChild(crearElemento('div', 'ap-muestra-acento'));
-    boton.appendChild(muestra);
-    boton.appendChild(crearElemento('span', 'ap-nombre', nombreDeTema(clave)));
-    boton.addEventListener('click', () => {
-      elegirTema(clave);
-    });
-    return boton;
-  }, (boton, clave) => {
-    // El botón lleva SUS tokens (data-theme y data-accent: son los selectores de
-    // la hoja). Así la muestra se pinta con los colores del tema que se está
-    // ofreciendo y el resto del panel sigue con los colores de verdad.
-    boton.setAttribute('data-theme', clave);
-    if (acentoValido(apariencia.acento)) boton.setAttribute('data-accent', apariencia.acento);
-    else boton.removeAttribute('data-accent');
-    boton.setAttribute('aria-pressed', clave === apariencia.tema ? 'true' : 'false');
-    boton.setAttribute('aria-label', `Use ${nombreDeTema(clave)} theme`);
-  });
-}
-
-function pintarOpcionesDeAcento() {
-  const lista = (APARIENCIA.opciones || {}).acento || [];
-
-  montarRejilla('ap-acentos', lista, (clave) => {
-    const boton = crearElemento('button', 'ap-opcion');
-    boton.type = 'button';
-    boton.appendChild(crearElemento('span', 'ap-muestra-acento'));
-    boton.appendChild(crearElemento('span', 'ap-nombre', nombreDeAcento(clave)));
-    boton.addEventListener('click', () => {
-      if (!acentoValido(clave)) return;
-      apariencia.acento = clave;
-      aplicarApariencia();
-      guardarApariencia();
-      pintarControlesDeApariencia();
-    });
-    return boton;
-  }, (boton, clave) => {
-    // Mismo truco que con los temas: el color del botón sale del propio token de
-    // acento, y para que en tema claro se vea su par oscuro lleva también el tema
-    // activo (los pares claros viven en [data-theme="…"][data-accent="…"]).
-    boton.setAttribute('data-accent', clave);
-    boton.setAttribute('data-theme', apariencia.tema);
-    boton.setAttribute('aria-pressed', clave === apariencia.acento ? 'true' : 'false');
-    boton.setAttribute('aria-label', `Use ${nombreDeAcento(clave)} accent`);
-  });
-}
-
-function pintarOpcionesDeFondo() {
-  const presets = ((APARIENCIA.opciones || {}).fondo || []).filter((clave) => clave !== 'personal');
-  // La opción "own picture" sólo existe si hay imagen guardada (o en esta
-  // sesión): sin imagen no hay nada que elegir, y el sitio de subirla es el
-  // campo de fichero de más abajo.
-  if (apariencia.imagen) presets.push('personal');
-
-  montarRejilla('ap-fondos', presets, (clave) => {
-    const boton = crearElemento('button', 'ap-opcion');
-    boton.type = 'button';
-    const muestra = crearElemento('span', 'ap-muestra-fondo');
-    muestra.setAttribute('data-muestra', clave);
-    boton.appendChild(muestra);
-    boton.appendChild(crearElemento('span', 'ap-nombre', nombreDeFondo(clave)));
-    boton.addEventListener('click', () => {
-      if (!fondoValido(clave)) return;
-      elegirFondo(clave);
-    });
-    return boton;
-  }, (boton, clave) => {
-    // El botón de la opción lleva puesto SU atributo de fondo: la hoja pinta con
-    // él el degradado del preset y la muestra es ése, no un color suelto.
-    boton.setAttribute('data-fondo', clave);
-    boton.setAttribute('aria-pressed', clave === apariencia.fondo ? 'true' : 'false');
-    boton.setAttribute('aria-label', `Use ${nombreDeFondo(clave)} background`);
-
-    if (clave === 'personal') {
-      // La muestra de la foto propia tampoco puede heredar el fondo de verdad
-      // (si hubiera un preset puesto): se escribe SU token, con la imagen ya
-      // saneada por la lista blanca. La CSP deja fijar la propiedad por CSSOM.
-      const foto = imagenSegura(apariencia.imagen);
-      if (foto && typeof boton.style.setProperty === 'function') {
-        boton.style.setProperty('--fondo-image', 'url(' + JSON.stringify(foto) + ')');
-      }
-    }
-  });
-}
-
-function elegirFondo(clave) {
-  if (!fondoValido(clave)) return false;
-
-  if (clave === 'personal' && !imagenSegura(apariencia.imagen)) return false;
-
-  apariencia.fondo = clave;
-  aplicarApariencia();
-  const cupo = guardarApariencia();
-  if (!cupo) {
-    apariencia.fondo = 'ninguno';
-    apariencia.imagen = '';
-    aplicarApariencia();
-    guardarApariencia();
-    avisoDeApariencia('That picture is too heavy to keep on this computer. Try a smaller one.', true);
-  } else {
-    avisoDeApariencia('');
-  }
-
-  pintarControlesDeApariencia();
-  return cupo;
-}
-
-/** El mando de intensidad: cuanta más fuerza, menos velo encima del dibujo. */
-function pintarMandoDeVelo() {
-  const fila = document.getElementById('appearance-vela-fila');
-  const mando = document.getElementById('appearance-vela');
-  const valor = document.getElementById('appearance-vela-valor');
-  const topes = APARIENCIA.topes || {};
-
-  const hayFondo = apariencia.fondo !== 'ninguno';
-  if (fila) fila.classList.toggle('is-hidden', !hayFondo);
-  if (!mando) return;
-
-  // El rango del HTML (10..90) es la FUERZA que ve el usuario; lo que se guarda
-  // es la opacidad del velo, que es su vuelta. Los topes los pone la lista
-  // compartida con theme-init.js (veloMinimo 0.1 y veloMaximo 0.9 dan 10 y 90).
-  const minimo = Number(topes.veloMinimo);
-  const maximo = Number(topes.veloMaximo);
-  if (Number.isFinite(minimo)) mando.min = String(Math.round((1 - maximo) * 100));
-  if (Number.isFinite(maximo)) mando.max = String(Math.round((1 - minimo) * 100));
-
-  const fuerza = Math.round((1 - apariencia.velo) * 100);
-  mando.value = String(fuerza);
-  if (valor) valor.textContent = `${fuerza}%`;
-  if (mando.setAttribute) mando.setAttribute('aria-valuetext', `Background strength ${fuerza}%`);
-}
-
-// -------------------------------------------------- Imagen de fondo propia
-
-/** Lee el fichero como data URL (solo con el lector nativo del navegador). */
-function leerFicheroComoDataURL(fichero) {
-  return new Promise((resolver) => {
-    if (typeof FileReader !== 'function') {
-      resolver('');
-      return;
-    }
-    try {
-      const lector = new FileReader();
-      lector.onload = () => resolver(typeof lector.result === 'string' ? lector.result : '');
-      lector.onerror = () => resolver('');
-      lector.readAsDataURL(fichero);
-    } catch (_) {
-      resolver('');
-    }
-  });
-}
-
-/*
- * Recomprimir con canvas: baja la foto a 1920 px y la pasa a JPEG. Es MEJORA
- * de rendimiento y de cuota (una foto de móvil de 4 MB no cabe en localStorage),
- * no un arreglo. Por eso la guarda: sin canvas (o sin cargador de imagen) se
- * deja la data URL de entrada y arriba decide si cabe.
- */
-function recomprimirImagenDeFondo(dataUrl) {
-  return new Promise((resolver) => {
-    const topes = APARIENCIA.topes || {};
-    try {
-      if (typeof Image !== 'function') {
-        resolver('');
-        return;
-      }
-      if (typeof document.createElement !== 'function') {
-        resolver('');
-        return;
-      }
-      // Sin canvas (arnés, navegadores muy limitados): se deja la entrada y
-      // arriba se comprueba si cabe en el almacén.
-      if (typeof document.createElement('canvas').getContext !== 'function') {
-        resolver('');
-        return;
-      }
-
-      const imagen = new Image();
-      imagen.onload = () => {
-        try {
-          const ancho = Number(imagen.naturalWidth) || Number(imagen.width) || 0;
-          const alto = Number(imagen.naturalHeight) || Number(imagen.height) || 0;
-          if (ancho <= 0 || alto <= 0) {
-            resolver('');
-            return;
-          }
-
-          const lado = Number(topes.ladoMaximoAlRecomprimir) || 1920;
-          const factor = Math.min(1, lado / Math.max(ancho, alto));
-          const lienzo = document.createElement('canvas');
-          lienzo.width = Math.max(1, Math.round(ancho * factor));
-          lienzo.height = Math.max(1, Math.round(alto * factor));
-
-          const contexto = lienzo.getContext('2d');
-          if (!contexto || typeof lienzo.toDataURL !== 'function') {
-            resolver('');
-            return;
-          }
-
-          contexto.drawImage(imagen, 0, 0, lienzo.width, lienzo.height);
-          const recortada = lienzo.toDataURL('image/jpeg', topes.calidadAlRecomprimir);
-          const sirve = typeof recortada === 'string' && recortada.length < dataUrl.length && /^data:image\/jpeg;base64,/.test(recortada);
-          resolver(sirve ? recortada : '');
-        } catch (_) {
-          resolver('');
-        }
-      };
-      imagen.onerror = () => resolver('');
-      imagen.src = dataUrl;
-    } catch (_) {
-      resolver('');
-    }
-  });
-}
-
-/*
- * Carrera de ficheros: si se eligen dos fotos casi a la vez, la lectura de la
- * primera (más lenta, más grande) puede terminar después y pisar la segunda. Cada
- * intento se queda con un turno; los turnos viejos se retiran sin tocar nada
- * —ni el estado, ni el almacén, ni la pantalla.
- */
-let turnoDeFoto = 0;
-
-/** Acepta la subida del usuario y deja el fondo puesto (con avisos claros). */
-async function recibirFicheroDeFondo(fichero) {
-  const topes = APARIENCIA.topes || {};
-  const turno = ++turnoDeFoto;
-
-  if (!fichero) {
-    avisoDeApariencia('No picture was chosen.', true);
-    return false;
-  }
-
-  const tipo = String(fichero.type || '');
-  if (!/^(?:image\/(?:png|jpeg|jpg|webp))$/.test(tipo)) {
-    avisoDeApariencia('Only PNG, JPEG and WebP pictures work as a background.', true);
-    return false;
-  }
-
-  const topeDePeso = Number(topes.pesoDeFicheroBytes) || 0;
-  if (topeDePeso && Number(fichero.size) > topeDePeso) {
-    avisoDeApariencia(`That picture is too heavy (${Math.round(topeDePeso / (1024 * 1024))} MB at most).`, true);
-    return false;
-  }
-
-  const bruto = await leerFicheroComoDataURL(fichero);
-  if (turno !== turnoDeFoto) return false; // ya hay otra foto elegida después
-  if (!bruto) {
-    avisoDeApariencia('That picture could not be read.', true);
-    return false;
-  }
-
-  const optimizada = await recomprimirImagenDeFondo(bruto);
-  if (turno !== turnoDeFoto) return false;
-  const sana = imagenSegura(optimizada || bruto);
-  if (!sana) {
-    avisoDeApariencia('That picture is too heavy to keep on this computer. Try a smaller one.', true);
-    return false;
-  }
-
-  // Todo sano: la copia entra en el almacén y el fondo se pone en pantalla.
-  const cupo = aparienciaEscribir(APARIENCIA.claves.imagen, sana);
-  const topeDeCaracteres = Number(topes.caracteresDeImagen) || 0;
-  if (!cupo || sana.length > topeDeCaracteres) {
-    aparienciaQuitar(APARIENCIA.claves.imagen);
-    avisoDeApariencia('That picture is too heavy to keep on this computer. Try a smaller one.', true);
-    return false;
-  }
-
-  apariencia.imagen = sana;
-  ultimaImagenGuardada = sana; // ya está escrita: guardarApariencia no la repite
-  avisoDeApariencia('');
-  elegirFondo('personal');
-  return true;
-}
-
-function quitarFondoDePantalla() {
-  apariencia.fondo = 'ninguno';
-  apariencia.imagen = '';
-  aparienciaQuitar(APARIENCIA.claves.imagen);
-  aparienciaQuitar(APARIENCIA.claves.fondo);
-  aplicarApariencia();
-  guardarApariencia();
-  avisoDeApariencia('');
-  pintarControlesDeApariencia();
-}
-
-function restablecerApariencia() {
-  const claves = APARIENCIA.claves;
-
-  /*
-   * Las teclas nuevas se borran todas (acento, fondo, imagen, velo y los temas
-   * de modo del interruptor). `theme` es la del tema de toda la vida: en vez de
-   * borrarla se vuelve a escribir con su valor de siempre, que es el formato que
-   * ya sabía leer lo que estaba fuera de este bloque de apariencia.
-   */
-  Object.values(claves).forEach((clave) => {
-    if (clave !== claves.tema) aparienciaQuitar(clave);
-  });
-  aparienciaEscribir(claves.tema, 'dark');
-
-  apariencia.tema = 'dark';
-  apariencia.acento = ACENTO_SIN_ACENTO;
-  apariencia.fondo = 'ninguno';
-  apariencia.imagen = '';
-  apariencia.velo = (APARIENCIA.topes || {}).veloPorDefecto || 0.55;
-
-  aplicarApariencia();
-  actualizarInterruptorDeTema();
-  avisoDeApariencia('Appearance restored to the default theme.');
-  pintarControlesDeApariencia();
-}
-
-function initApariencia() {
-  const boton = document.getElementById('appearance-btn');
-  const modal = document.getElementById('appearance-modal');
-  if (!boton || !modal) return;
-
-  boton.addEventListener('click', () => {
-    if (panelDeAparienciaAbierto()) cerrarPanelDeApariencia();
-    else abrirPanelDeApariencia();
-  });
-
-  cablearDialogo(modal, {
-    alCerrar: cerrarPanelDeApariencia,
-    cerrarIds: ['appearance-modal-cerrar'],
-    estaAbierto: panelDeAparienciaAbierto,
-    fondoCierra: false,
-  });
-
-  const mandoDeVelo = document.getElementById('appearance-vela');
-  if (mandoDeVelo) {
-    mandoDeVelo.addEventListener('input', () => {
-      const fuerza = Number(mandoDeVelo.value);
-      if (!Number.isFinite(fuerza)) return;
-      // La fuerza es lo que ve el usuario (de 10 en 10); lo guardado es la
-      // opacidad del velo, que es su vuelta. Se resta en enteros antes de dividir
-      // para no arrastrar colas de coma flotante (70 -> 30 -> 0.3).
-      apariencia.velo = veloDeAjuste((100 - fuerza) / 100);
-      aplicarApariencia();
-      guardarApariencia();
-      pintarMandoDeVelo();
-    });
-  }
-
-  const campoDeFichero = document.getElementById('appearance-file');
-  if (campoDeFichero) {
-    campoDeFichero.addEventListener('change', (e) => {
-      const fichero = e.target && e.target.files ? e.target.files[0] : null;
-      void recibirFicheroDeFondo(fichero).then(() => {
-        // El campo se vacía a sí mismo: volver a subir la MISMA foto sirve.
-        if (e.target && typeof e.target.value === 'string') e.target.value = '';
-      });
-    });
-  }
-
-  const quitar = document.getElementById('appearance-quitar');
-  if (quitar) quitar.addEventListener('click', quitarFondoDePantalla);
-
-  const restablecer = document.getElementById('appearance-restablecer');
-  if (restablecer) restablecer.addEventListener('click', restablecerApariencia);
-  // Los controles del modal (temas, acentos, fondos, velo) se montan al abrirlo
-  // (abrirPanelDeApariencia → pintarControlesDeApariencia): no hace falta
-  // construirlos en el arranque para un diálogo que aún está oculto.
-}
 
 // ---------------------------------------------------------------- Bookmarks
 
@@ -5031,428 +4339,16 @@ function initPanelesDeLaColumna() {
 
 // ------------------------------------- Cuentas y aplicaciones de Google
 
-/*
- * Chrome enseña su selector de cuenta en la esquina superior derecha de la
- * página nueva, pero es INTERFAZ DEL NAVEGADOR: la dibuja el WebUI interno de
- * chrome://newtab. Una extensión que reemplaza la NTP no puede dibujarla, y no
- * existe ninguna API pública que devuelva la lista de cuentas del perfil.
- *
- * `chrome.identity.getProfileUserInfo()` sí existe, pero exige el permiso
- * "identity.email", sólo devuelve la cuenta PRINCIPAL y ni siquiera da el
- * avatar. Además, una cuenta secundaria no se puede ni detectar.
- *
- * Lo que sí se puede -y es lo que hace este panel- es:
- *   1) Que el usuario configure sus cuentas (con su correo, para que los
- *      enlaces apunten a la cuenta correcta aunque se reordene el inicio de
- *      sesión en el navegador).
- *   2) Abrir cada aplicación de Google con la cuenta seleccionada.
- *
- * Formas que acepta Google para elegir cuenta:
- *   - "/u/N/"   (ruta): Gmail, Drive, Calendar, Photos. N es el índice de la
- *     cuenta: 0 para la primera con la que se inició sesión.
- *   - "?authuser=X" (query): el resto. X admite un índice o un CORREO, y el
- *     correo es más robusto porque no cambia si el orden de las cuentas cambia.
- */
+/* Cuentas y aplicaciones de Google: ver cuentas.js (diferido en idle). */
 
-const CLAVE_CUENTAS = 'googleCuentas';
-const CUENTAS_MAX = 6;
-
-const APLICACIONES_GOOGLE = [
-  { id: 'gmail', nombre: 'Gmail', base: 'https://mail.google.com/', ruta: 'mail/u/{n}/', color: '#ea4335', icono: 'gmail' },
-  { id: 'drive', nombre: 'Drive', base: 'https://drive.google.com/', ruta: 'drive/u/{n}/', color: '#4285f4', icono: 'drive' },
-  { id: 'calendar', nombre: 'Calendar', base: 'https://calendar.google.com/', ruta: 'calendar/u/{n}/', color: '#4285f4', icono: 'calendar' },
-  { id: 'photos', nombre: 'Photos', base: 'https://photos.google.com/', ruta: 'u/{n}/', color: '#fbbc04', icono: 'photos' },
-  { id: 'chat', nombre: 'Chat', base: 'https://chat.google.com/', color: '#34a853', icono: 'chat' },
-  { id: 'meet', nombre: 'Meet', base: 'https://meet.google.com/', color: '#00832d', icono: 'meet' },
-  { id: 'keep', nombre: 'Keep', base: 'https://keep.google.com/', color: '#f4b400', icono: 'keep' },
-  { id: 'tasks', nombre: 'Tasks', base: 'https://tasks.google.com/', color: '#4285f4', icono: 'tasks' },
-  { id: 'contacts', nombre: 'Contacts', base: 'https://contacts.google.com/', color: '#4285f4', icono: 'contacts' },
-  { id: 'maps', nombre: 'Maps', base: 'https://maps.google.com/', color: '#34a853', icono: 'maps' },
-  { id: 'youtube', nombre: 'YouTube', base: 'https://www.youtube.com/', color: '#ff0000', icono: 'youtube' },
-  { id: 'classroom', nombre: 'Classroom', base: 'https://classroom.google.com/', color: '#0f9d58', icono: 'classroom' },
-  { id: 'translate', nombre: 'Translate', base: 'https://translate.google.com/', color: '#4285f4', icono: 'translate' },
-  { id: 'news', nombre: 'News', base: 'https://news.google.com/', color: '#4285f4', icono: 'news' },
-  { id: 'books', nombre: 'Books', base: 'https://books.google.com/', color: '#4285f4', icono: 'books' },
-  { id: 'cloud', nombre: 'Cloud', base: 'https://console.cloud.google.com/', color: '#4285f4', icono: 'cloud' },
-];
-
-/* Iconos de trazo, viewBox 0 0 24 24. */
-const ICONOS_APP = {
-  gmail: 'M3 5h18v14H3V5zM3 5l9 7 9-7',
-  drive: 'M12 3 22 20H2L12 3zM7.5 11.5h9',
-  calendar: 'M5 5h14v15H5V5zM5 10h14M9 3v4M15 3v4',
-  photos: 'M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11zM9.5 10a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0z',
-  chat: 'M4 4h16v11H10l-6 4V4z',
-  meet: 'M3 6h12v12H3V6zM15 10l6-3v10l-6-3z',
-  keep: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9V16h7v-2.1A6 6 0 0 0 12 3z',
-  tasks: 'M4 12.5l5 5L20 6.5M4 20h16',
-  contacts: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
-  maps: 'M12 22s7-7.1 7-12a7 7 0 1 0-14 0c0 4.9 7 12 7 12zM9.5 10a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0z',
-  youtube: 'M21 8s-.2-1.4-.8-2c-.8-.8-1.6-.8-2-.9C16 5 12 5 12 5s-4 0-6.2.1c-.4.1-1.2.1-2 .9-.6.6-.8 2-.8 2S3 9.5 3 11v2c0 1.5.2 3 .2 3s.2 1.4.8 2c.8.8 1.8.8 2.2.9 1.6.1 6.2.1 6.2.1s4 0 6.2-.1c.4-.1 1.2-.1 2-.9.6-.6.8-2 .8-2s.2-1.5.2-3v-2c0-1.5-.2-3-.2-3zM10 9l5 3-5 3V9z',
-  classroom: 'M12 4 2 9l10 5 10-5-10-5zM6 11.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5',
-  translate: 'M3 6h9M7.5 4v2M6 6c0 4-2 7-4 8M9 6c0 3 .8 5 2.5 6M13 21l4-10 4 10M15 17h4',
-  news: 'M4 4h13v16H4V4zM17 8h3v9a2 2 0 0 1-3 0zM7 8h7M7 12h7M7 16h4',
-  books: 'M4 5h6a3 3 0 0 1 3 3v12a3 3 0 0 0-3-2H4V5zM20 5h-4a3 3 0 0 0-3 3v12a3 3 0 0 1 3-2h4V5z',
-  cloud: 'M7 18a4.5 4.5 0 0 1 .5-9A6 6 0 0 1 18 10.5 3.8 3.8 0 0 1 17.5 18H7z',
-};
-
-/** Icono SVG de una aplicación, con el color de marca. */
-function iconoApp(clave, color, size = 20) {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', color);
-  svg.setAttribute('stroke-width', '1.7');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-
-  const path = document.createElementNS(SVG_NS, 'path');
-  path.setAttribute('d', ICONOS_APP[clave] || 'M4 4h16v16H4z');
-  svg.appendChild(path);
-  return svg;
-}
-
-/** Cuentas por defecto: una ranura, con el índice 0 de Google. */
-function cuentasPorDefecto() {
-  return [{ id: 'c0', etiqueta: 'Account 1', email: '', indice: 0, activa: true }];
-}
-
-function cargarCuentas() {
-  let guardadas = null;
-  try {
-    const bruto = localStorage.getItem(CLAVE_CUENTAS);
-    if (bruto) guardadas = JSON.parse(bruto);
-  } catch (_) {
-    // localStorage puede no estar disponible; se usan las cuentas por defecto.
-  }
-
-  if (!Array.isArray(guardadas) || guardadas.length === 0) return cuentasPorDefecto();
-
-  const validas = guardadas
-    .filter((c) => c && typeof c === 'object')
-    .slice(0, CUENTAS_MAX)
-    .map((c, i) => ({
-      id: typeof c.id === 'string' ? c.id : `c${i}`,
-      etiqueta:
-        typeof c.etiqueta === 'string' && c.etiqueta.trim() ? c.etiqueta.trim() : `Account ${i + 1}`,
-      email: typeof c.email === 'string' ? c.email.trim() : '',
-      indice: Number.isFinite(c.indice) ? c.indice : i,
-      activa: c.activa === true,
-    }));
-
-  if (validas.length === 0) return cuentasPorDefecto();
-  if (!validas.some((c) => c.activa)) validas[0].activa = true;
-  return validas;
-}
-
-function guardarCuentas() {
-  try {
-    localStorage.setItem(CLAVE_CUENTAS, JSON.stringify(estado.cuentas));
-  } catch (_) {
-    // Sin almacenamiento persistente: las cuentas viven sólo en esta sesión.
-  }
-}
-
-/**
- * URL de una aplicación de Google para una cuenta concreta.
- *
- * Si la cuenta tiene correo se usa `?authuser=correo`: es la forma robusta,
- * porque sobrevive a que el usuario reordene sus cuentas en el navegador (el
- * índice /u/N/ no sobrevive). Sin correo se cae al índice, que es como Google
- * numera las cuentas: 0 es la primera con la que se inició sesión.
- */
-function urlAppGoogle(app, cuenta) {
-  if (!app) return null;
-  if (!cuenta) return app.base;
-
-  if (cuenta.email) {
-    const sep = app.base.includes('?') ? '&' : '?';
-    return `${app.base}${sep}authuser=${encodeURIComponent(cuenta.email)}`;
-  }
-
-  if (app.ruta) return app.base + app.ruta.replace('{n}', String(cuenta.indice));
-  return `${app.base}?authuser=${encodeURIComponent(String(cuenta.indice))}`;
-}
-
-/** La cuenta activa, o la primera si no hubiera ninguna marcada. */
-function cuentaActiva() {
-  const lista = estado.cuentas || [];
-  return lista.find((c) => c.activa) || lista[0] || null;
-}
-
-function initCuentasGoogle() {
-  estado.cuentas = cargarCuentas();
-
-  const boton = document.getElementById('google-accounts-btn');
-  const panel = document.getElementById('google-panel');
-  if (!boton || !panel) return;
-
-  boton.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (panel.classList.contains('is-hidden')) abrirPanelGoogle();
-    else cerrarPanelGoogle();
-  });
-
-  // Clic fuera del panel: lo cierra.
-  document.addEventListener('click', (e) => {
-    if (panel.classList.contains('is-hidden')) return;
-    if (!e.target.closest('.google-panel-wrap')) cerrarPanelGoogle();
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !panel.classList.contains('is-hidden')) {
-      cerrarPanelGoogle();
-      boton.focus();
-    }
-  });
-
-  const add = document.getElementById('google-add-cuenta');
-  if (add) {
-    add.addEventListener('click', () => {
-      if (estado.cuentas.length >= CUENTAS_MAX) return;
-      const nueva = {
-        id: `c${Date.now().toString(36)}`,
-        etiqueta: `Account ${estado.cuentas.length + 1}`,
-        email: '',
-        indice: estado.cuentas.length,
-        activa: estado.cuentas.length === 0,
-      };
-      estado.cuentas.push(nueva);
-      guardarCuentas();
-      pintarCuentasGoogle();
-    });
-  }
-
-  const gestionar = document.getElementById('google-gestionar');
-  if (gestionar) {
-    // El selector de cuentas real de Google, con las cuentas y los avatares de
-    // verdad, es esta página. Se abre con un destino para que "continue" sirva.
-    gestionar.addEventListener('click', () => {
-      const destino = encodeURIComponent('https://www.google.com/');
-      abrirUrl(`https://accounts.google.com/AccountChooser?continue=${destino}`);
-    });
-  }
-
-  pintarCuentasGoogle();
-}
-
-function abrirPanelGoogle() {
-  const panel = document.getElementById('google-panel');
-  const boton = document.getElementById('google-accounts-btn');
-  if (!panel) return;
-  pintarCuentasGoogle();
-  panel.classList.remove('is-hidden');
-  if (boton) boton.setAttribute('aria-expanded', 'true');
-}
-
-function cerrarPanelGoogle() {
-  const panel = document.getElementById('google-panel');
-  const boton = document.getElementById('google-accounts-btn');
-  if (!panel) return;
-  panel.classList.add('is-hidden');
-  if (boton) boton.setAttribute('aria-expanded', 'false');
-}
-
-/** Pinta la lista de cuentas y la rejilla de aplicaciones. */
-function pintarCuentasGoogle() {
-  pintarListaCuentas();
-  pintarAppsGoogle();
-  pintarAvatarCabecera();
-}
-
-function pintarListaCuentas() {
-  const lista = document.getElementById('google-cuentas');
-  if (!lista) return;
-
-  lista.replaceChildren();
-
-  (estado.cuentas || []).forEach((cuenta) => {
-    const fila = document.createElement('li');
-    fila.className = 'google-cuenta' + (cuenta.activa ? ' is-active' : '');
-
-    // Botón del avatar: selecciona la cuenta con la que se abrirán las apps.
-    const sel = document.createElement('button');
-    sel.type = 'button';
-    sel.className = 'google-cuenta-sel';
-    sel.setAttribute('aria-pressed', cuenta.activa ? 'true' : 'false');
-    sel.setAttribute('aria-label', `Use ${cuenta.etiqueta} for Google apps`);
-
-    const inicial = crearElemento('span', 'google-cuenta-inicial', inicialCuenta(cuenta));
-    sel.appendChild(inicial);
-    sel.addEventListener('click', () => {
-      (estado.cuentas || []).forEach((c) => {
-        c.activa = c.id === cuenta.id;
-      });
-      guardarCuentas();
-      pintarCuentasGoogle();
-    });
-    fila.appendChild(sel);
-
-    const datos = document.createElement('div');
-    datos.className = 'google-cuenta-datos';
-
-    const etiqueta = document.createElement('input');
-    etiqueta.type = 'text';
-    etiqueta.className = 'google-cuenta-etiqueta';
-    etiqueta.value = cuenta.etiqueta;
-    etiqueta.setAttribute('aria-label', 'Account name');
-    etiqueta.addEventListener('input', () => {
-      cuenta.etiqueta = etiqueta.value;
-      inicial.textContent = inicialCuenta(cuenta);
-      guardarCuentas();
-      pintarAvatarCabecera();
-    });
-    datos.appendChild(etiqueta);
-
-    const email = document.createElement('input');
-    email.type = 'email';
-    email.className = 'google-cuenta-email';
-    email.value = cuenta.email;
-    email.placeholder = 'email (optional)';
-    email.setAttribute('aria-label', 'Account email');
-    email.addEventListener('input', () => {
-      cuenta.email = email.value.trim();
-      guardarCuentas();
-    });
-    datos.appendChild(email);
-
-    fila.appendChild(datos);
-
-    // Quitar: nunca se deja la lista vacía (haría falta al menos una ranura).
-    if ((estado.cuentas || []).length > 1) {
-      const quitar = document.createElement('button');
-      quitar.type = 'button';
-      quitar.className = 'google-cuenta-quitar';
-      quitar.textContent = '×';
-      quitar.setAttribute('aria-label', `Remove ${cuenta.etiqueta}`);
-      quitar.addEventListener('click', () => {
-        estado.cuentas = estado.cuentas.filter((c) => c.id !== cuenta.id);
-        if (!estado.cuentas.some((c) => c.activa)) {
-          estado.cuentas[0].activa = true;
-        }
-        guardarCuentas();
-        pintarCuentasGoogle();
-      });
-      fila.appendChild(quitar);
-    }
-
-    lista.appendChild(fila);
-  });
-}
-
-function inicialCuenta(cuenta) {
-  const letra = (cuenta.etiqueta || '').trim().charAt(0);
-  if (letra) return letra.toUpperCase();
-
-  // Sin nombre, la inicial del correo dice más que un número de índice.
-  const correo = (cuenta.email || '').trim().charAt(0);
-  if (correo) return correo.toUpperCase();
-
-  return String(Number.isFinite(cuenta.indice) ? cuenta.indice : '?');
-}
-
-function pintarAppsGoogle() {
-  const contenedor = document.getElementById('google-apps');
-  if (!contenedor) return;
-
-  contenedor.replaceChildren();
-  const cuenta = cuentaActiva();
-
-  APLICACIONES_GOOGLE.forEach((app) => {
-    const boton = document.createElement('button');
-    boton.type = 'button';
-    boton.className = 'google-app';
-    boton.title = cuenta ? `${app.nombre} — ${cuenta.etiqueta}` : app.nombre;
-
-    const icono = document.createElement('span');
-    icono.className = 'google-app-icon';
-    icono.appendChild(iconoApp(app.icono, app.color));
-    boton.appendChild(icono);
-
-    boton.appendChild(crearElemento('span', 'google-app-nombre', app.nombre));
-
-    boton.addEventListener('click', () => {
-      const url = urlAppGoogle(app, cuentaActiva());
-      if (url) abrirUrl(url);
-    });
-
-    contenedor.appendChild(boton);
-  });
-}
-
-/** Inicial del avatar de la cabecera: la de la cuenta activa. */
-function pintarAvatarCabecera() {
-  const avatar = document.getElementById('google-avatar');
-  if (!avatar) return;
-  const cuenta = cuentaActiva();
-  avatar.textContent = cuenta ? inicialCuenta(cuenta) : 'G';
-}
-
-// --------------------------------------------------- Gestión de extensiones
+// ------------------------------------- Permisos opcionales compartidos
 
 /*
- * Sección de la columna lateral que lista y gestiona las extensiones del
- * navegador. Equivale, en lo que la API permite, al menú de extensiones de
- * Chrome (chrome://extensions).
- *
- * LÍMITES REALES DE LA API (documentados por Chrome; no son carencias de esta
- * implementación, así que no se simulan ni se promising):
- *
- *  - NO existe ninguna API para INSTALAR una extensión. "Añadir" se resuelve
- *    abriendo la Chrome Web Store: el usuario busca y pulsa "Add to Chrome".
- *  - NO existe ninguna API para FIJAR una extensión en la barra de
- *    herramientas, ni para RECARGAR ("reparar") otra extensión.
- *    chrome.runtime.reload() sólo recarga ESTA extensión.
- *  - Los permisos, el acceso a sitios y el modo incógnito de otra extensión
- *    son de SÓLO LECTURA (ExtensionInfo.permissions / hostPermissions /
- *    incognito). Cambiarlos exige ir a la página de Detalles de Chrome.
- *  - chrome.management.setEnabled() debe llamarse desde un gesto del usuario
- *    y Chrome puede enseñar su propia confirmación.
- *  - chrome.management.uninstall() enseña el diálogo nativo de Chrome; si el
- *    usuario lo cancela, la promesa resuelve con false.
- *  - El iconUrl de otra extensión apunta a recursos chrome:// o
- *    chrome-extension:// de OTRO origen: nuestra CSP (img-src 'self' data:)
- *    no deja cargarlos. Por eso el icono es una pieza de puzzle propia.
- *
- * El permiso "management" es OPCIONAL a propósito: así la extensión se
- * instala sin el aviso "Manage your apps, extensions, and themes" y Chrome
- * pregunta sólo en el momento en que el usuario pulsa "Grant access…".
+ * Puentes y helpers de permisos que usan el núcleo y varios módulos
+ * diferidos (ajustes, enlaces, salud, captura, enfoque, papelera...). Vivían
+ * junto a la gestión de extensiones; se quedan aquí porque no dependen de
+ * ella.
  */
-
-const PERMISO_GESTION = 'management';
-const URL_TIENDA = 'https://chromewebstore.google.com/';
-const URL_PAGINA_EXTENSIONS = 'chrome://extensions/';
-
-const estadoExtensiones = {
-  // ¿Existe chrome.management en este contexto? Sólo dentro de Chrome, y
-  // sólo con el permiso concedido.
-  soportado: false,
-
-  // ¿Está concedido el permiso "management"?
-  permiso: false,
-
-  // Extensiones que devuelve chrome.management.getAll().
-  lista: [],
-
-  // Extensión abierta en el modal de detalle.
-  seleccionada: null,
-
-  // ¿Ya están registrados los listeners de chrome.management?
-  escuchando: false,
-};
-
-/** ¿Existe la API de gestión? (sólo dentro de Chrome y con el permiso). */
-function apiGestionDisponible() {
-  return (
-    typeof chrome !== 'undefined' &&
-    !!chrome.management &&
-    typeof chrome.management.getAll === 'function'
-  );
-}
 
 /** ¿Existe la API de permisos? (siempre presente dentro de una extensión). */
 function apiPermisosDisponible() {
@@ -5543,615 +4439,8 @@ function quitarPermisosOpcionales(consulta) {
   return llamarAPermisos('remove', consulta);
 }
 
-/** ¿Es esta la propia extensión (la que está pintando la página)? */
-function esPropiaExtension(ext) {
-  if (!ext || !ext.id) return false;
-  try {
-    return !!(chrome.runtime && chrome.runtime.id && ext.id === chrome.runtime.id);
-  } catch (_) {
-    return false;
-  }
-}
-
-/** Icono de pieza de puzzle (createElementNS; nada de imágenes externas). */
-function iconoPuzzle(size) {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('fill', 'currentColor');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-
-  const path = document.createElementNS(SVG_NS, 'path');
-  path.setAttribute(
-    'd',
-    'M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5C13 2.12 11.88 1 10.5 1S8 2.12 8 3.5V5H4c-1.1 0-2 .9-2 2v3.8h1.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7s2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5c1.38 0 2.5-1.12 2.5-2.5S21.88 11 20.5 11zM13 3.5c.28 0 .5.22.5.5V5h-1V4c0-.28.22-.5.5-.5z'
-  );
-  svg.appendChild(path);
-  return svg;
-}
-
-function initExtensiones() {
-  const refrescar = document.getElementById('extensions-refresh');
-  if (refrescar) refrescar.addEventListener('click', () => comprobarPermisoExtension());
-
-  const modal = document.getElementById('ext-modal');
-  cablearDialogo(modal, {
-    alCerrar: cerrarDetalleExtension,
-    cerrarIds: ['ext-modal-cerrar'],
-    estaAbierto: () => !!modal && !modal.classList.contains('is-hidden'),
-  });
-
-  const pagina = document.getElementById('extensions-page');
-  if (pagina) pagina.addEventListener('click', () => abrirEnChrome(URL_PAGINA_EXTENSIONS));
-
-  const form = document.getElementById('extensions-store-form');
-  const consulta = document.getElementById('extensions-store-query');
-  if (form) {
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const q = consulta ? String(consulta.value || '').trim() : '';
-      // No hay API para instalar: se abre la Web Store para que el usuario
-      // pulse "Add to Chrome" (Chrome pone el botón, no la extensión).
-      abrirUrl(q ? `${URL_TIENDA}search/${encodeURIComponent(q)}` : URL_TIENDA);
-    });
-  }
-
-  comprobarPermisoExtension();
-}
-
-/**
- * Comprueba si el permiso "management" está concedido y repinta en consecuencia.
- *
- * Se relee en cada refresco porque el usuario puede haberlo concedido o
- * revocado desde chrome://extensions sin recargar la página.
- */
-async function comprobarPermisoExtension() {
-  estadoExtensiones.soportado = apiGestionDisponible();
-
-  if (!apiPermisosDisponible()) {
-    // Fuera de la extensión (modo demo) no hay nada que conceder ni que leer.
-    estadoExtensiones.permiso = false;
-    pintarExtensiones();
-    return;
-  }
-
-  estadoExtensiones.permiso = await tienePermisosOpcionales({
-    permissions: [PERMISO_GESTION],
-  });
-
-  if (estadoExtensiones.permiso || apiGestionDisponible()) {
-    // Si la API ya está expuesta, el permiso está concedido aunque contains()
-    // no lo confirme: se listan las extensiones igualmente.
-    estadoExtensiones.permiso = true;
-    await cargarExtensiones();
-    return;
-  }
-
-  pintarExtensiones();
-}
-
-/**
- * Pide el permiso "management" desde un clic del usuario.
- *
- * chrome.permissions.request() EXIGE un gesto del usuario: por eso la
- * llamada se hace de forma SÍNCRONA dentro del manejador del clic (no
- * después de ningún await). El diálogo de Chrome es nativo.
- */
-async function solicitarPermisoGestion() {
-  if (!apiPermisosDisponible()) return;
-
-  const concedido = await pedirPermisosOpcionales({
-    permissions: [PERMISO_GESTION],
-  });
-
-  estadoExtensiones.permiso = !!concedido;
-
-  if (estadoExtensiones.permiso && apiGestionDisponible()) {
-    await cargarExtensiones();
-  } else {
-    pintarExtensiones();
-  }
-}
-
-/** Aviso: falta el permiso "management". */
-function avisoPermisoExtension() {
-  const caja = crearElemento('div', 'ext-aviso');
-  caja.appendChild(crearElemento('p', 'ext-aviso-titulo', 'Manage your extensions'));
-  caja.appendChild(
-    crearElemento(
-      'p',
-      'ext-aviso-texto',
-      'Chrome asks for access before an extension can list and manage the others.'
-    )
-  );
-
-  const boton = document.createElement('button');
-  boton.type = 'button';
-  boton.className = 'ext-aviso-boton';
-  boton.textContent = 'Grant access…';
-  boton.addEventListener('click', () => solicitarPermisoGestion());
-  caja.appendChild(boton);
-  return caja;
-}
-
-/** Aviso: el permiso está concedido pero la API aún no está expuesta. */
-function avisoRecargaExtension() {
-  const caja = crearElemento('div', 'ext-aviso');
-  caja.appendChild(crearElemento('p', 'ext-aviso-titulo', 'Access granted'));
-  caja.appendChild(
-    crearElemento(
-      'p',
-      'ext-aviso-texto',
-      'Reload the extension to finish activating extension management.'
-    )
-  );
-
-  const boton = document.createElement('button');
-  boton.type = 'button';
-  boton.className = 'ext-aviso-boton is-neutro';
-  boton.textContent = 'Reload';
-  boton.addEventListener('click', () => {
-    try {
-      if (chrome.runtime && chrome.runtime.reload) chrome.runtime.reload();
-    } catch (_) {
-      // Sin runtime.reload no hay nada que recargar.
-    }
-  });
-  caja.appendChild(boton);
-  return caja;
-}
-
-/** Pinta la lista de extensiones (o el aviso que toque). */
-function pintarExtensiones() {
-  const cont = document.getElementById('extensions-list');
-  if (!cont) return;
-
-  cont.replaceChildren();
-
-  if (!apiPermisosDisponible() && !apiGestionDisponible()) {
-    cont.appendChild(
-      crearElemento(
-        'p',
-        'ext-aviso-texto',
-        'Extension management is only available inside Chrome.'
-      )
-    );
-    return;
-  }
-
-  if (!estadoExtensiones.permiso) {
-    cont.appendChild(avisoPermisoExtension());
-    return;
-  }
-
-  if (!apiGestionDisponible()) {
-    cont.appendChild(avisoRecargaExtension());
-    return;
-  }
-
-  if (estadoExtensiones.lista.length === 0) {
-    cont.appendChild(crearElemento('p', 'ext-aviso-texto', 'No extensions found.'));
-    return;
-  }
-
-  estadoExtensiones.lista.forEach((ext) => cont.appendChild(crearFilaExtension(ext)));
-}
-
-/** Una fila: icono, nombre (abre el detalle) e interruptor. */
-function crearFilaExtension(ext) {
-  const fila = document.createElement('div');
-  fila.className = 'ext-fila ' + (ext.enabled ? 'is-habilitada' : 'is-deshabilitada');
-
-  const icono = document.createElement('span');
-  icono.className = 'ext-icon';
-  icono.appendChild(iconoPuzzle(16));
-  fila.appendChild(icono);
-
-  const nombre = document.createElement('button');
-  nombre.type = 'button';
-  nombre.className = 'ext-nombre';
-  nombre.textContent = ext.name || ext.id;
-  nombre.title = (ext.name || ext.id) + (ext.version ? ` · v${ext.version}` : '');
-  nombre.addEventListener('click', () => abrirDetalleExtension(ext.id));
-  fila.appendChild(nombre);
-
-  if (esPropiaExtension(ext)) {
-    fila.appendChild(crearElemento('span', 'ext-etiqueta', 'this'));
-  }
-
-  fila.appendChild(crearInterruptorExtension(ext));
-  return fila;
-}
-
-/**
- * Interruptor de activar/desactivar.
- *
- * setEnabled() exige un gesto del usuario: por eso se atiende el 'click' (que
- * ya lleva el estado nuevo puesto) y no el 'change' (que ya no cuenta como
- * gesto). Si la API falla, el interruptor vuelve a su estado anterior.
- */
-function crearInterruptorExtension(ext) {
-  const etiqueta = document.createElement('label');
-  etiqueta.className = 'ext-switch';
-
-  const input = document.createElement('input');
-  input.type = 'checkbox';
-  input.setAttribute('role', 'switch');
-  input.checked = !!ext.enabled;
-  input.setAttribute(
-    'aria-label',
-    `${ext.enabled ? 'Disable' : 'Enable'} ${ext.name || ext.id}`
-  );
-
-  if (esPropiaExtension(ext)) {
-    // Una extensión no puede desactivarse a sí misma.
-    input.disabled = true;
-    input.title = 'This extension cannot turn itself off.';
-  } else {
-    input.addEventListener('click', () => {
-      alternarEstadoExtension(ext, !!input.checked, input);
-    });
-  }
-
-  etiqueta.appendChild(input);
-  etiqueta.appendChild(crearElemento('span', 'ext-slider'));
-  return etiqueta;
-}
-
-/** Activa o desactiva una extensión. */
-async function alternarEstadoExtension(ext, habilitado, input) {
-  if (!apiGestionDisponible()) return;
-
-  try {
-    await comoPromesa(() => chrome.management.setEnabled(ext.id, !!habilitado));
-  } catch (_) {
-    // La API ha fallado (o el usuario ha cancelado la confirmación nativa):
-    // el interruptor vuelve a como estaba.
-    if (input) input.checked = !habilitado;
-    return;
-  }
-
-  await cargarExtensiones();
-}
-
-/** Lee la lista de extensiones y la pinta. */
-async function cargarExtensiones() {
-  if (!apiGestionDisponible()) {
-    estadoExtensiones.lista = [];
-    pintarExtensiones();
-    return;
-  }
-
-  initEscuchaExtensiones();
-
-  let lista = [];
-  try {
-    lista = await comoPromesa(() => chrome.management.getAll());
-  } catch (_) {
-    lista = [];
-  }
-
-  estadoExtensiones.lista = Array.isArray(lista) ? ordenarExtensiones(lista) : [];
-  pintarExtensiones();
-
-  // El modal de detalle, si estaba abierto, también se refresca.
-  reconciliarModalExtension();
-}
-
-/**
- * El modal de detalle de una extensión estaba abierto y la lista acaba de
- * cambiar: hay que repintar los datos o cerrar el modal si la extensión ha
- * dejado de existir. Sin esto, desactivar una extensión desde el propio modal
- * dejaba el interruptor y los botones de antes, y al desinstalarla el detalle
- * seguía enseñando una extensión que ya no está.
- */
-function reconciliarModalExtension() {
-  const seleccionada = estadoExtensiones.seleccionada;
-  if (!seleccionada) return;
-
-  const fresca = estadoExtensiones.lista.find((e) => e && e.id === seleccionada.id);
-  if (!fresca) {
-    cerrarDetalleExtension();
-    return;
-  }
-
-  estadoExtensiones.seleccionada = fresca;
-  pintarDetalleExtension(fresca);
-}
-
-/** Esta extensión primero; el resto, por nombre. */
-function ordenarExtensiones(lista) {
-  return [...lista].sort((a, b) => {
-    const propiaA = esPropiaExtension(a) ? 0 : 1;
-    const propiaB = esPropiaExtension(b) ? 0 : 1;
-    if (propiaA !== propiaB) return propiaA - propiaB;
-    return compararTexto(a.name, b.name);
-  });
-}
-
-/**
- * Escucha los eventos de instalación/desinstalación/activación.
- *
- * Sólo existen con el permiso concedido, así que se registran en el momento
- * de tenerlo (y sólo una vez).
- */
-function initEscuchaExtensiones() {
-  if (!apiGestionDisponible() || estadoExtensiones.escuchando) return;
-  estadoExtensiones.escuchando = true;
-
-  const recargar = () => {
-    cargarExtensiones();
-  };
-
-  const m = chrome.management;
-  if (m.onInstalled) m.onInstalled.addListener(recargar);
-  if (m.onUninstalled) m.onUninstalled.addListener(recargar);
-  if (m.onEnabled) m.onEnabled.addListener(recargar);
-  if (m.onDisabled) m.onDisabled.addListener(recargar);
-}
-
-/** Estado del modal de detalle de extensión (lo usa el helper de diálogos). */
-const estadoExtModal = { abierto: false, focoOrigen: null };
-
-/** Abre el modal con el detalle de una extensión. */
-function abrirDetalleExtension(id) {
-  const ext = estadoExtensiones.lista.find((e) => e.id === id);
-  if (!ext) return;
-
-  estadoExtensiones.seleccionada = ext;
-  pintarDetalleExtension(ext);
-
-  abrirDialogo(
-    document.getElementById('ext-modal'),
-    estadoExtModal,
-    document.getElementById('ext-modal-cerrar')
-  );
-
-  cargarAvisosPermiso(ext);
-}
-
-/** Cierra el modal de detalle. */
-function cerrarDetalleExtension() {
-  estadoExtensiones.seleccionada = null;
-
-  const cuerpo = document.getElementById('ext-modal-body');
-  if (cuerpo) cuerpo.replaceChildren();
-  const acciones = document.getElementById('ext-modal-acciones');
-  if (acciones) acciones.replaceChildren();
-
-  // El botón de cerrar acaba de desaparecer: el foco vuelve a la ficha.
-  cerrarDialogo(document.getElementById('ext-modal'), estadoExtModal);
-}
-
-/** Rellena el modal con los datos de la extensión. */
-function pintarDetalleExtension(ext) {
-  const icono = document.getElementById('ext-modal-icon');
-  if (icono) {
-    icono.replaceChildren(iconoPuzzle(28));
-  }
-
-  const titulo = document.getElementById('ext-modal-title');
-  if (titulo) titulo.textContent = ext.name || ext.id;
-
-  const sub = document.getElementById('ext-modal-sub');
-  if (sub) {
-    const partes = [];
-    if (ext.version) partes.push(`Version ${ext.version}`);
-    if (ext.author) partes.push(ext.author);
-    if (esPropiaExtension(ext)) partes.push('This extension');
-    sub.textContent = partes.join(' · ');
-  }
-
-  const cuerpo = document.getElementById('ext-modal-body');
-  if (cuerpo) {
-    cuerpo.replaceChildren();
-    cuerpo.appendChild(crearDato('Status', ext.enabled ? 'Enabled' : 'Disabled'));
-    cuerpo.appendChild(crearDato('Type', tipoExtension(ext.type)));
-    if (ext.version) cuerpo.appendChild(crearDato('Version', ext.version));
-    if (ext.author) cuerpo.appendChild(crearDato('Author', ext.author));
-    cuerpo.appendChild(crearDato('ID', ext.id, true));
-    cuerpo.appendChild(
-      crearDato('Incognito access', ext.incognito ? 'Allowed' : 'Not allowed')
-    );
-    cuerpo.appendChild(
-      crearDato('Offline access', ext.offlineEnabled ? 'Yes' : 'No')
-    );
-    cuerpo.appendChild(
-      crearDato(
-        'Installed by default',
-        ext.installedByDefault ? 'Yes' : 'No'
-      )
-    );
-    if (ext.description) {
-      cuerpo.appendChild(crearDato('Description', ext.description));
-    }
-
-    cuerpo.appendChild(crearElemento('p', 'ext-modal-seccion', 'Site access'));
-    cuerpo.appendChild(crearListaEtiquetas(ext.hostPermissions));
-
-    cuerpo.appendChild(crearElemento('p', 'ext-modal-seccion', 'Permissions'));
-    cuerpo.appendChild(crearListaEtiquetas(ext.permissions));
-
-    if (ext.optionalPermissions && ext.optionalPermissions.length > 0) {
-      cuerpo.appendChild(
-        crearElemento('p', 'ext-modal-seccion', 'Optional permissions')
-      );
-      cuerpo.appendChild(crearListaEtiquetas(ext.optionalPermissions));
-    }
-  }
-
-  pintarAccionesExtension(ext);
-}
-
-/** Nombre legible del tipo de extensión. */
-function tipoExtension(tipo) {
-  if (tipo === 'app') return 'App';
-  if (tipo === 'hosted_app') return 'Hosted app';
-  if (tipo === 'theme') return 'Theme';
-  return 'Extension';
-}
-
-/** Una fila "clave: valor" del modal. */
-function crearDato(clave, valor, mono) {
-  const fila = document.createElement('div');
-  fila.className = 'ext-dato';
-  fila.appendChild(crearElemento('span', 'ext-dato-clave', clave));
-  fila.appendChild(
-    crearElemento('span', 'ext-dato-valor' + (mono ? ' is-mono' : ''), valor)
-  );
-  return fila;
-}
-
-/** Lista de etiquetas (permisos, sitios); "None" si está vacía. */
-function crearListaEtiquetas(valores) {
-  const cont = document.createElement('div');
-  cont.className = 'ext-dato-valor';
-
-  if (!valores || valores.length === 0) {
-    cont.classList.add('is-apagado');
-    cont.textContent = 'None';
-    return cont;
-  }
-
-  const tags = document.createElement('div');
-  tags.className = 'ext-tags';
-  valores.forEach((v) => tags.appendChild(crearElemento('span', 'ext-tag', v)));
-  cont.appendChild(tags);
-  return cont;
-}
-
-/**
- * Añade los avisos de permisos de Chrome (si los hay).
- *
- * Vienen de getPermissionWarningsById(), que es asíncrono: el modal ya está
- * abierto con el resto de datos y esta sección se engancha al final.
- */
-async function cargarAvisosPermiso(ext) {
-  if (!apiGestionDisponible() || !chrome.management.getPermissionWarningsById) return;
-
-  let avisos = [];
-  try {
-    avisos = await comoPromesa(() => chrome.management.getPermissionWarningsById(ext.id));
-  } catch (_) {
-    avisos = [];
-  }
-
-  if (!avisos || avisos.length === 0) return;
-  if (!estadoExtensiones.seleccionada || estadoExtensiones.seleccionada.id !== ext.id) {
-    return; // el modal ya muestra otra extensión
-  }
-
-  const cuerpo = document.getElementById('ext-modal-body');
-  if (!cuerpo) return;
-
-  cuerpo.appendChild(crearElemento('p', 'ext-modal-seccion', 'Warnings'));
-  cuerpo.appendChild(crearListaEtiquetas(Array.isArray(avisos) ? avisos : [avisos]));
-}
-
-/** Botón de acción del modal. */
-function crearAccion(texto, clase, alPulsar) {
-  const boton = document.createElement('button');
-  boton.type = 'button';
-  boton.className = 'ext-accion' + (clase ? ' ' + clase : '');
-  boton.textContent = texto;
-  boton.addEventListener('click', alPulsar);
-  return boton;
-}
-
-/**
- * Acciones del modal: las del menú de extensiones de Chrome que la API
- * permite. Lo que Chrome hace a mano y la API no expone (fijar en la barra,
- * reparar, cambiar permisos) se llega desde "Details in Chrome".
- */
-function pintarAccionesExtension(ext) {
-  const cont = document.getElementById('ext-modal-acciones');
-  if (!cont) return;
-  cont.replaceChildren();
-
-  if (!esPropiaExtension(ext)) {
-    cont.appendChild(
-      crearAccion(ext.enabled ? 'Disable' : 'Enable', 'is-principal', () =>
-        alternarEstadoExtension(ext, !ext.enabled, null)
-      )
-    );
-  }
-
-  if (ext.optionsUrl) {
-    cont.appendChild(
-      crearAccion('Options', '', () => abrirPaginaOpciones(ext.id))
-    );
-  }
-
-  cont.appendChild(
-    crearAccion('Details in Chrome', '', () =>
-      abrirEnChrome(`${URL_PAGINA_EXTENSIONS}?id=${encodeURIComponent(ext.id)}`)
-    )
-  );
-
-  if (ext.homepageUrl) {
-    cont.appendChild(
-      crearAccion('Visit website', '', () => abrirUrl(ext.homepageUrl))
-    );
-  }
-
-  if (ext.type === 'app' || ext.type === 'hosted_app') {
-    cont.appendChild(
-      crearAccion('Launch app', '', () => lanzarAppExtension(ext.id))
-    );
-  }
-
-  if (!esPropiaExtension(ext)) {
-    cont.appendChild(
-      crearAccion('Remove', 'is-peligro', () => desinstalarExtension(ext))
-    );
-  }
-}
-
-/** Abre la página de opciones de una extensión (si la tiene). */
-async function abrirPaginaOpciones(id) {
-  if (!apiGestionDisponible() || !chrome.management.openExtensionOptionsPage) return;
-  try {
-    await comoPromesa(() => chrome.management.openExtensionOptionsPage(id));
-  } catch (_) {
-    // Sin página de opciones, o el navegador lo ha bloqueado.
-  }
-}
-
-/**
- * Quita una extensión.
- *
- * showConfirmDialog: true → Chrome enseña SU diálogo nativo de confirmación.
- * Si el usuario lo cancela, la promesa resuelve con false y no se toca nada.
- */
-async function desinstalarExtension(ext) {
-  if (!apiGestionDisponible()) return;
-
-  let quitada = false;
-  try {
-    quitada = await comoPromesa(() =>
-      chrome.management.uninstall(ext.id, { showConfirmDialog: true })
-    );
-  } catch (_) {
-    quitada = false;
-  }
-
-  if (!quitada) return; // el usuario ha cancelado
-
-  cerrarDetalleExtension();
-  await cargarExtensiones();
-}
-
-/** Lanza una app instalada (sólo las de tipo app/hosted_app). */
-async function lanzarAppExtension(id) {
-  if (!apiGestionDisponible() || !chrome.management.launchApp) return;
-  try {
-    await comoPromesa(() => chrome.management.launchApp(id));
-  } catch (_) {
-    // La app no se pudo lanzar.
-  }
-}
+const URL_TIENDA = 'https://chromewebstore.google.com/';
+const URL_PAGINA_EXTENSIONS = 'chrome://extensions/';
 
 /**
  * Abre una URL interna de Chrome (chrome://extensions/...).
@@ -6174,6 +4463,8 @@ function abrirEnChrome(url) {
   }
   return false;
 }
+
+/* Gestión de extensiones: ver extensiones.js (diferido). */
 
 /* Importación desde otros navegadores: ver importacion.js. */
 

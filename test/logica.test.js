@@ -29,6 +29,10 @@ const IMPORTACION_JS = path.join(__dirname, '..', 'importacion.js');
 const ENLACES_JS = path.join(__dirname, '..', 'enlaces.js');
 const ENFOQUE_JS = path.join(__dirname, '..', 'enfoque.js');
 const CAPTURA_JS = path.join(__dirname, '..', 'captura.js');
+const TEMA_JS = path.join(__dirname, '..', 'tema.js');
+const APARIENCIA_JS = path.join(__dirname, '..', 'apariencia.js');
+const CUENTAS_JS = path.join(__dirname, '..', 'cuentas.js');
+const EXTENSIONES_JS = path.join(__dirname, '..', 'extensiones.js');
 const UTILIDADES_JS = path.join(__dirname, '..', 'utilidades.js');
 const IMPORT = path.join(__dirname, '..', 'bookmarks-import.js');
 const CHECK = path.join(__dirname, '..', 'link-check.js');
@@ -1465,6 +1469,10 @@ async function cargar(opciones = {}) {
     vm.runInContext(fs.readFileSync(ENLACES_JS, 'utf8'), ctx, { filename: 'enlaces.js' });
     vm.runInContext(fs.readFileSync(ENFOQUE_JS, 'utf8'), ctx, { filename: 'enfoque.js' });
     vm.runInContext(fs.readFileSync(CAPTURA_JS, 'utf8'), ctx, { filename: 'captura.js' });
+    vm.runInContext(fs.readFileSync(TEMA_JS, 'utf8'), ctx, { filename: 'tema.js' });
+    vm.runInContext(fs.readFileSync(APARIENCIA_JS, 'utf8'), ctx, { filename: 'apariencia.js' });
+    vm.runInContext(fs.readFileSync(CUENTAS_JS, 'utf8'), ctx, { filename: 'cuentas.js' });
+    vm.runInContext(fs.readFileSync(EXTENSIONES_JS, 'utf8'), ctx, { filename: 'extensiones.js' });
   }
   vm.runInContext(fs.readFileSync(APP, 'utf8'), ctx, { filename: 'app.js' });
 
@@ -11482,15 +11490,17 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(typeof h172a.sandbox.__idle172, 'function', 'programarCargaDiferida usa requestIdleCallback');
     h172a.sandbox.__idle172();
     await esperar(20);
-    eq(scriptsDe172(h172a).sort().join(','), 'captura.js,enfoque.js,paleta.js',
-      'en idle (sin Sync) solo entran los tres ligeros (42,6 KB)');
-    ok(!scriptsDe172(h172a).includes('ajustes.js') &&
+    eq(scriptsDe172(h172a).sort().join(','), 'captura.js,cuentas.js,enfoque.js,paleta.js,tema.js',
+      'en idle (sin Sync) solo entran los cinco ligeros (paleta, enfoque, captura, tema y cuentas)');
+    ok(!scriptsDe172(h172a).includes('apariencia.js') &&
+       !scriptsDe172(h172a).includes('ajustes.js') &&
        !scriptsDe172(h172a).includes('papelera.js') &&
        !scriptsDe172(h172a).includes('salud.js') &&
        !scriptsDe172(h172a).includes('ayudante.js') &&
        !scriptsDe172(h172a).includes('importacion.js') &&
-       !scriptsDe172(h172a).includes('enlaces.js'),
-      'los seis pesados (~196 KB) no se piden en idle');
+       !scriptsDe172(h172a).includes('enlaces.js') &&
+       !scriptsDe172(h172a).includes('extensiones.js'),
+      'los módulos pesados (panel de Apariencia, ajustes y secciones) no se piden en idle');
 
     // B) Con Sync activo (permiso storage concedido) también entra ajustes.js.
     const h172b = await cargar({
@@ -11511,10 +11521,15 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     h172b.sandbox.__idle172b();
     await esperar(30);
+    ok(scriptsDe172(h172b).includes('tema.js'), 'tema.js entra en idle (lo necesita ajustes.js)');
+    ok(!scriptsDe172(h172b).includes('ajustes.js'),
+      'ajustes.js espera a que tema.js esté cargado (lo encadena cargarModuloAjustes)');
+    simularCarga172(h172b, 'tema.js', TEMA_JS);
+    await esperar(30);
     ok(scriptsDe172(h172b).includes('ajustes.js'),
-      'con Sync activo, ajustes.js sí entra en idle para aplicar los ajustes remotos');
+      'con Sync activo, al llegar tema.js se pide ajustes.js para aplicar los remotos');
     eq(scriptsDe172(h172b).filter((s) =>
-      ['papelera.js', 'salud.js', 'ayudante.js', 'importacion.js', 'enlaces.js'].includes(s)).length,
+      ['apariencia.js', 'papelera.js', 'salud.js', 'ayudante.js', 'importacion.js', 'enlaces.js', 'extensiones.js'].includes(s)).length,
       0, 'y el resto de pesados sigue sin pedirse');
 
     // C) Abrir el panel de Apariencia pide ajustes.js y pinta el estado de Sync.
@@ -11523,6 +11538,10 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await vm.runInContext('init()', h172c.ctx);
     await esperar(40);
     ok(!scriptsDe172(h172c).includes('ajustes.js'), 'sin abrir Apariencia, ajustes.js no está');
+    // El panel vive en apariencia.js (diferido): se ejecuta como si ya hubiera
+    // llegado (con tema.js) para comprobar que abrirlo pide ajustes.js.
+    vm.runInContext(fs.readFileSync(TEMA_JS, 'utf8'), h172c.ctx, { filename: 'tema.js' });
+    vm.runInContext(fs.readFileSync(APARIENCIA_JS, 'utf8'), h172c.ctx, { filename: 'apariencia.js' });
     await vm.runInContext('abrirPanelDeApariencia()', h172c.ctx);
     ok(scriptsDe172(h172c).includes('ajustes.js'), 'abrir el panel pide ajustes.js');
     ok(simularCarga172(h172c, 'ajustes.js', AJUSTES_JS), 'se inyecta el <script> de ajustes.js');
@@ -11538,7 +11557,12 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await vm.runInContext('init()', h172d.ctx);
     await esperar(40);
     h172d.doc.getElementById('ajustes-exportar').click();
-    ok(scriptsDe172(h172d).includes('ajustes.js'), 'Export settings pide ajustes.js al primer clic');
+    ok(scriptsDe172(h172d).includes('tema.js'),
+      'Export settings pide primero tema.js (ajustes lo necesita)');
+    ok(!scriptsDe172(h172d).includes('ajustes.js'), 'y todavía no ajustes.js');
+    simularCarga172(h172d, 'tema.js', TEMA_JS);
+    await esperar(20);
+    ok(scriptsDe172(h172d).includes('ajustes.js'), 'al llegar tema.js se pide ajustes.js');
     simularCarga172(h172d, 'ajustes.js', AJUSTES_JS);
     await esperar(40);
     ok(/Export|Settings exported/.test(h172d.doc.getElementById('copiar-live').textContent),
@@ -11666,6 +11690,219 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     ok(h172k.doc.getElementById('import-ayudante').textContent.includes('Helper'),
       'y al llegar importacion.js se pinta el estado del ayudante en la sección');
+  }
+
+  console.log('\n== 173. Fase 3: tema, panel de Apariencia, cuentas y extensiones salen de app.js ==');
+  {
+    const scriptsDe173 = (h) => Array.from(h.doc.querySelectorAll('script')).map((s) => s.src);
+    const simularCarga173 = (h, nombre, ruta) => {
+      const script = h.doc.querySelectorAll('script').find((s) => s.src === nombre);
+      if (!script) return false;
+      vm.runInContext(fs.readFileSync(ruta, 'utf8'), h.ctx, { filename: nombre });
+      if (typeof script.onload === 'function') script.onload();
+      return true;
+    };
+    const fuenteApp173 = fs.readFileSync(APP, 'utf8');
+
+    // A) app.js ya no declara los bloques extraídos; los helpers compartidos sí.
+    for (const fn of ['initTheme', 'leerAparienciaGuardada', 'aplicarApariencia',
+      'abrirPanelDeApariencia', 'pintarControlesDeApariencia', 'initApariencia',
+      'initCuentasGoogle', 'pintarListaCuentas', 'initExtensiones',
+      'pintarExtensiones', 'solicitarPermisoGestion', 'cargarExtensiones']) {
+      ok(!new RegExp('^(async )?function ' + fn + '\\b|^(const|let) ' + fn + '\\b', 'm')
+        .test(fuenteApp173), 'app.js ya no declara ' + fn);
+    }
+    ok(!/^(const|let) (estadoExtensiones|estadoExtModal|PERMISO_GESTION|CLAVE_CUENTAS)\b/m.test(fuenteApp173),
+      'app.js ya no declara los estados/constantes de cuentas ni extensiones');
+    ok(/^function (apiPermisosDisponible|comoPromesa|pedirPermisosOpcionales|tienePermisosOpcionales|quitarPermisosOpcionales|abrirEnChrome)\b/m.test(fuenteApp173),
+      'los helpers compartidos de permisos y abrirEnChrome siguen en el núcleo');
+    ok(!/^function (apiPermisosDisponible|comoPromesa|pedirPermisosOpcionales|tienePermisosOpcionales|quitarPermisosOpcionales|abrirEnChrome)\b/m
+      .test(fs.readFileSync(EXTENSIONES_JS, 'utf8')),
+      'extensiones.js no los duplica');
+    const temaFuente173 = fs.readFileSync(TEMA_JS, 'utf8');
+    ok(temaFuente173.includes('function initTheme') &&
+       temaFuente173.includes('function aplicarApariencia') &&
+       temaFuente173.includes('function leerAparienciaGuardada'),
+      'tema.js contiene el tema, los validadores y la aplicación de la apariencia');
+    const aparienciaFuente173 = fs.readFileSync(APARIENCIA_JS, 'utf8');
+    ok(aparienciaFuente173.includes('function abrirPanelDeApariencia') &&
+       aparienciaFuente173.includes('function pintarControlesDeApariencia') &&
+       aparienciaFuente173.includes('function initApariencia'),
+      'apariencia.js contiene el panel y la imagen de fondo propia');
+    ok(fs.readFileSync(CUENTAS_JS, 'utf8').includes('function initCuentasGoogle') &&
+       fs.readFileSync(EXTENSIONES_JS, 'utf8').includes('function initExtensiones'),
+      'cuentas.js y extensiones.js contienen sus secciones');
+
+    // B) El botón de Apariencia pide tema.js y luego apariencia.js; al llegar
+    //    se cablea el modal y el clic reenviado lo abre (y pide ajustes.js).
+    const h173a = await cargar({ sinDiferidos: true });
+    h173a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h173a.ctx);
+    await esperar(40);
+    eq(await leer(h173a.ctx, 'typeof initTheme'), 'undefined',
+      'sin precargar, initTheme no existe al arrancar');
+    eq(await leer(h173a.ctx, 'typeof abrirPanelDeApariencia'), 'undefined',
+      'ni abrirPanelDeApariencia');
+    h173a.doc.getElementById('appearance-btn').click();
+    ok(scriptsDe173(h173a).includes('tema.js'), 'el botón de Apariencia pide primero tema.js');
+    ok(!scriptsDe173(h173a).includes('apariencia.js'), 'apariencia.js espera a tema.js');
+    simularCarga173(h173a, 'tema.js', TEMA_JS);
+    await esperar(20);
+    ok(scriptsDe173(h173a).includes('apariencia.js'), 'al llegar tema.js se pide apariencia.js');
+    ok(h173a.doc.getElementById('appearance-modal').classList.contains('is-hidden'),
+      'el modal aún no está abierto');
+    simularCarga173(h173a, 'apariencia.js', APARIENCIA_JS);
+    await esperar(40);
+    ok(!h173a.doc.getElementById('appearance-modal').classList.contains('is-hidden'),
+      'al llegar apariencia.js corre initApariencia y el clic reenviado abre el panel');
+    eq(h173a.doc.getElementById('ap-temas').children.length, 6,
+      'y los controles del modal quedan montados');
+    ok(scriptsDe173(h173a).includes('ajustes.js'),
+      'abrir el panel pide ajustes.js (tema.js ya estaba)');
+    h173a.doc.getElementById('appearance-modal-cerrar').click();
+
+    // C) El interruptor de la cabecera antes de que cargue tema.js: se pide y
+    //    se aplica la elección (initTheme sincroniza el checked y luego cambia).
+    const h173b = await cargar({ sinDiferidos: true });
+    h173b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h173b.ctx);
+    await esperar(40);
+    const toggle173 = h173b.doc.getElementById('checkbox');
+    toggle173.checked = false;
+    toggle173.dispatch('change', { target: toggle173 });
+    await esperar(20);
+    ok(scriptsDe173(h173b).includes('tema.js'), 'cambiar el interruptor temprano pide tema.js');
+    simularCarga173(h173b, 'tema.js', TEMA_JS);
+    await esperar(40);
+    eq(h173b.doc.documentElement.getAttribute('data-theme'), 'light',
+      'al llegar tema.js se aplica el modo claro elegido');
+    eq(toggle173.checked, false, 'y el interruptor queda en claro');
+
+    // D) Cuentas de Google: el avatar temprano pide cuentas.js y abre el panel.
+    const h173c = await cargar({
+      sinDiferidos: true,
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.googleCuentas = JSON.stringify([
+          { id: 'c173', etiqueta: 'Zoe', email: 'zoe@example.com', indice: 0, activa: true },
+        ]);
+      },
+    });
+    h173c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h173c.ctx);
+    await esperar(40);
+    eq(await leer(h173c.ctx, 'typeof initCuentasGoogle'), 'undefined',
+      'sin precargar, cuentas.js no está al arrancar');
+    h173c.doc.getElementById('google-accounts-btn').click();
+    ok(scriptsDe173(h173c).includes('cuentas.js'), 'pulsar el avatar pide cuentas.js');
+    simularCarga173(h173c, 'cuentas.js', CUENTAS_JS);
+    await esperar(40);
+    eq(h173c.doc.getElementById('google-avatar').textContent, 'Z',
+      'al llegar, initCuentasGoogle pinta la inicial de la cuenta activa');
+    eq(h173c.doc.getElementById('google-cuentas').children.length, 1,
+      'y la lista de cuentas');
+    ok(!h173c.doc.getElementById('google-panel').classList.contains('is-hidden'),
+      'y el clic reenviado abre el panel de Google');
+
+    // E) Extensiones: tocar la sección pide extensiones.js; al llegar se lista.
+    const h173d = await cargar({ sinDiferidos: true });
+    h173d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h173d.ctx);
+    await esperar(40);
+    eq(await leer(h173d.ctx, 'typeof initExtensiones'), 'undefined',
+      'sin precargar, extensiones.js no está al arrancar');
+    h173d.doc.getElementById('panel-extensiones').dispatch('pointerdown', {});
+    await esperar(20);
+    ok(scriptsDe173(h173d).includes('extensiones.js'),
+      'tocar la sección Extensiones pide extensiones.js');
+    ok(!scriptsDe173(h173d).includes('apariencia.js') && !scriptsDe173(h173d).includes('salud.js'),
+      'sin arrastrar otros módulos pesados');
+    simularCarga173(h173d, 'extensiones.js', EXTENSIONES_JS);
+    await esperar(90);
+    ok(h173d.doc.getElementById('extensions-list').querySelectorAll('.ext-fila').length > 0,
+      'al llegar se listan las extensiones');
+
+    // F) Sus botones funcionan en el primer clic sin el módulo cargado.
+    const h173e = await cargar({ sinDiferidos: true });
+    h173e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h173e.ctx);
+    await esperar(40);
+    h173e.doc.getElementById('extensions-page').click();
+    ok(scriptsDe173(h173e).includes('extensiones.js'), 'Extensions page pide el módulo');
+    simularCarga173(h173e, 'extensiones.js', EXTENSIONES_JS);
+    await esperar(60);
+    ok(h173e.tabsCreadas.some((t) => t.url === 'chrome://extensions/'),
+      'y al llegar abre chrome://extensions/');
+
+    const h173f = await cargar({ sinDiferidos: true });
+    h173f.doc.readyState = 'loading';
+    await vm.runInContext('init()', h173f.ctx);
+    await esperar(40);
+    h173f.doc.getElementById('extensions-store-query').value = 'ublock';
+    const form173 = h173f.doc.getElementById('extensions-store-form');
+    const ev173f = form173.dispatch('submit', {});
+    eq(ev173f.defaultPrevented, true,
+      'el submit del buscador se cancela aunque el módulo no haya cargado');
+    simularCarga173(h173f, 'extensiones.js', EXTENSIONES_JS);
+    await esperar(60);
+    ok(h173f.tabsCreadas.some((t) => t.url === 'https://chromewebstore.google.com/search/ublock'),
+      'y abre la búsqueda en la Chrome Web Store');
+
+    // G) La paleta pide los módulos que necesita: Appearance y Toggle.
+    const h173g = await cargar({ sinDiferidos: true });
+    h173g.doc.readyState = 'loading';
+    await vm.runInContext('init()', h173g.ctx);
+    await esperar(40);
+    vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), h173g.ctx, { filename: 'paleta.js' });
+    await vm.runInContext(
+      'comandosDeLaPaleta().find((c) => c.etiqueta === "Appearance…").ejecutar()',
+      h173g.ctx
+    );
+    await esperar(20);
+    ok(scriptsDe173(h173g).includes('tema.js'), 'el comando Appearance pide tema.js');
+    simularCarga173(h173g, 'tema.js', TEMA_JS);
+    await esperar(20);
+    ok(scriptsDe173(h173g).includes('apariencia.js'), 'luego apariencia.js');
+    simularCarga173(h173g, 'apariencia.js', APARIENCIA_JS);
+    await esperar(40);
+    ok(!h173g.doc.getElementById('appearance-modal').classList.contains('is-hidden'),
+      'y al llegar abre el panel de Apariencia');
+    await vm.runInContext(
+      'comandosDeLaPaleta().find((c) => c.etiqueta === "Toggle dark / light").ejecutar()',
+      h173g.ctx
+    );
+    eq(await leer(h173g.ctx, 'apariencia.tema'), 'light',
+      'el comando Toggle cambia a claro con tema.js ya cargado');
+
+    // H) En idle entran tema.js y cuentas.js; al llegar dejan tema y avatar listos.
+    const h173h = await cargar({
+      sinDiferidos: true,
+      antesDeThemeInit: (sandbox) => {
+        sandbox.requestIdleCallback = (fn) => { sandbox.__idle173 = fn; };
+        const contiene = sandbox.chrome.permissions.contains;
+        sandbox.chrome.permissions.contains = (q) => {
+          if (q && Array.isArray(q.permissions) && q.permissions.includes('storage')) {
+            return Promise.resolve(false);
+          }
+          return contiene(q);
+        };
+      },
+    });
+    h173h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h173h.ctx);
+    await esperar(40);
+    ok(!scriptsDe173(h173h).includes('cuentas.js') && !scriptsDe173(h173h).includes('tema.js'),
+      'antes del idle no se piden tema ni cuentas');
+    h173h.sandbox.__idle173();
+    await esperar(20);
+    ok(scriptsDe173(h173h).includes('tema.js') && scriptsDe173(h173h).includes('cuentas.js'),
+      'en idle se piden tema.js y cuentas.js (junto a paleta, enfoque y captura)');
+    simularCarga173(h173h, 'tema.js', TEMA_JS);
+    simularCarga173(h173h, 'cuentas.js', CUENTAS_JS);
+    await esperar(40);
+    eq(h173h.doc.documentElement.getAttribute('data-theme'), 'dark',
+      'al llegar tema.js se aplica el tema guardado (oscuro por defecto)');
+    eq(h173h.doc.getElementById('google-avatar').textContent, 'A',
+      'y cuentas.js deja el avatar listo (inicial de «Account 1»)');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

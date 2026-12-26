@@ -778,12 +778,13 @@
     </div>
 
     <!--
-      Carga diferida: paleta.js, enfoque.js y captura.js se piden en idle (son
-      los ligeros que se usan sin gesto previo); ajustes.js, papelera.js,
-      salud.js, ayudante.js, importacion.js y enlaces.js se piden al primer uso
-      real desde app.js (programarCargaDiferida y los bootstrap de cada
-      sección). theme-init va en el <head> porque debe correr antes del primer
-      pintado.
+      Carga diferida: paleta.js, enfoque.js, captura.js, tema.js y cuentas.js se
+      piden en idle (los ligeros que se usan sin gesto previo; además ajustes.js
+      si Sync está activo). apariencia.js (el panel), ajustes.js, papelera.js,
+      salud.js, ayudante.js, importacion.js, enlaces.js y extensiones.js se piden
+      al primer uso real desde app.js (programarCargaDiferida y los bootstrap de
+      cada sección). theme-init va en el <head> porque debe correr antes del
+      primer pintado.
     -->
     <script src="bookmarks-import.js"></script>
     <script src="link-check.js"></script>

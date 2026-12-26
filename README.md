@@ -34,12 +34,16 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `index.html` | Estructura del panel. Sin scripts ni estilos inline. |
 | `theme-init.js` | Aplica tema, acento y fondo antes del primer pintado. Es además la **lista de opciones válidas y los topes** de la apariencia (`APARIENCIA_LIMITES`). |
 | `styles.css` | Estilos; los colores viven en tokens (`:root`, los `[data-theme]` y los `[data-accent]`). |
-| `app.js` | Núcleo: lectura de marcadores, render, búsqueda, navegación, cuentas de Google, gestión de extensiones, carga de módulos diferidos y helpers comunes (`obtenerArbolDeMarcadores`, `esCampoEditable`, `pedirPermisosOpcionales`, diálogos). |
+| `app.js` | Núcleo: lectura de marcadores, render, búsqueda, navegación, carga de módulos diferidos, bootstraps y helpers comunes (`obtenerArbolDeMarcadores`, `esCampoEditable`, `apiPermisosDisponible`, `comoPromesa`, `pedir/tiene/quitarPermisosOpcionales`, `abrirEnChrome`, diálogos). |
 | `utilidades.js` | En cabeza: exportación (CSV/Markdown/HTML Netscape/JSON), búsquedas guardadas, títulos vacíos, colores de carpeta y los helpers de IndexedDB (`IMPORT_BD_*`, `abrirBdImportacion`, `leer/escribir/borrar/vaciar`), compartidos por la caché de importación y la papelera. |
 | `captura.js` | Diferido en idle (ligero): guardar pestañas abiertas, pegar enlace, archivar en Wayback y activar el menú contextual. |
 | `enfoque.js` | Diferido en idle (ligero): reloj, foco del día y Pomodoro; feeds RSS manuales. |
 | `paleta.js` | Diferido en idle (ligero): paleta de comandos (Ctrl/Cmd+K), panel de atajos y el comando que enciende cada módulo pesado. |
-| `ajustes.js` | Bajo demanda: copia de ajustes (Export/Import) y sincronización opcional; se pide al abrir Apariencia, al pulsar sus botones o en idle solo si Sync está activo. |
+| `tema.js` | Diferido en idle (ligero): estado de la apariencia, validadores (`temaValido`, `acentoValido`, `fondoValido`, `imagenSegura`, `veloDeAjuste`), `aplicarApariencia`/`guardarApariencia` y el interruptor de tema de la cabecera (`initTheme`). |
+| `cuentas.js` | Diferido en idle (ligero): cuentas y aplicaciones de Google (avatar de la cabecera, panel y enlaces con `authuser`). |
+| `apariencia.js` | Bajo demanda: panel de Apariencia (temas, acentos, fondos, velo), imagen de fondo propia y restablecer; se pide al abrir el panel (botón de la cabecera o paleta), después de `tema.js`. |
+| `extensiones.js` | Bajo demanda: sección de extensiones y modal de detalle; el permiso `management` es opcional y se pide solo en el clic; se pide al tocar la sección o usar sus botones (refrescar, buscador de la tienda, página `chrome://extensions`). |
+| `ajustes.js` | Bajo demanda: copia de ajustes (Export/Import) y sincronización opcional; se pide al abrir Apariencia, al pulsar sus botones o en idle solo si Sync está activo. Necesita `tema.js` (lo encadena `cargarModuloAjustes`). |
 | `papelera.js` | Bajo demanda: historial de borrados de 30 días con restauración; se pide al primer borrado o al abrir la papelera. |
 | `salud.js` | Bajo demanda: salud de la biblioteca y duplicados; se pide al pulsar sus botones o desde la paleta. |
 | `ayudante.js` | Bajo demanda: protocolo con el ayudante nativo; se pide junto con `importacion.js`. |
@@ -721,28 +725,43 @@ apuntando a la carpeta anterior.
   duplicados), `paleta.js` (paleta de comandos y atajos), `importacion.js`
   (importar de otros navegadores: estado, detección y explorador),
   `enlaces.js` (motor de comprobación de enlaces y su explorador),
-  `enfoque.js` (reloj, foco, Pomodoro y RSS) y `captura.js` (pestañas
-  abiertas, pegar enlace, Wayback y menú contextual) se cargan **en
-  diferido**: en idle solo entran los tres ligeros que se usan sin gesto
-  previo —`paleta.js`, `enfoque.js` y `captura.js`, 42,7 KB—; `ajustes.js`
-  (16,0 KB) entra en idle únicamente si el permiso opcional `storage` ya está
-  concedido (Sync settings activo), para aplicar los ajustes remotos como
-  antes. Los otros seis pesados —`ajustes.js` sin Sync, `papelera.js`,
-  `salud.js`, `ayudante.js`, `importacion.js` y `enlaces.js`, 192,7 KB— no se
-  piden hasta su primer uso real (abrir Apariencia, Export/Import/Sync, primer
-  borrado, papelera, Salud/Duplicados, sección Other Browsers o su primer
-  gesto, Check links/Clear, tocar Broken Links, búsqueda por operadores o
-  Ctrl+K), con oyentes bootstrap que se retiran al cargar el módulo real. El
-  permiso de red de enlaces se pide **dentro del gesto** del clic aunque el
-  módulo aún no haya cargado (`pedirPermisoDeRedEnElGesto` en `app.js`,
-  `origenesDeRed` en `link-check.js`, y `solicitarPermisoDeRed` consume esa
-  petición). Así el primer pintado no paga el parseo de los pesados y el idle
-  baja de 239,5 KB a 42,7 KB (−82,2 %). `app.js` conserva el núcleo (estado,
-  pintado, navegación y búsqueda) y usa todo lo demás en tiempo de ejecución;
-  lo que el núcleo o cualquier módulo necesita aunque los diferidos no hayan
-  cargado (`obtenerArbolDeMarcadores`, `esCampoEditable`,
-  `pedirPermisosOpcionales`, los helpers de IndexedDB…) vive en `app.js` /
-  `utilidades.js` / `link-check.js`. `papelera.js` ya no depende de
+  `enfoque.js` (reloj, foco, Pomodoro y RSS), `captura.js` (pestañas
+  abiertas, pegar enlace, Wayback y menú contextual), `tema.js` (estado de la
+  apariencia y validadores), `apariencia.js` (el panel de Apariencia y la
+  imagen de fondo propia), `cuentas.js` (cuentas y apps de Google) y
+  `extensiones.js` (sección de extensiones y su modal) se cargan **en
+  diferido**: en idle solo entran los cinco ligeros que se usan sin gesto
+  previo —`paleta.js`, `enfoque.js`, `captura.js`, `tema.js` y `cuentas.js`,
+  71,6 KB—; `ajustes.js` (16,0 KB) entra en idle únicamente si el permiso
+  opcional `storage` ya está concedido (Sync settings activo), para aplicar
+  los ajustes remotos como antes. Los otros ocho pesados —`apariencia.js`,
+  `ajustes.js` sin Sync, `papelera.js`, `salud.js`, `ayudante.js`,
+  `importacion.js`, `enlaces.js` y `extensiones.js`, 232,5 KB— no se piden
+  hasta su primer uso real (abrir el panel de Apariencia, Export/Import/Sync,
+  primer borrado, papelera, Salud/Duplicados, sección Other Browsers o su
+  primer gesto, Check links/Clear, tocar Broken Links o Extensiones, búsqueda
+  por operadores, Ctrl+K o los botones de la sección Extensiones), con oyentes
+  bootstrap que se retiran al cargar el módulo real. El permiso de red de
+  enlaces se pide **dentro del gesto** del clic aunque el módulo aún no haya
+  cargado (`pedirPermisoDeRedEnElGesto` en `app.js`, `origenesDeRed` en
+  `link-check.js`, y `solicitarPermisoDeRed` consume esa petición). Así el
+  primer pintado no paga el parseo de los pesados: `app.js` pasó de 268,2 KB a
+  208,7 KB (−59,5 KB, −22,2 %; −1.865 líneas) y la cabeza de 357,6 KB a
+  298,0 KB; el idle queda en 71,6 KB (frente a los ≈239 KB de la v1.41.0) y el
+  panel de Apariencia (18,4 KB) y Extensiones (21,5 KB) esperan a su primer
+  uso. `app.js` conserva el núcleo (estado, pintado, navegación y búsqueda),
+  los helpers de permisos (`apiPermisosDisponible`, `comoPromesa`,
+  `pedir/tiene/quitarPermisosOpcionales`, `abrirEnChrome`) y los bootstraps;
+  lo que cualquier módulo necesita aunque los diferidos no hayan cargado vive
+  en `app.js` / `utilidades.js` / `link-check.js`. `cargarModuloApariencia` y
+  `cargarModuloAjustes` encadenan `tema.js` antes (`tema.js` → `apariencia.js`
+  / `ajustes.js`), de modo que el estado y los validadores siempre están. La
+  paleta pide `apariencia.js` para «Appearance…» y `tema.js` para «Toggle
+  dark / light»; el interruptor de la cabecera guarda el modo elegido y lo
+  aplica al llegar `tema.js`; el avatar de Google reenvía el clic tras
+  `cuentas.js`; y los botones de Extensiones (refrescar, buscador de la
+  tienda, página `chrome://extensions`) atienden su primer clic aunque el
+  módulo aún no haya llegado. `papelera.js` ya no depende de
   `importacion.js`: los helpers de IndexedDB se movieron a `utilidades.js`, así
   que un borrado carga solo `papelera.js` (12,9 KB) y no el importador entero
   (71,8 KB). Ninguna extracción cambia
@@ -1110,6 +1129,8 @@ o de comparar las dos implementaciones sobre los mismos datos
 | P19 | En idle se cargaban los nueve módulos diferidos (239,5 KB de JS) en cada pestaña nueva, aunque no se fuera a usar Salud, Papelera, Importación ni Enlaces. | En idle solo entran `paleta.js`, `enfoque.js` y `captura.js` (42,7 KB), los que se usan sin gesto previo. Los seis pesados (192,7 KB) se piden al primer uso real con su bootstrap; `ajustes.js` (16,0 KB) solo entra en idle si `storage` está concedido (Sync activo). | Parseo en idle: **239,5 KB → 42,7 KB (−82,2 %)**; −196,8 KB que el arranque no pide |
 | P20 | `papelera.js` usaba los helpers de IndexedDB definidos en `importacion.js`: el primer borrado con la papelera bajo demanda habría tenido que cargar el importador entero (71,8 KB). | Los helpers (`IMPORT_BD_*`, `abrirBdImportacion`, `leer/escribir/borrar/vaciarEnAlmacen`) viven en `utilidades.js`, en cabeza. `papelera.js` se basta con sus 12,9 KB. | Borrar sin `importacion.js` cargado: **−71,8 KB** |
 | P21 | El permiso de red de enlaces se pide con `permissions.request()`, que Chrome solo admite dentro del gesto del clic. Con `enlaces.js` bajo demanda, el clic se reenvía al llegar el módulo, ya sin gesto. | El bootstrap pide el permiso en el gesto (`pedirPermisoDeRedEnElGesto`, con `origenesDeRed` movido a `link-check.js`) y `solicitarPermisoDeRed` consume esa petición (`tomarPermisoDeRedEnElGesto`) en vez de repetirla fuera del gesto. | Una sola petición, siempre dentro del gesto |
+| P22 | `app.js` (268,2 KB, 7.991 líneas) llevaba en el camino crítico el estado y la UI de tema/apariencia, las cuentas de Google y la gestión de extensiones (~1.850 líneas). | Esos bloques viven en `tema.js` (13,5 KB), `apariencia.js` (18,4 KB), `cuentas.js` (14,4 KB) y `extensiones.js` (21,5 KB). El núcleo conserva los helpers compartidos (permisos, `abrirEnChrome`) y los bootstraps. `tema.js` y `cuentas.js` entran en idle; `apariencia.js` (el panel) y `extensiones.js`, bajo demanda. | `app.js`: **268,2 KB → 208,7 KB** (−59,5 KB, −22,2 %; −1.865 líneas); cabeza: **357,6 → 298,0 KB**; idle: 42,7 → 71,6 KB; bajo demanda: 192,7 → 232,5 KB |
+| P23 | Al diferir tema/panel, el botón de Apariencia, el interruptor de la cabecera, el avatar de Google y los comandos de la paleta podían usarse antes de que su módulo cargara. | Bootstraps por gesto: Apariencia y la paleta encadenan `tema.js` → `apariencia.js`; el interruptor guarda el modo elegido y se aplica al llegar `tema.js`; el avatar reenvía el clic tras `cuentas.js`; Extensiones atiende refrescar, la tienda y `chrome://extensions` en el primer clic; `cargarModuloAjustes` encadena `tema.js`. | Ningún gesto perdido; los módulos siguen sin pedirse en el arranque |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1619,7 +1640,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **169 secciones y 1812 comprobaciones**, todas
+Al final imprime el total: hoy son **170 secciones y 1867 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1746,6 +1767,10 @@ reintroducir:
 | El permiso de red se pide en el gesto aunque `enlaces.js` no haya cargado | Que el clic reenviado al llegar el módulo llame a `permissions.request()` fuera del gesto (Chrome lo rechaza); si el usuario deniega, no se repite la petición. |
 | El importador de Chrome se atiende en el primer clic | Que `import-chrome` dependa de `initImportacion` y el primer clic se pierda mientras carga `importacion.js`. |
 | Los helpers de IndexedDB viven en el núcleo (`utilidades.js`) | Que `papelera.js` necesite `importacion.js` (~72 KB) solo para guardar un borrado, o que vuelvan a duplicarse en `importacion.js`. |
+| Tema, panel de Apariencia, cuentas y extensiones salen de `app.js` | Que el núcleo vuelva a cargar ~60 KB de UI que solo se usa al abrir el panel o tocar la sección; `app.js` queda en 208,7 KB y conserva permisos, `abrirEnChrome` y los bootstraps. |
+| El panel de Apariencia, el interruptor de tema y la paleta piden sus módulos al usarse | Que fallar en `tema.js`/`apariencia.js` dé `ReferenceError` o pierda el primer clic: `cargarModuloApariencia` encadena `tema.js`, el interruptor guarda el modo elegido y lo aplica al llegar, y la paleta encadena sus comandos. |
+| Cuentas de Google y Extensiones cargan sin gesto o al tocar la sección | Que el avatar quede sin inicial, que la sección Extensiones no liste nada, o que perderse el primer clic en refrescar, la tienda o `chrome://extensions`. |
+| `cargarModuloAjustes` encadena `tema.js` | Que Export/Import/Sync o el panel de Apariencia usen `apariencia`/validadores antes de que `tema.js` exista. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |
