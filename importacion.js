@@ -1,10 +1,12 @@
 /*
  * Importación desde otros navegadores de Bookmarks Dashboard (UI).
  *
- * Script clásico compartido: se carga ANTES que app.js (después de papelera
- * y ayudante, a los que usa en tiempo de ejecución junto con los parsers de
- * bookmarks-import.js). Aquí viven el estado del importador, la caché en
- * IndexedDB, la detección automática y el explorador de fuentes.
+ * Script clásico DIFERIDO: se pide al usar la sección Other Browsers (primer
+ * gesto o botones), desde la paleta o al pulsar el importador de Chrome. Usa
+ * en tiempo de ejecución ayudante.js y papelera.js junto con los parsers de
+ * bookmarks-import.js y los helpers de IndexedDB del núcleo (utilidades.js).
+ * Aquí viven el estado del importador, la detección automática y el
+ * explorador de fuentes.
  */
 
 // ------------------------------------------------- Marcadores de otros navegadores
@@ -174,102 +176,11 @@ const estadoImportacion = {
 };
 
 /*
- * En IndexedDB se guardan las fuentes ya parseadas, para que la lista
- * sobreviva a las recargas.
- *
- * Esto es importante: la página de nueva pestaña se recarga en cada
- * pestaña nueva, así que si las fuentes vivieran sólo en memoria, el usuario
- * vería la lista vacía cada vez que abría una pestaña. Con la caché, la
- * lista está ahí al instante y el escaneo sólo hace falta para refrescarla.
+ * La caché de IndexedDB (IMPORT_BD_*, abrirBdImportacion, leer/escribir/
+ * borrar/vaciarEnAlmacen) vive en utilidades.js, en el núcleo: también la usa
+ * papelera.js sin cargar este módulo. Aquí se sigue usando en tiempo de
+ * ejecución.
  */
-const IMPORT_BD = 'bookmarks-dashboard';
-const IMPORT_BD_VERSION = 3;
-const IMPORT_BD_FUENTES = 'fuentes';
-const IMPORT_BD_PAPELERA = 'papelera';
-
-/* --------------------------------------------------- Caché de fuentes (IndexedDB) */
-
-function abrirBdImportacion() {
-  return new Promise((resolver, rechazar) => {
-    if (typeof indexedDB === 'undefined') {
-      rechazar(new Error('IndexedDB no disponible'));
-      return;
-    }
-    const peticion = indexedDB.open(IMPORT_BD, IMPORT_BD_VERSION);
-    peticion.onupgradeneeded = () => {
-      const bd = peticion.result;
-      if (!bd.objectStoreNames.contains(IMPORT_BD_FUENTES)) {
-        bd.createObjectStore(IMPORT_BD_FUENTES);
-      }
-      if (!bd.objectStoreNames.contains(IMPORT_BD_PAPELERA)) {
-        bd.createObjectStore(IMPORT_BD_PAPELERA);
-      }
-    };
-    peticion.onsuccess = () => resolver(peticion.result);
-    peticion.onerror = () => rechazar(peticion.error);
-  });
-}
-
-function leerDeAlmacen(almacen, clave) {
-  return abrirBdImportacion().then(
-    (bd) =>
-      new Promise((resolver, rechazar) => {
-        const tx = bd.transaction(almacen, 'readonly');
-        const peticion = tx.objectStore(almacen).get(clave);
-        peticion.onsuccess = () => resolver(peticion.result || null);
-        peticion.onerror = () => rechazar(peticion.error);
-      })
-  );
-}
-
-function escribirEnAlmacen(almacen, clave, valor) {
-  return abrirBdImportacion().then(
-    (bd) =>
-      new Promise((resolver, rechazar) => {
-        const tx = bd.transaction(almacen, 'readwrite');
-        tx.objectStore(almacen).put(valor, clave);
-        tx.oncomplete = () => resolver();
-        tx.onerror = () => rechazar(tx.error);
-      })
-  );
-}
-
-/** Todas las entradas de un almacén (para la papelera histórica). */
-function leerTodasDeAlmacen(almacen) {
-  return abrirBdImportacion().then(
-    (bd) =>
-      new Promise((resolver, rechazar) => {
-        const tx = bd.transaction(almacen, 'readonly');
-        const peticion = tx.objectStore(almacen).getAll();
-        peticion.onsuccess = () => resolver(peticion.result || []);
-        peticion.onerror = () => rechazar(peticion.error);
-      })
-  );
-}
-
-function borrarDeAlmacen(almacen, clave) {
-  return abrirBdImportacion().then(
-    (bd) =>
-      new Promise((resolver, rechazar) => {
-        const tx = bd.transaction(almacen, 'readwrite');
-        tx.objectStore(almacen).delete(clave);
-        tx.oncomplete = () => resolver();
-        tx.onerror = () => rechazar(tx.error);
-      })
-  );
-}
-
-function vaciarAlmacen(almacen) {
-  return abrirBdImportacion().then(
-    (bd) =>
-      new Promise((resolver, rechazar) => {
-        const tx = bd.transaction(almacen, 'readwrite');
-        tx.objectStore(almacen).clear();
-        tx.oncomplete = () => resolver();
-        tx.onerror = () => rechazar(tx.error);
-      })
-  );
-}
 
 /**
  * Guarda las fuentes parseadas para que la lista no desaparezca al recargar.

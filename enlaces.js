@@ -1,12 +1,12 @@
 /*
  * Motor de comprobación de enlaces de Bookmarks Dashboard.
  *
- * Script clásico DIFERIDO: no se carga al abrir la pestaña; lo trae
- * app.js en idle o al primer uso (programarCargaDiferida / botones de
- * salud). Aquí viven el estado de la comprobación, el permiso de red,
- * el ejecutor con su cola, el explorador de problemas y el borrado de
- * resultados (con su entrada en la papelera). Usa en tiempo de ejecución
- * los globales de app.js y de link-check.js (cargado en cabeza).
+ * Script clásico DIFERIDO: se pide al pulsar Check links / Clear, al tocar la
+ * sección Broken Links, al abrir Salud o al buscar con operadores. Aquí viven
+ * el estado de la comprobación, el permiso de red (los orígenes se calculan en
+ * link-check.js, en cabeza), el ejecutor con su cola, el explorador de
+ * problemas y el borrado de resultados (con su entrada en la papelera). Usa en
+ * tiempo de ejecución los globales de app.js y de link-check.js.
  */
 
 /** Los resultados duran 7 días; después se vuelven a pedir. */
@@ -74,55 +74,11 @@ function redDisponible() {
   return typeof fetch === 'function' && typeof AbortController === 'function';
 }
 
-/** Origen que hace falta para poder pedir una URL cualquiera. */
-function origenDeRed() {
-  const manifiesto = chrome.runtime.getManifest();
-  const opcional = (manifiesto && manifiesto.optional_host_permissions) || [];
-  return opcional.length > 0 ? opcional[0] : '<all_urls>';
-}
-
-/* Más hosts que esto en un solo diálogo es peor que pedir el comodín. */
-const RED_MAX_ORIGENES = 20;
-
-/**
- * Orígenes concretos de los marcadores guardados, para pedir lo justo.
- *
- * El comodín de todos los sitios concede acceso a TODAS las webs. Con una
- * biblioteca normal basta con los hosts que el usuario ya tiene: se pide
- * `https://host/*` (y `http://` si el marcador es http). Si hay demasiados
- * orígenes, o el árbol aún no está cargado, se cae al comodín: un diálogo con
- * 50 hosts es peor que uno solo.
+/*
+ * origenDeRed() y origenesDeRed() viven en link-check.js (en cabeza): el
+ * bootstrap de app.js necesita calcular los orígenes dentro del gesto del clic
+ * aunque este módulo aún no haya cargado.
  */
-function origenesDeRed() {
-  const origenes = new Set();
-  const urls = estado.urlsChromeCrudas || [];
-  for (const url of urls) {
-    try {
-      const u = new URL(String(url));
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
-      /*
-       * Un host local no se comprueba (se marca `red-local`), así que tampoco
-       * hay por qué pedir permiso para él: el diálogo no debe nombrar la LAN.
-       */
-      if (typeof esDominioLocal === 'function' && esDominioLocal(u.hostname)) continue;
-      origenes.add(u.protocol + '//' + u.host + '/*');
-      if (origenes.size > RED_MAX_ORIGENES) return [origenDeRed()];
-    } catch (_) {
-      // URL rara: no aporta origen.
-    }
-  }
-  if (origenes.size === 0) {
-    /*
-     * Sin orígenes públicos puede ser que el árbol aún no haya cargado (no
-     * se sabe qué hará falta: comodín) o que la biblioteca ya esté cargada y
-     * no tenga ningún enlace que comprobar por red (solo locales, chrome://,
-     * javascript: o vacía): en ese caso no se pide permiso ninguno.
-     */
-    const arbolCargado = (estado.foldersList || []).length > 0;
-    return arbolCargado ? [] : [origenDeRed()];
-  }
-  return Array.from(origenes);
-}
 
 /**
  * ¿El permiso de red está concedido?
@@ -150,6 +106,10 @@ async function comprobarPermisoDeRed() {
  * Igual que `solicitarPermisoGestion`: la llamada va SIN NINGÚN await por
  * delante, dentro del propio manejador del clic, porque Chrome sólo admite
  * `permissions.request()` si el pedido viene de un gesto del usuario.
+ *
+ * Si el clic que cargó este módulo ya pidió el permiso en su gesto (bootstrap
+ * de app.js: `pedirPermisoDeRedEnElGesto`), se aprovecha esa petición en vez
+ * de volver a llamar a `permissions.request()` ya sin gesto.
  */
 async function solicitarPermisoDeRed() {
   if (!apiPermisosDisponible()) return false;
@@ -161,9 +121,12 @@ async function solicitarPermisoDeRed() {
     return true;
   }
 
+  const enVuelo =
+    typeof tomarPermisoDeRedEnElGesto === 'function' ? tomarPermisoDeRedEnElGesto() : null;
+
   // pedirPermisosOpcionales entra en la API de forma síncrona: el gesto del
   // clic sigue vivo aunque esta función sea async.
-  const concedido = !!(await pedirPermisosOpcionales({ origins: origenes }));
+  const concedido = !!(await (enVuelo || pedirPermisosOpcionales({ origins: origenes })));
 
   estadoComprobacion.permisoRed = !!concedido;
   estadoComprobacion.aviso = concedido

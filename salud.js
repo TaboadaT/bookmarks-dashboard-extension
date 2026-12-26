@@ -1,9 +1,10 @@
 /*
  * Salud de la biblioteca y duplicados de Bookmarks Dashboard.
  *
- * Script clásico compartido: se carga ANTES que app.js y usa en tiempo de
- * ejecución sus globales (estadoComprobacion, papelera, deshacer, pintar*).
- * El bloque de duplicados va al final del fichero, tras la salud.
+ * Script clásico DIFERIDO: se pide al pulsar Salud/Duplicados (o desde la
+ * paleta) y usa en tiempo de ejecución los globales del núcleo
+ * (estadoComprobacion, papelera, deshacer, pintar*). El bloque de duplicados
+ * va al final del fichero, tras la salud.
  */
 
 /* ------------------------------------------------ Salud de la biblioteca */

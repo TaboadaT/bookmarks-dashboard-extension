@@ -603,11 +603,12 @@ const marcasRendimientoInit = [];
 
 /*
  * Carga diferida de módulos por sección (paleta.js, ajustes.js, salud.js,
- * papelera.js, ayudante.js, importacion.js): no se cargan al abrir la pestaña,
- * sino en idle o al primer uso. Cada módulo se detecta por una global que
+ * papelera.js, ayudante.js, importación.js, enlaces.js, enfoque.js y
+ * captura.js): no se cargan al abrir la pestaña. En idle solo entran los
+ * ligeros que se usan sin gesto previo (paleta, enfoque y captura; además
+ * ajustes.js si Sync settings está activado); el resto se pide en el primer
+ * uso con los bootstrap de abajo. Cada módulo se detecta por una global que
  * define (señal): si ya está (el arnés lo precarga), no se inyecta nada.
- * Los puntos de entrada (botones, Ctrl+K, soltar ficheros) viven en los
- * bootstrap de abajo y llaman a la carga_alojada antes de usar el módulo.
  */
 const promesasModulos = {};
 
@@ -874,6 +875,38 @@ function cargarModuloEnlaces() {
     : cargarScriptUnaVez('enlaces.js');
 }
 
+/*
+ * El permiso de red solo se concede si `permissions.request()` sale dentro
+ * del gesto del clic. Si enlaces.js aún no ha cargado, el clic se reenvía al
+ * botón cuando llega el módulo —ya sin gesto—, así que la petición se lanza
+ * aquí, en el propio manejador, y solicitarPermisoDeRed() aprovecha el
+ * resultado en vez de volver a pedirlo.
+ */
+let permisoRedEnGesto = null;
+
+function pedirPermisoDeRedEnElGesto() {
+  if (typeof origenesDeRed !== 'function' || typeof pedirPermisosOpcionales !== 'function') {
+    return Promise.resolve(false);
+  }
+  let origenes = [];
+  try {
+    origenes = origenesDeRed();
+  } catch (_) {
+    return Promise.resolve(false);
+  }
+  if (origenes.length === 0) return Promise.resolve(true);
+  const peticion = pedirPermisosOpcionales({ origins: origenes });
+  permisoRedEnGesto = peticion;
+  return peticion;
+}
+
+/** Recoge (y consume) la petición de permiso lanzada en el gesto del clic. */
+function tomarPermisoDeRedEnElGesto() {
+  const peticion = permisoRedEnGesto;
+  permisoRedEnGesto = null;
+  return peticion;
+}
+
 /* --- Bootstrap del motor de enlaces: su botón espera a enlaces.js. */
 function alCargarEnlaces(ok) {
   if (ok === false || typeof initComprobacionEnlaces !== 'function') return;
@@ -888,8 +921,17 @@ function initComprobacionBootstrap() {
   }
   void esperarModulo('enlaces.js', 'initComprobacionEnlaces').then(alCargarEnlaces);
 
+  // Tocar la sección (o enfocarla con el teclado) pide el módulo sin esperar
+  // al botón: así se pinta la ayuda y se restauran los resultados guardados.
+  const zona = document.getElementById('panel-enlaces');
+  if (zona) {
+    escucharBootstrap('enlaces', zona, 'pointerdown', () => void cargarModuloEnlaces());
+    escucharBootstrap('enlaces', zona, 'focusin', () => void cargarModuloEnlaces());
+  }
+
   const boton = document.getElementById('link-check-start');
   escucharBootstrap('enlaces', boton, 'click', () => {
+    void pedirPermisoDeRedEnElGesto();
     void cargarModuloEnlaces().then((ok) => {
       if (ok && boton) boton.click();
     });
@@ -928,8 +970,8 @@ function initPapeleraBootstrap() {
 async function alCargarImportacion(ok) {
   if (ok === false || typeof initImportacion !== 'function') return;
   quitarOyentesBootstrap('importacion');
-  // El ayudante puede ir por detrás en la carga en paralelo (idle): la
-  // importación lo usa en cuanto se despierta, así que se espera primero.
+  // La paleta pide importación y ayudante a la vez: la importación lo usa en
+  // cuanto se despierta, así que se espera primero a que esté.
   await cargarModuloAyudante();
   iniciarModuloUnaVez('importacion', initImportacion);
 }
@@ -970,6 +1012,16 @@ function initImportacionBootstrap() {
     if (boton) boton.click();
   });
 
+  // El importador nativo de Chrome solo necesita importacion.js (no el
+  // ayudante): sin bootstrap, el primer clic se perdería mientras carga.
+  escucharBootstrap('importacion', document.getElementById('import-chrome'), 'click', () => {
+    void cargarModuloImportacion().then((ok) => {
+      if (ok && typeof abrirEnChrome === 'function') {
+        abrirEnChrome('chrome://settings/importData');
+      }
+    });
+  });
+
   const zona = document.getElementById('panel-navegadores');
   if (zona) {
     escucharBootstrap('importacion', zona, 'pointerdown', () => void asegurarImportacion());
@@ -992,20 +1044,36 @@ function initImportacionBootstrap() {
 }
 
 /**
- * En idle (o a los 1,2 s) se cargan los módulos diferidos: el primer pintado
- * no paga su parseo, pero quedan listos sin que nadie tenga que pedirlos.
+ * En idle (o a los 1,2 s) se cargan SOLO los módulos ligeros que se usan sin
+ * un gesto previo: la paleta (Ctrl+K y atajos), enfoque (reloj/Pomodoro) y
+ * captura (pegado de enlaces). Los módulos pesados —ajustes, papelera,
+ * salud, ayudante, importación y enlaces (~196 KB)— no se piden hasta su
+ * primer uso real, mediante los bootstrap de arriba.
+ *
+ * Excepción: si el permiso opcional `storage` ya está concedido (el usuario
+ * activó Sync settings), se carga también ajustes.js (15,8 KB) para aplicar
+ * los ajustes remotos y pintar el estado de Sync como antes.
  */
 function programarCargaDiferida() {
   const cargarTodo = () => {
-    if (typeof construirCopiaAjustes !== 'function') void cargarScriptUnaVez('ajustes.js');
-    if (typeof registrarEnPapelera !== 'function') void cargarScriptUnaVez('papelera.js');
     if (typeof abrirPaleta !== 'function') void cargarScriptUnaVez('paleta.js');
-    if (typeof abrirSalud !== 'function') void cargarScriptUnaVez('salud.js');
-    if (typeof detectarConAyudante !== 'function') void cargarScriptUnaVez('ayudante.js');
-    if (typeof initComprobacionEnlaces !== 'function') void cargarScriptUnaVez('enlaces.js');
-    if (typeof initImportacion !== 'function') void cargarScriptUnaVez('importacion.js');
     if (typeof initEnfoque !== 'function') void cargarScriptUnaVez('enfoque.js');
     if (typeof initPegadoDeEnlaces !== 'function') void cargarScriptUnaVez('captura.js');
+
+    // Sync activo: comprobar el permiso no pide nada al usuario (contains).
+    try {
+      if (typeof apiPermisosDisponible === 'function' && apiPermisosDisponible()) {
+        tienePermisosOpcionales({ permissions: ['storage'] })
+          .then((concedido) => {
+            if (concedido && typeof construirCopiaAjustes !== 'function') {
+              void cargarScriptUnaVez('ajustes.js');
+            }
+          })
+          .catch(() => {});
+      }
+    } catch (_) {
+      // Sin API de permisos no hay Sync activo que comprobar.
+    }
   };
 
   try {
@@ -1591,6 +1659,10 @@ function abrirPanelDeApariencia() {
   if (!modal) return;
 
   pintarControlesDeApariencia();
+  // El modal incluye Export/Import/Sync settings (ajustes.js, ~16 KB): se
+  // pide al abrir el panel, no en el arranque. Al llegar corren initAjustes e
+  // initSincronizacion, que pintan el estado real del botón Sync.
+  if (typeof cargarModuloAjustes === 'function') void cargarModuloAjustes();
   modal.classList.remove('is-hidden');
   aislarFondo();
 
@@ -6268,11 +6340,6 @@ async function moverMarcadorConFlechas(item, delta) {
     item.parentId ||
     (nivel.tipo === 'carpeta' && nivel.folderId ? nivel.folderId : null);
   if (!parentId) return false;
-
-  if (typeof obtenerHijosDeCarpeta !== 'function' && typeof cargarModuloEnlaces === 'function') {
-    await cargarModuloEnlaces();
-  }
-  if (typeof obtenerHijosDeCarpeta !== 'function') return false;
 
   const hijos = await obtenerHijosDeCarpeta(parentId);
   if (!hijos) return false;

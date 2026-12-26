@@ -981,3 +981,63 @@ async function comprobarEnlaces(enlaces, opciones = {}) {
 
   return { resultados, cancelado, unidades: trabajos.length };
 }
+
+/* ------------------------------------------- Orígenes de red (permiso opcional) */
+
+/*
+ * Viven aquí (link-check.js va en cabeza) y no en enlaces.js: el bootstrap de
+ * app.js calcula los orígenes dentro del gesto del clic para pedir el permiso
+ * de red aunque enlaces.js todavía no haya cargado. Usan en tiempo de
+ * ejecución `estado.urlsChromeCrudas` (app.js) y `esDominioLocal` (este mismo
+ * fichero).
+ */
+
+/** Origen que hace falta para poder pedir una URL cualquiera. */
+function origenDeRed() {
+  const manifiesto = chrome.runtime.getManifest();
+  const opcional = (manifiesto && manifiesto.optional_host_permissions) || [];
+  return opcional.length > 0 ? opcional[0] : '<all_urls>';
+}
+
+/* Más hosts que esto en un solo diálogo es peor que pedir el comodín. */
+const RED_MAX_ORIGENES = 20;
+
+/**
+ * Orígenes concretos de los marcadores guardados, para pedir lo justo.
+ *
+ * El comodín de todos los sitios concede acceso a TODAS las webs. Con una
+ * biblioteca normal basta con los hosts que el usuario ya tiene: se pide
+ * `https://host/*` (y `http://` si el marcador es http). Si hay demasiados
+ * orígenes, o el árbol aún no está cargado, se cae al comodín: un diálogo con
+ * 50 hosts es peor que uno solo.
+ */
+function origenesDeRed() {
+  const origenes = new Set();
+  const urls = estado.urlsChromeCrudas || [];
+  for (const url of urls) {
+    try {
+      const u = new URL(String(url));
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      /*
+       * Un host local no se comprueba (se marca `red-local`), así que tampoco
+       * hay por qué pedir permiso para él: el diálogo no debe nombrar la LAN.
+       */
+      if (typeof esDominioLocal === 'function' && esDominioLocal(u.hostname)) continue;
+      origenes.add(u.protocol + '//' + u.host + '/*');
+      if (origenes.size > RED_MAX_ORIGENES) return [origenDeRed()];
+    } catch (_) {
+      // URL rara: no aporta origen.
+    }
+  }
+  if (origenes.size === 0) {
+    /*
+     * Sin orígenes públicos puede ser que el árbol aún no haya cargado (no
+     * se sabe qué hará falta: comodín) o que la biblioteca ya esté cargada y
+     * no tenga ningún enlace que comprobar por red (solo locales, chrome://,
+     * javascript: o vacía): en ese caso no se pide permiso ninguno.
+     */
+    const arbolCargado = (estado.foldersList || []).length > 0;
+    return arbolCargado ? [] : [origenDeRed()];
+  }
+  return Array.from(origenes);
+}

@@ -1,12 +1,12 @@
 /*
  * Cliente del ayudante nativo (ping/detect) de Bookmarks Dashboard.
  *
- * Script clásico compartido: se carga ANTES que app.js (después de
- * bookmarks-import.js, cuyos parsers usa fuenteDesdeAyudante) y usa en
- * tiempo de ejecución los globales de app.js (estadoImportacion, pintar*,
- * mezclarFuentesImportacion, guardarCacheFuentes). Aquí vive el protocolo:
- * conectar, montar los trozos con su presupuesto total y convertir cada
- * fuente en un árbol listo para el panel.
+ * Script clásico DIFERIDO: se pide junto con importacion.js (al usar la
+ * sección Other Browsers, desde la paleta o al pulsar Find browsers). Usa en
+ * tiempo de ejecución los parsers de bookmarks-import.js y los globales de
+ * importacion.js/app.js (estadoImportacion, pintar*, mezclarFuentesImportacion,
+ * guardarCacheFuentes). Aquí vive el protocolo: conectar, montar los trozos
+ * con su presupuesto total y convertir cada fuente en un árbol listo.
  */
 
 /* ------------------------------------------------ Ayudante nativo (opcional) */

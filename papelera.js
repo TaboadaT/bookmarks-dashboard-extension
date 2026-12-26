@@ -1,11 +1,11 @@
 /*
  * Papelera histórica de Bookmarks Dashboard (30 días).
  *
- * Script clásico compartido: se carga EN DIFERIDO (lo trae app.js en idle o
- * al primer borrado) y usa en tiempo de ejecución los globales de app.js
- * (restaurarMarcadores, restaurarSubarbol, guardarColoresCarpetas,
- * coloresCarpetas y los helpers de IndexedDB). Su propio estado
- * (estadoPapelera, papeleraMemoria) vive aquí.
+ * Script clásico DIFERIDO: se pide al primer borrado o al abrir la papelera
+ * (y usa en tiempo de ejecución los globales del núcleo: restaurarMarcadores,
+ * restaurarSubarbol, guardarColoresCarpetas, coloresCarpetas y los helpers de
+ * IndexedDB, que viven en utilidades.js). Su propio estado (estadoPapelera,
+ * papeleraMemoria) vive aquí.
  */
 
 /* ------------------------------------------------------- Papelera histórica */
@@ -419,7 +419,8 @@ function initPapeleraHistorial() {
     });
   }
 
-  // Purga silenciosa de lo caducado nada más arrancar.
+  // Purga silenciosa de lo caducado al cargar el módulo (primer uso de la
+  // papelera: el primer borrado o al abrirla; ya no se pide en idle).
   void listarPapelera();
 }
 

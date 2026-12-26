@@ -1,10 +1,12 @@
 /*
  * Copia de ajustes y sincronización opcional de Bookmarks Dashboard.
  *
- * Script clásico compartido: se carga ANTES que app.js y usa en tiempo de
- * ejecución sus globales (validadores de apariencia, guardar*, estado de
- * colores/preferencias y descargarArchivo). La sincronización pide el
- * permiso storage sólo en el clic del botón; sin él no se lee ni se escribe.
+ * Script clásico DIFERIDO: se pide al abrir el panel de Apariencia, al pulsar
+ * Export/Import/Sync o en idle si el permiso `storage` ya está concedido
+ * (Sync activo). Usa en tiempo de ejecución los globales del núcleo
+ * (validadores de apariencia, guardar*, estado de colores/preferencias y
+ * descargarArchivo). La sincronización pide el permiso storage sólo en el
+ * clic del botón; sin él no se lee ni se escribe.
  */
 
 /* ------------------------------------------------- Copia de ajustes */

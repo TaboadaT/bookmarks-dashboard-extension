@@ -594,5 +594,102 @@ function initColoresDeCarpeta() {
   sincronizarFilaDeColor();
 }
 
+/* ------------------------------------- Almacén IndexedDB (compartido) */
+
+/*
+ * En IndexedDB se guardan las fuentes ya parseadas de la importación y las
+ * entradas de la papelera histórica, para que sobrevivan a las recargas.
+ *
+ * Vive en el núcleo (utilidades.js, en cabeza) y no en importacion.js: la
+ * papelera.js se pide sola al primer borrado, sin tener que cargar el módulo
+ * de importación entero (~75 KB) sólo para abrir la base de datos.
+ */
+const IMPORT_BD = 'bookmarks-dashboard';
+const IMPORT_BD_VERSION = 3;
+const IMPORT_BD_FUENTES = 'fuentes';
+const IMPORT_BD_PAPELERA = 'papelera';
+
+function abrirBdImportacion() {
+  return new Promise((resolver, rechazar) => {
+    if (typeof indexedDB === 'undefined') {
+      rechazar(new Error('IndexedDB no disponible'));
+      return;
+    }
+    const peticion = indexedDB.open(IMPORT_BD, IMPORT_BD_VERSION);
+    peticion.onupgradeneeded = () => {
+      const bd = peticion.result;
+      if (!bd.objectStoreNames.contains(IMPORT_BD_FUENTES)) {
+        bd.createObjectStore(IMPORT_BD_FUENTES);
+      }
+      if (!bd.objectStoreNames.contains(IMPORT_BD_PAPELERA)) {
+        bd.createObjectStore(IMPORT_BD_PAPELERA);
+      }
+    };
+    peticion.onsuccess = () => resolver(peticion.result);
+    peticion.onerror = () => rechazar(peticion.error);
+  });
+}
+
+function leerDeAlmacen(almacen, clave) {
+  return abrirBdImportacion().then(
+    (bd) =>
+      new Promise((resolver, rechazar) => {
+        const tx = bd.transaction(almacen, 'readonly');
+        const peticion = tx.objectStore(almacen).get(clave);
+        peticion.onsuccess = () => resolver(peticion.result || null);
+        peticion.onerror = () => rechazar(peticion.error);
+      })
+  );
+}
+
+function escribirEnAlmacen(almacen, clave, valor) {
+  return abrirBdImportacion().then(
+    (bd) =>
+      new Promise((resolver, rechazar) => {
+        const tx = bd.transaction(almacen, 'readwrite');
+        tx.objectStore(almacen).put(valor, clave);
+        tx.oncomplete = () => resolver();
+        tx.onerror = () => rechazar(tx.error);
+      })
+  );
+}
+
+/** Todas las entradas de un almacén (para la papelera histórica). */
+function leerTodasDeAlmacen(almacen) {
+  return abrirBdImportacion().then(
+    (bd) =>
+      new Promise((resolver, rechazar) => {
+        const tx = bd.transaction(almacen, 'readonly');
+        const peticion = tx.objectStore(almacen).getAll();
+        peticion.onsuccess = () => resolver(peticion.result || []);
+        peticion.onerror = () => rechazar(peticion.error);
+      })
+  );
+}
+
+function borrarDeAlmacen(almacen, clave) {
+  return abrirBdImportacion().then(
+    (bd) =>
+      new Promise((resolver, rechazar) => {
+        const tx = bd.transaction(almacen, 'readwrite');
+        tx.objectStore(almacen).delete(clave);
+        tx.oncomplete = () => resolver();
+        tx.onerror = () => rechazar(tx.error);
+      })
+  );
+}
+
+function vaciarAlmacen(almacen) {
+  return abrirBdImportacion().then(
+    (bd) =>
+      new Promise((resolver, rechazar) => {
+        const tx = bd.transaction(almacen, 'readwrite');
+        tx.objectStore(almacen).clear();
+        tx.oncomplete = () => resolver();
+        tx.onerror = () => rechazar(tx.error);
+      })
+  );
+}
+
 
 /* Captura, enfoque, Wayback y RSS viven en captura.js y enfoque.js (diferidos). */

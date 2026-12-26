@@ -11448,6 +11448,226 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'Clear escribe vacío al momento y el temporizador cancelado no lo pisa después');
   }
 
+  console.log('\n== 172. Fase 2: carga bajo demanda (solo los ligeros en idle, el resto al primer uso) ==');
+  {
+    const scriptsDe172 = (h) => Array.from(h.doc.querySelectorAll('script')).map((s) => s.src);
+    const simularCarga172 = (h, nombre, ruta) => {
+      const script = h.doc.querySelectorAll('script').find((s) => s.src === nombre);
+      if (!script) return false;
+      vm.runInContext(fs.readFileSync(ruta, 'utf8'), h.ctx, { filename: nombre });
+      if (typeof script.onload === 'function') script.onload();
+      return true;
+    };
+
+    // A) En idle (sin Sync) solo se piden paleta, enfoque y captura.
+    const h172a = await cargar({
+      sinDiferidos: true,
+      antesDeThemeInit: (sandbox) => {
+        sandbox.requestIdleCallback = (fn) => { sandbox.__idle172 = fn; };
+        // El mock del arnés concede cualquier permiso de extensión por
+        // defecto; aquí se simula una instalación sin Sync (storage denegado).
+        const contiene = sandbox.chrome.permissions.contains;
+        sandbox.chrome.permissions.contains = (q) => {
+          if (q && Array.isArray(q.permissions) && q.permissions.includes('storage')) {
+            return Promise.resolve(false);
+          }
+          return contiene(q);
+        };
+      },
+    });
+    h172a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172a.ctx);
+    await esperar(40);
+    eq(scriptsDe172(h172a).length, 0, 'sin idle todavía no se pide ningún módulo');
+    eq(typeof h172a.sandbox.__idle172, 'function', 'programarCargaDiferida usa requestIdleCallback');
+    h172a.sandbox.__idle172();
+    await esperar(20);
+    eq(scriptsDe172(h172a).sort().join(','), 'captura.js,enfoque.js,paleta.js',
+      'en idle (sin Sync) solo entran los tres ligeros (42,6 KB)');
+    ok(!scriptsDe172(h172a).includes('ajustes.js') &&
+       !scriptsDe172(h172a).includes('papelera.js') &&
+       !scriptsDe172(h172a).includes('salud.js') &&
+       !scriptsDe172(h172a).includes('ayudante.js') &&
+       !scriptsDe172(h172a).includes('importacion.js') &&
+       !scriptsDe172(h172a).includes('enlaces.js'),
+      'los seis pesados (~196 KB) no se piden en idle');
+
+    // B) Con Sync activo (permiso storage concedido) también entra ajustes.js.
+    const h172b = await cargar({
+      sinDiferidos: true,
+      antesDeThemeInit: (sandbox) => {
+        sandbox.requestIdleCallback = (fn) => { sandbox.__idle172b = fn; };
+        const contiene = sandbox.chrome.permissions.contains;
+        sandbox.chrome.permissions.contains = (q) => {
+          if (q && Array.isArray(q.permissions) && q.permissions.includes('storage')) {
+            return Promise.resolve(true);
+          }
+          return contiene(q);
+        };
+      },
+    });
+    h172b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172b.ctx);
+    await esperar(40);
+    h172b.sandbox.__idle172b();
+    await esperar(30);
+    ok(scriptsDe172(h172b).includes('ajustes.js'),
+      'con Sync activo, ajustes.js sí entra en idle para aplicar los ajustes remotos');
+    eq(scriptsDe172(h172b).filter((s) =>
+      ['papelera.js', 'salud.js', 'ayudante.js', 'importacion.js', 'enlaces.js'].includes(s)).length,
+      0, 'y el resto de pesados sigue sin pedirse');
+
+    // C) Abrir el panel de Apariencia pide ajustes.js y pinta el estado de Sync.
+    const h172c = await cargar({ sinDiferidos: true });
+    h172c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172c.ctx);
+    await esperar(40);
+    ok(!scriptsDe172(h172c).includes('ajustes.js'), 'sin abrir Apariencia, ajustes.js no está');
+    await vm.runInContext('abrirPanelDeApariencia()', h172c.ctx);
+    ok(scriptsDe172(h172c).includes('ajustes.js'), 'abrir el panel pide ajustes.js');
+    ok(simularCarga172(h172c, 'ajustes.js', AJUSTES_JS), 'se inyecta el <script> de ajustes.js');
+    await esperar(40);
+    eq(await leer(h172c.ctx, 'typeof sincronizacionActiva'), 'boolean',
+      'al llegar corren initAjustes e initSincronizacion');
+    eq(h172c.doc.getElementById('sync-activar').textContent, 'Sync settings: Off',
+      'y el botón Sync refleja el estado real (apagado sin permiso)');
+
+    // D) Export settings sin módulo: el bootstrap lo pide y reenvía el clic.
+    const h172d = await cargar({ sinDiferidos: true });
+    h172d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172d.ctx);
+    await esperar(40);
+    h172d.doc.getElementById('ajustes-exportar').click();
+    ok(scriptsDe172(h172d).includes('ajustes.js'), 'Export settings pide ajustes.js al primer clic');
+    simularCarga172(h172d, 'ajustes.js', AJUSTES_JS);
+    await esperar(40);
+    ok(/Export|Settings exported/.test(h172d.doc.getElementById('copiar-live').textContent),
+      'y el clic se reenvía al listener real (exporta o avisa de que no se puede)');
+
+    // E) La papelera no arrastra importacion.js: los helpers IDB viven en el núcleo.
+    const h172e = await cargar({ sinDiferidos: true });
+    ok(await leer(h172e.ctx,
+      "typeof leerTodasDeAlmacen === 'function' && typeof abrirBdImportacion === 'function' && typeof IMPORT_BD_PAPELERA === 'string'"),
+      'los helpers de IndexedDB están en el núcleo antes de cargar ningún módulo');
+    ok(!fs.readFileSync(IMPORTACION_JS, 'utf8').includes('function leerTodasDeAlmacen'),
+      'importacion.js ya no los duplica');
+    const bar172 = h172e.arbol.children[0];
+    const work172 = bar172.children[0];
+    bar172.children.forEach((c, i) => { c.parentId = bar172.id; c.index = i; });
+    work172.children.forEach((b, i) => { b.parentId = work172.id; b.index = i; });
+    h172e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172e.ctx);
+    await esperar(40);
+    const grid172 = h172e.doc.getElementById('main-content-grid');
+    grid172.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar172.id)).click();
+    await esperar(50);
+    grid172.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work172.id)).click();
+    await esperar(50);
+    const tarjeta172 = grid172.querySelectorAll('.bookmark-card')[0];
+    tarjeta172.focus();
+    tarjeta172.dispatch('keydown', { key: 'Delete' });
+    await esperar(30);
+    ok(scriptsDe172(h172e).includes('papelera.js'), 'borrar pide papelera.js');
+    ok(!scriptsDe172(h172e).includes('importacion.js'),
+      'y no importacion.js (solo los helpers IDB del núcleo)');
+    simularCarga172(h172e, 'papelera.js', PAPELERA_JS);
+    await esperar(100);
+    eq(h172e.acciones.bookmarksRemovidos.length, 1, 'el borrado se completa');
+    eq(await leer(h172e.ctx, '(async () => (await listarPapelera()).length)()'), 1,
+      'y la entrada queda en la papelera sin haber cargado importación');
+
+    // F) Tocar la sección Broken Links pide enlaces.js sin pedir permiso.
+    const h172f = await cargar({ sinDiferidos: true });
+    h172f.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172f.ctx);
+    await esperar(40);
+    h172f.doc.getElementById('panel-enlaces').dispatch('pointerdown', {});
+    await esperar(20);
+    ok(scriptsDe172(h172f).includes('enlaces.js'), 'tocar Broken Links pide enlaces.js');
+    eq(h172f.acciones.permisosRed.length, 0, 'sin pedir permiso de red todavía');
+
+    // G) Check links pide el permiso en el gesto, antes de cargar el módulo.
+    const h172g = await cargar({ sinDiferidos: true });
+    h172g.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172g.ctx);
+    await esperar(40);
+    eq(await leer(h172g.ctx, 'typeof origenesDeRed'), 'function',
+      'origenesDeRed vive en el núcleo (link-check.js)');
+    ok(!fs.readFileSync(ENLACES_JS, 'utf8').includes('function origenesDeRed'),
+      'enlaces.js ya no lo duplica');
+    h172g.doc.getElementById('link-check-start').click();
+    eq(h172g.acciones.permisosRed.length, 1,
+      'el permiso de red sale de forma síncrona en el clic, antes de cargar enlaces.js');
+    ok(Array.isArray(h172g.acciones.permisosRed[0]) &&
+       h172g.acciones.permisosRed[0].length > 0 &&
+       h172g.acciones.permisosRed[0].every((o) => /^https?:\/\/[^*]+\/\*$/.test(o)),
+      'y pide los orígenes concretos del árbol, no el comodín: ' +
+      JSON.stringify(h172g.acciones.permisosRed[0]));
+    ok(simularCarga172(h172g, 'enlaces.js', ENLACES_JS), 'se inyecta enlaces.js');
+    await esperar(200);
+    eq(h172g.acciones.permisosRed.length, 1,
+      'al llegar el módulo no se vuelve a pedir permiso fuera del gesto');
+    eq(await leer(h172g.ctx, 'estadoComprobacion.permisoRed'), true,
+      'el permiso concedido en el gesto se aplica a la comprobación');
+    await vm.runInContext(
+      'if (typeof detenerComprobacion === "function") detenerComprobacion()', h172g.ctx);
+
+    // H) Permiso denegado en el gesto: no se repite la petición.
+    const h172h = await cargar({ sinDiferidos: true, redDenegada: true });
+    h172h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172h.ctx);
+    await esperar(40);
+    h172h.doc.getElementById('link-check-start').click();
+    eq(h172h.acciones.permisosRed.length, 1, 'denegado: la petición también sale en el gesto');
+    simularCarga172(h172h, 'enlaces.js', ENLACES_JS);
+    await esperar(120);
+    eq(h172h.acciones.permisosRed.length, 1, 'al llegar el módulo no se pide otra vez');
+    eq(await leer(h172h.ctx, 'estadoComprobacion.permisoRed'), false, 'el permiso queda denegado');
+    ok(String(await leer(h172h.ctx, 'estadoComprobacion.aviso || ""')).includes('did not allow'),
+      'y se avisa de que Chrome no dio acceso');
+
+    // I) Clear results pide enlaces.js sin pedir permiso.
+    const h172i = await cargar({ sinDiferidos: true });
+    h172i.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172i.ctx);
+    await esperar(40);
+    h172i.doc.getElementById('link-refresh').click();
+    ok(scriptsDe172(h172i).includes('enlaces.js'), 'Clear results pide enlaces.js');
+    eq(h172i.acciones.permisosRed.length, 0, 'sin pedir permiso de red');
+
+    // J) El importador de Chrome se atiende en el primer clic.
+    const h172j = await cargar({ sinDiferidos: true });
+    h172j.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172j.ctx);
+    await esperar(40);
+    h172j.doc.getElementById('import-chrome').click();
+    ok(scriptsDe172(h172j).includes('importacion.js'), "Chrome's importer pide importacion.js");
+    simularCarga172(h172j, 'importacion.js', IMPORTACION_JS);
+    await esperar(40);
+    ok(h172j.tabsCreadas.some((t) => t.url === 'chrome://settings/importData'),
+      'y al llegar se abre chrome://settings/importData');
+
+    // K) Primer gesto en Other Browsers: ayudante primero, importación después.
+    const h172k = await cargar({ sinDiferidos: true });
+    h172k.doc.readyState = 'loading';
+    await vm.runInContext('init()', h172k.ctx);
+    await esperar(40);
+    h172k.doc.getElementById('import-deteccion').dispatch('pointerdown', {});
+    await esperar(20);
+    ok(scriptsDe172(h172k).includes('ayudante.js'),
+      'el primer gesto en Other Browsers pide ayudante.js');
+    ok(!scriptsDe172(h172k).includes('importacion.js'), 'primero el ayudante; importación va detrás');
+    simularCarga172(h172k, 'ayudante.js', AYUDANTE_JS);
+    await esperar(20);
+    ok(scriptsDe172(h172k).includes('importacion.js'), 'al llegar el ayudante se pide importacion.js');
+    simularCarga172(h172k, 'importacion.js', IMPORTACION_JS);
+    await esperar(40);
+    ok(h172k.doc.getElementById('import-ayudante').textContent.includes('Helper'),
+      'y al llegar importacion.js se pinta el estado del ayudante en la sección');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

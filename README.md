@@ -35,12 +35,19 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `theme-init.js` | Aplica tema, acento y fondo antes del primer pintado. Es además la **lista de opciones válidas y los topes** de la apariencia (`APARIENCIA_LIMITES`). |
 | `styles.css` | Estilos; los colores viven en tokens (`:root`, los `[data-theme]` y los `[data-accent]`). |
 | `app.js` | Núcleo: lectura de marcadores, render, búsqueda, navegación, cuentas de Google, gestión de extensiones, carga de módulos diferidos y helpers comunes (`obtenerArbolDeMarcadores`, `esCampoEditable`, `pedirPermisosOpcionales`, diálogos). |
-| `utilidades.js` | En cabeza: exportación (CSV/Markdown/HTML Netscape/JSON), búsquedas guardadas, títulos vacíos y colores de carpeta. |
-| `captura.js` | Diferido: guardar pestañas abiertas, pegar enlace, archivar en Wayback y activar el menú contextual. |
-| `enfoque.js` | Diferido: reloj, foco del día y Pomodoro; feeds RSS manuales. |
+| `utilidades.js` | En cabeza: exportación (CSV/Markdown/HTML Netscape/JSON), búsquedas guardadas, títulos vacíos, colores de carpeta y los helpers de IndexedDB (`IMPORT_BD_*`, `abrirBdImportacion`, `leer/escribir/borrar/vaciar`), compartidos por la caché de importación y la papelera. |
+| `captura.js` | Diferido en idle (ligero): guardar pestañas abiertas, pegar enlace, archivar en Wayback y activar el menú contextual. |
+| `enfoque.js` | Diferido en idle (ligero): reloj, foco del día y Pomodoro; feeds RSS manuales. |
+| `paleta.js` | Diferido en idle (ligero): paleta de comandos (Ctrl/Cmd+K), panel de atajos y el comando que enciende cada módulo pesado. |
+| `ajustes.js` | Bajo demanda: copia de ajustes (Export/Import) y sincronización opcional; se pide al abrir Apariencia, al pulsar sus botones o en idle solo si Sync está activo. |
+| `papelera.js` | Bajo demanda: historial de borrados de 30 días con restauración; se pide al primer borrado o al abrir la papelera. |
+| `salud.js` | Bajo demanda: salud de la biblioteca y duplicados; se pide al pulsar sus botones o desde la paleta. |
+| `ayudante.js` | Bajo demanda: protocolo con el ayudante nativo; se pide junto con `importacion.js`. |
+| `importacion.js` | Bajo demanda: importar de otros navegadores (estado, detección automática y explorador); se pide al usar la sección Other Browsers, la paleta o el importador de Chrome. |
+| `enlaces.js` | Bajo demanda: motor de comprobación de enlaces y su explorador; se pide al pulsar Check links/Clear, tocar la sección Broken Links, abrir Salud o buscar con operadores. |
 | `popup.html` / `popup.js` | Popup del icono («Save this page»): título editable y carpeta destino recordada. |
 | `bookmarks-import.js` | Módulo puro: parsers de marcadores (HTML, JSON de Chromium, JSON de Firefox), detección de perfiles, normalización de URLs y deduplicación. Sin DOM ni API de Chrome. |
-| `link-check.js` | Módulo puro: reúne los enlaces del árbol de Chrome, traduce la respuesta del servidor a una severidad honesta, agrupa los problemas y lanza la cola de comprobación. Sin DOM ni `fetch` (la red se pasa por parámetros). |
+| `link-check.js` | Módulo puro: reúne los enlaces del árbol de Chrome, traduce la respuesta del servidor a una severidad honesta, agrupa los problemas y lanza la cola de comprobación. Sin DOM ni `fetch` (la red se pasa por parámetros). Incluye `esDominioLocal`, `leerTextoConTope` y el cálculo de orígenes de red (`origenDeRed`/`origenesDeRed`) para que el bootstrap pueda pedir el permiso en el gesto del clic. |
 | `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `bookmarks-import.js`). |
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
@@ -712,18 +719,33 @@ apuntando a la carpeta anterior.
   `papelera.js` (historial de borrados), `ayudante.js` (protocolo nativo),
   `ajustes.js` (copia y sincronización), `salud.js` (salud de la biblioteca y
   duplicados), `paleta.js` (paleta de comandos y atajos), `importacion.js`
-  (importar de otros navegadores: estado, caché, detección y explorador),
+  (importar de otros navegadores: estado, detección y explorador),
   `enlaces.js` (motor de comprobación de enlaces y su explorador),
   `enfoque.js` (reloj, foco, Pomodoro y RSS) y `captura.js` (pestañas
-  abiertas, pegar enlace, Wayback y menú contextual) se
-  cargan **en diferido** —en idle tras el arranque o al primer uso (Ctrl+K,
-  botón de salud, primer gesto en la sección…, con oyentes bootstrap que se
-  retiran al cargar el módulo real)—, así que el primer pintado no paga su
-  parseo. `app.js` conserva el núcleo (estado, pintado, navegación y
-  búsqueda) y usa todo lo demás en tiempo de ejecución; lo que el núcleo
-  necesita aunque los diferidos no hayan cargado (`obtenerArbolDeMarcadores`,
-  `esCampoEditable`, `pedirPermisosOpcionales`…) vive en `app.js`. Ninguna
-  extracción cambia
+  abiertas, pegar enlace, Wayback y menú contextual) se cargan **en
+  diferido**: en idle solo entran los tres ligeros que se usan sin gesto
+  previo —`paleta.js`, `enfoque.js` y `captura.js`, 42,7 KB—; `ajustes.js`
+  (16,0 KB) entra en idle únicamente si el permiso opcional `storage` ya está
+  concedido (Sync settings activo), para aplicar los ajustes remotos como
+  antes. Los otros seis pesados —`ajustes.js` sin Sync, `papelera.js`,
+  `salud.js`, `ayudante.js`, `importacion.js` y `enlaces.js`, 192,7 KB— no se
+  piden hasta su primer uso real (abrir Apariencia, Export/Import/Sync, primer
+  borrado, papelera, Salud/Duplicados, sección Other Browsers o su primer
+  gesto, Check links/Clear, tocar Broken Links, búsqueda por operadores o
+  Ctrl+K), con oyentes bootstrap que se retiran al cargar el módulo real. El
+  permiso de red de enlaces se pide **dentro del gesto** del clic aunque el
+  módulo aún no haya cargado (`pedirPermisoDeRedEnElGesto` en `app.js`,
+  `origenesDeRed` en `link-check.js`, y `solicitarPermisoDeRed` consume esa
+  petición). Así el primer pintado no paga el parseo de los pesados y el idle
+  baja de 239,5 KB a 42,7 KB (−82,2 %). `app.js` conserva el núcleo (estado,
+  pintado, navegación y búsqueda) y usa todo lo demás en tiempo de ejecución;
+  lo que el núcleo o cualquier módulo necesita aunque los diferidos no hayan
+  cargado (`obtenerArbolDeMarcadores`, `esCampoEditable`,
+  `pedirPermisosOpcionales`, los helpers de IndexedDB…) vive en `app.js` /
+  `utilidades.js` / `link-check.js`. `papelera.js` ya no depende de
+  `importacion.js`: los helpers de IndexedDB se movieron a `utilidades.js`, así
+  que un borrado carga solo `papelera.js` (12,9 KB) y no el importador entero
+  (71,8 KB). Ninguna extracción cambia
   nombres: la suite pasó intacta tras cada una, y una guarda final comprueba
   que los `id` de `index.html` y los del DOM simulado coinciden y que el orden
   de scripts es el mismo en ambos sitios. El cableado común de diálogos
@@ -1085,6 +1107,9 @@ o de comparar las dos implementaciones sobre los mismos datos
 | P16 | Cada navegación destruía y recreaba el árbol lateral entero (hasta 600 nodos / ~2 000 elementos con listeners). | Navegar sólo mueve `is-actual` si la estructura (carpetas, colores, desplegados, tope) no cambió y la carpeta destino ya tiene fila; si no, reconstruye. | Navegación entre carpetas visibles sin recrear nodos |
 | P17 | `refrescarAccesosRapidos()` limpiaba y ordenaba los usos en cada repintado, incluso dentro de una carpeta donde la fila está oculta. | Dentro de una carpeta sale antes de tocar la lista; en la raíz reutiliza las tarjetas mientras el histórico no cambie (`usosVersion`). | Sin trabajo ni DOM en navegación de carpetas |
 | P18 | `registrarUso()` escribía todo el histórico (hasta 200 entradas) en `localStorage` en el mismo clic de abrir un marcador. | Guardado diferido 400 ms; se vuelca en `pagehide` y `Clear` lo cancela y escribe vacío al momento. | Una escritura por ráfaga de aperturas, fuera del clic |
+| P19 | En idle se cargaban los nueve módulos diferidos (239,5 KB de JS) en cada pestaña nueva, aunque no se fuera a usar Salud, Papelera, Importación ni Enlaces. | En idle solo entran `paleta.js`, `enfoque.js` y `captura.js` (42,7 KB), los que se usan sin gesto previo. Los seis pesados (192,7 KB) se piden al primer uso real con su bootstrap; `ajustes.js` (16,0 KB) solo entra en idle si `storage` está concedido (Sync activo). | Parseo en idle: **239,5 KB → 42,7 KB (−82,2 %)**; −196,8 KB que el arranque no pide |
+| P20 | `papelera.js` usaba los helpers de IndexedDB definidos en `importacion.js`: el primer borrado con la papelera bajo demanda habría tenido que cargar el importador entero (71,8 KB). | Los helpers (`IMPORT_BD_*`, `abrirBdImportacion`, `leer/escribir/borrar/vaciarEnAlmacen`) viven en `utilidades.js`, en cabeza. `papelera.js` se basta con sus 12,9 KB. | Borrar sin `importacion.js` cargado: **−71,8 KB** |
+| P21 | El permiso de red de enlaces se pide con `permissions.request()`, que Chrome solo admite dentro del gesto del clic. Con `enlaces.js` bajo demanda, el clic se reenvía al llegar el módulo, ya sin gesto. | El bootstrap pide el permiso en el gesto (`pedirPermisoDeRedEnElGesto`, con `origenesDeRed` movido a `link-check.js`) y `solicitarPermisoDeRed` consume esa petición (`tomarPermisoDeRedEnElGesto`) en vez de repetirla fuera del gesto. | Una sola petición, siempre dentro del gesto |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1594,7 +1619,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **168 secciones y 1772 comprobaciones**, todas
+Al final imprime el total: hoy son **169 secciones y 1812 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1716,6 +1741,11 @@ reintroducir:
 | Navegar por el árbol lateral reutiliza las filas | Que cada clic de carpeta destruya y recree hasta 600 nodos con sus listeners; un cambio de color o de desplegados sí reconstruye. |
 | Los accesos rápidos se cachean y su histórico se guarda diferido | Que cada repintado recree las tarjetas en vano, que cada apertura escriba el histórico en el clic o que el temporizador pise un Clear. |
 | La limpieza no deja ids huérfanos ni helpers duplicados | Que vuelvan ids sin referencia en `index.html` o una copia de `esCampoEditable` en `captura.js`. |
+| En idle solo se cargan los módulos ligeros (42,7 KB) | Que cada pestaña nueva siga parseando ~239 KB de diferidos; con Sync activo solo se añade `ajustes.js` (16,0 KB), nunca los otros cinco pesados. |
+| Cada pesado se pide en su primer uso sin arrastrar a otros | Que Export/Sync/Apariencia no carguen `ajustes.js`, que borrar arrastre `importacion.js` o que el primer gesto en Other Browsers / Broken Links no cargue su módulo. |
+| El permiso de red se pide en el gesto aunque `enlaces.js` no haya cargado | Que el clic reenviado al llegar el módulo llame a `permissions.request()` fuera del gesto (Chrome lo rechaza); si el usuario deniega, no se repite la petición. |
+| El importador de Chrome se atiende en el primer clic | Que `import-chrome` dependa de `initImportacion` y el primer clic se pierda mientras carga `importacion.js`. |
+| Los helpers de IndexedDB viven en el núcleo (`utilidades.js`) | Que `papelera.js` necesite `importacion.js` (~72 KB) solo para guardar un borrado, o que vuelvan a duplicarse en `importacion.js`. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |
