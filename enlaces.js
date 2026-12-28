@@ -198,7 +198,13 @@ async function solicitarDeRed(url, opciones = {}) {
       typeof dominioDe === 'function' &&
       esDominioLocal(dominioDe(salida.urlFinal));
 
-    if (opciones.pedirTexto && !finalEsLocal && /text\/html|application\/xml|text\/plain/i.test(tipoContenido)) {
+    /*
+     * Un redirect que acaba en una dirección local/privada no se da por sano
+     * ni se lee su cuerpo: misma regla que con un enlace local directo.
+     */
+    if (finalEsLocal) return { error: 'redireccion-local' };
+
+    if (opciones.pedirTexto && /text\/html|application\/xml|text\/plain/i.test(tipoContenido)) {
       const longitud = Number(cabeceras && cabeceras.get('content-length')) || 0;
       if (longitud <= COMPROBACION_TOPE_TEXTO) {
         /*

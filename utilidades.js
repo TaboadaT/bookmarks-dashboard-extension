@@ -94,12 +94,14 @@ function exportarACSV(filas) {
 }
 
 function exportarAMarkdown(filas) {
-  const escaparTitulo = (texto) => String(texto || '').replace(/([\[\]])/g, '\\$1');
+  const sinSaltos = (texto) => String(texto || '').replace(/[\r\n]+/g, ' ');
+  const escaparTitulo = (texto) => sinSaltos(texto).replace(/([\[\]])/g, '\\$1');
   return (filas || [])
     .map((f) => {
-      const url = String(f.url || '').replace(/\)/g, '\\)');
+      // En Markdown también rompen el enlace los paréntesis sin escapar.
+      const url = String(f.url || '').replace(/[\r\n]+/g, '').replace(/[()]/g, '\\$&');
       return '- [' + escaparTitulo(f.title || f.url) + '](' + url + ')' +
-        (f.folder ? ' — ' + f.folder : '');
+        (f.folder ? ' - ' + sinSaltos(f.folder) : '');
     })
     .join('\n');
 }

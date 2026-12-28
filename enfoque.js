@@ -37,6 +37,23 @@ function actualizarReloj() {
   if (saludo) saludo.textContent = saludoSegunHora(ahora.getHours());
 }
 
+let temporizadorReloj = null;
+
+/**
+ * Programa el reloj para el próximo cambio de minuto (antes un setInterval de
+ * 20 s podía ir hasta 19 s por detrás). Con unref en las pruebas para que no
+ * mantenga vivo el proceso.
+ */
+function programarReloj() {
+  const ahora = new Date();
+  const espera = Math.max(250, (60 - ahora.getSeconds()) * 1000 - ahora.getMilliseconds() + 30);
+  temporizadorReloj = setTimeout(() => {
+    actualizarReloj();
+    programarReloj();
+  }, espera);
+  if (temporizadorReloj && temporizadorReloj.unref) temporizadorReloj.unref();
+}
+
 function leerFocoDia() {
   try {
     const dato = JSON.parse(localStorage.getItem(CLAVE_FOCO_DIA) || 'null');
@@ -147,8 +164,7 @@ function initEnfoque() {
   }
 
   actualizarReloj();
-  const temporizadorReloj = setInterval(actualizarReloj, 20000);
-  if (temporizadorReloj && temporizadorReloj.unref) temporizadorReloj.unref();
+  programarReloj();
 
   pintarPomodoro();
   const iniciar = document.getElementById('pomodoro-iniciar');
@@ -451,6 +467,9 @@ async function refrescarFeedsRss(opciones = {}) {
           signal: control ? control.signal : undefined,
         });
         if (!r || !r.ok) continue;
+        // Un feed que redirige a la red local no se lee (misma regla anti-LAN).
+        const finalFeed = String((r && r.url) || '');
+        if (finalFeed && esFuenteRssLocal(finalFeed)) continue;
         const items = extraerTitularesRss(await leerTextoConTope(r, 1024 * 1024));
         if (items.length > 0) {
           mapa[urlFuente] = { actualizado: Date.now(), items };

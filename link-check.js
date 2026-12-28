@@ -271,6 +271,23 @@ async function leerTextoConTope(respuesta, topeBytes) {
   } catch (_) {
     // Se cae al camino entero recortado.
   }
+  /*
+   * Sin streams (Chrome 105 ya los tiene): única vía de reserva. Si el
+   * servidor declara un content-length mayor que el tope, ni se pide el
+   * cuerpo; si no lo declara, se lee y se recorta (no hay otra forma sin
+   * getReader).
+   */
+  let declarado = 0;
+  try {
+    const cabeceras = respuesta && respuesta.headers;
+    if (cabeceras && typeof cabeceras.get === 'function') {
+      declarado = Number(cabeceras.get('content-length')) || 0;
+    }
+  } catch (_) {
+    declarado = 0;
+  }
+  if (declarado > max) return '';
+
   const completo =
     respuesta && typeof respuesta.text === 'function' ? await respuesta.text() : '';
   return String(completo || '').slice(0, max);
@@ -639,6 +656,16 @@ function clasificarRespuesta(url, respuesta, opciones = {}) {
       decision.severidad = SEVERIDAD_NO_COMPROBABLE;
       decision.motivo = 'no-comprobable';
       decision.detalle = 'This browser cannot send web requests';
+      return decision;
+    }
+    /*
+     * Un redirect que acaba en una dirección local/privada no se declara sano
+     * ni roto: es la red de casa y no se ha leído nada de allí.
+     */
+    if (respuesta.error === 'redireccion-local') {
+      decision.severidad = SEVERIDAD_NO_COMPROBABLE;
+      decision.motivo = 'red-local';
+      decision.detalle = 'Redirected to a local or private address: not checked';
       return decision;
     }
     /*

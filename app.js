@@ -645,6 +645,10 @@ function cargarScriptUnaVez(nombre) {
     }
     if (promesasModulos[nombre] === entrada) delete promesasModulos[nombre];
     entrada.resolver(false);
+    // Que el fallo no sea silencioso: el módulo no se podrá usar en esta página.
+    if (typeof anunciar === 'function') {
+      anunciar('copiar-live', 'Could not load part of the interface. Reload the page.');
+    }
   };
   try {
     script = document.createElement('script');
@@ -4615,8 +4619,12 @@ function animateValue(id, start, end, duration) {
     animaciones.delete(id);
   }
 
-  // Garantiza siempre el valor final exacto.
-  const reducirMovimiento = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Garantiza siempre el valor final exacto. matchMedia puede no existir en
+  // entornos recortados: sin él se anima igual que antes.
+  const reducirMovimiento =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (start === end || reducirMovimiento || document.hidden) {
     obj.textContent = String(end);
     return;

@@ -1225,6 +1225,17 @@ function poblarDestinosImportacion() {
       opcion.value = c.id;
       grupo.appendChild(opcion);
     });
+    // El tope de 50 es por tamaño del desplegable; si se corta, se dice.
+    if (primeros.length > 50) {
+      const mas = crearElemento(
+        'option',
+        null,
+        '… and ' + (primeros.length - 50) + ' more folders (not listed)'
+      );
+      mas.value = '';
+      mas.disabled = true;
+      grupo.appendChild(mas);
+    }
     select.appendChild(grupo);
   }
 
@@ -1934,26 +1945,46 @@ function planDeImportacion(nodos, existentes, muertos) {
   return plan;
 }
 
+/*
+ * Tope GLOBAL de creaciones en vuelo (marcadores y carpetas): antes las
+ * carpetas hermanas iban en paralelo y cada una lanzaba su propia tanda de 8,
+ * así que el tope real era 8 × nº de carpetas hermanas.
+ */
+let creacionesEnVuelo = 0;
+const colaDeCreaciones = [];
+
+function conLimiteDeCreacion(tarea) {
+  return new Promise((resolver) => {
+    const lanzar = () => {
+      creacionesEnVuelo++;
+      Promise.resolve()
+        .then(tarea)
+        .then(
+          (valor) => resolver({ ok: true, valor }),
+          () => resolver({ ok: false, valor: null })
+        )
+        .finally(() => {
+          creacionesEnVuelo = Math.max(0, creacionesEnVuelo - 1);
+          const siguiente = colaDeCreaciones.shift();
+          if (siguiente) siguiente();
+        });
+    };
+    if (creacionesEnVuelo < TOPE_CREACION_PARALELA) lanzar();
+    else colaDeCreaciones.push(lanzar);
+  });
+}
+
 /** Crea un marcador y devuelve si ha funcionado. */
 function crearMarcador(marcador, parentId) {
-  return new Promise((resolver) => {
-    try {
-      Promise.resolve(
-        comoPromesa(() =>
-          chrome.bookmarks.create({
-            parentId,
-            title: marcador.titulo,
-            url: marcador.url,
-          })
-        )
-      ).then(
-        () => resolver(true),
-        () => resolver(false)
-      );
-    } catch (_) {
-      resolver(false);
-    }
-  });
+  return conLimiteDeCreacion(() =>
+    comoPromesa(() =>
+      chrome.bookmarks.create({
+        parentId,
+        title: marcador.titulo,
+        url: marcador.url,
+      })
+    )
+  ).then((resultado) => resultado.ok);
 }
 
 /**
@@ -1975,19 +2006,20 @@ async function ejecutarPlan(plan, parentId, setTexto, contador) {
     setTexto('Importing… ' + contador.creadas);
   }
 
-  // Las carpetas hermanas se crean en paralelo (cada una espera a su propia
-  // creación antes de recursar dentro): el orden de llegada lo da Chrome, el
-  // contenido de cada una no depende de las demás.
+  // Las carpetas hermanas se crean en paralelo, pero cada creación pasa por
+  // el tope GLOBAL de 8 en vuelo (marcadores y carpetas comparten el cupo).
   await Promise.all(
     plan.carpetas.map(async (sub) => {
-      let nueva = null;
-      try {
-        nueva = await chrome.bookmarks.create({ parentId, title: sub.titulo });
-      } catch (_) {
+      const resultado = await conLimiteDeCreacion(() =>
+        comoPromesa(() =>
+          chrome.bookmarks.create({ parentId, title: sub.titulo })
+        )
+      );
+      if (!resultado.ok || !resultado.valor) {
         contador.fallos++;
         return;
       }
-      await ejecutarPlan(sub, nueva.id, setTexto, contador);
+      await ejecutarPlan(sub, resultado.valor.id, setTexto, contador);
     })
   );
 }

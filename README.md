@@ -813,13 +813,11 @@ apuntando a la carpeta anterior.
   el del `Bookmarks` de Chromium **no lleva filtro**, porque ese fichero se
   llama exactamente `Bookmarks`, sin extensión, y un filtro por extensión lo
   esconde justo cuando el usuario va a buscarlo.
-- La caché en IndexedDB usa la base `bookmarks-dashboard` (versión 2) con dos
-  almacenes: `carpetas` (el `FileSystemDirectoryHandle`) y `fuentes` (los
-  árboles ya parseados). El handle guardado **se valida al leerlo**
-  (`typeof handle.queryPermission === 'function'`): si una entrada quedó
-  corrupta o es de otra versión, se descarta en vez de dejar al usuario
-  atascado pidiendo permisos para siempre. La lista guardada se reutiliza tal
-  cual durante 6 horas; el botón "Rescan" siempre fuerza una lectura nueva.
+- La caché en IndexedDB usa la base `bookmarks-dashboard` (versión 3) con dos
+  almacenes: `fuentes` (los árboles ya parseados) y `papelera` (las entradas
+  de la papelera histórica). Los helpers de IndexedDB viven en `utilidades.js`
+  (en cabeza). La lista guardada de fuentes se reutiliza tal cual durante 6
+  horas; el botón "Clear" la borra.
 - El estado de la sección es siempre explícito: "No browsers found yet",
   "N browsers found", "Watching X — browsers are detected automatically",
   "Access to X needs to be granted again" o el aviso de error concreto,
@@ -857,8 +855,11 @@ comprobar.
 en *Cannot be checked*: no se le hace **ninguna** petición (`red-local`). Antes se
 le hacía un `GET` y sólo se evitaba leer el cuerpo, así que un marcador
 manipulado o importado de un HTML ajeno podía sondear la LAN. La misma guardia se
-aplica a la URL **final** de un redirect (`solicitarDeRed`), por si un enlace
-público acaba en un router interno. Las pruebas 97a y 96h lo cubren.
+aplica a la URL **final** de un redirect (`solicitarDeRed`): si un enlace
+público acaba en un router interno, la respuesta no se da por sana ni se lee su
+cuerpo; queda como *no comprobable* con motivo `red-local`
+(`redireccion-local`). En RSS un redirect a la red local no se lee ni guarda
+titulares. Las pruebas 97a y 96h lo cubren.
 
 El progreso **no repinta una vez por dirección**: `alAvanzar` suena por cada URL
 distinta (hasta 3 000) y cada repintado volvía a agrupar la lista entera. Se
@@ -892,11 +893,14 @@ nombres.
 Quedan dos límites asumidos: un **nombre DNS público que resuelva a una IP
 privada** (`localtest.me`, `127.0.0.1.nip.io`) no se puede detectar sin resolver
 DNS, y un **redirect** del comprobador hace la petición antes de saber dónde
-acaba (si acaba en local no se lee su cuerpo). El cuerpo de la página se lee
+acaba (si la URL final es local no se lee su cuerpo y el resultado queda como
+*no comprobable*, nunca sano). El cuerpo de la página se lee
 siempre en streaming con tope de 200 KB (`leerTextoConTope`), aunque falte
-`content-length` o mienta. Los feeds RSS rechazan los hosts locales/LAN y nunca
-piden permiso para ellos; importar ajustes rechaza ficheros de más de 1 MB; y
-el service worker solo atiende mensajes cuyo remitente es la propia extensión.
+`content-length` o mienta; sin streams (Chrome 105 ya los tiene) se respeta al
+menos `content-length` antes de leer. Los feeds RSS rechazan los hosts
+locales/LAN y nunca piden permiso para ellos; importar ajustes rechaza ficheros
+de más de 1 MB; y el service worker solo atiende mensajes cuyo remitente es la
+propia extensión.
 
 ### Severidades, no un "sí o no"
 
@@ -1121,9 +1125,9 @@ en `:root`— las muestras enseñarían siempre el tema activo, no el que se ofr
 ## Rendimiento: qué se midió y qué se cambió
 
 Todo lo de esta sección está **medido**, no supuesto. Las cifras salen de
-cargar el código real en un `vm` (`capturas-bookmarks-dashboard/medir-ronda-2.js`)
-o de comparar las dos implementaciones sobre los mismos datos
-(`verificar-rendimiento.js`).
+cargar el código real en un `vm` de Node o de comparar las dos implementaciones
+sobre los mismos datos durante las rondas de rendimiento; fueron mediciones
+puntuales y sus scripts no forman parte del paquete distribuido.
 
 | # | Qué pasaba | Qué hay ahora | Medido |
 | --- | --- | --- | --- |
@@ -1659,7 +1663,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **172 secciones y 1963 comprobaciones**, todas
+Al final imprime el total: hoy son **173 secciones y 1991 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1802,6 +1806,13 @@ reintroducir:
 | El omnibox descarta respuestas viejas | Que una búsqueda lenta de una consulta anterior pise las sugerencias de lo que se está escribiendo. |
 | Wayback solo cuenta respuestas de `web.archive.org` | Que un redirect con 200 en otro host se dé por archivado. |
 | `Check https versions` ignora el segundo clic | Que dos clics lancen dos pasadas de red y se pisen los resultados. |
+| El tema, las animaciones y las cuentas no dependen de entornos completos | Que `initTheme` o `animateValue` revienten sin `matchMedia`; al cargar cuentas de `localStorage` se acotan id (64), etiqueta (120) y correo (200). |
+| El Markdown escapa `(` y `)` y los saltos; el desplegable de importación avisa del tope de 50 | Que una URL con paréntesis rompa el enlace o que se oculten carpetas sin decirlo. |
+| El fallback sin streams de `leerTextoConTope` respeta `content-length` | Que sin `getReader` se lea un cuerpo enorme cuyo tamaño ya se declaró. |
+| Las creaciones de la importación comparten un tope global de 8 | Que varias carpetas hermanas multipliquen las llamadas en vuelo (8 × nº de carpetas). |
+| Un redirect a la red local no se da por sano ni se lee (enlaces y RSS) | Que un enlace público que acaba en un router interno figure como sano, o que un feed lea y guarde titulares de la LAN. |
+| Un fallo de carga de módulo deja aviso visible | Que un módulo que no carga deje la interfaz muda; el botón Sync arranca neutro («…») hasta que `ajustes.js` pinta el estado real y el reloj se actualiza al cambiar de minuto (no con un intervalo de 20 s). |
+| El smoke con extensión real queda pendiente de Chrome for Testing | El smoke local abre `index.html` como `file://`; Chrome estable bloquea `--load-extension`, así que la carga real de la extensión (CSP de `extension_pages`, SW, popup) debe validarse en Chrome for Testing. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

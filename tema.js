@@ -35,7 +35,11 @@ function initTheme() {
   });
 
   // Si el usuario nunca eligió manualmente, seguir la preferencia del sistema.
+  // matchMedia puede no existir en entornos recortados (theme-init.js ya lo
+  // contempla): sin él, el interruptor sigue funcionando y no se cae.
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  if (!mq) return;
   const alCambiarPreferencia = (e) => {
     if (aparienciaLeer(APARIENCIA.claves.tema)) return; // hay elección explícita
 

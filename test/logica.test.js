@@ -6083,11 +6083,16 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     });
 
     const privado = await leer(h.ctx, "solicitarDeRed('https://evil.test/x', { pedirTexto: true })");
-    eq(privado.estado, 200, 'el estado del redirect se informa igual');
-    eq(privado.texto, '', 'pero el HTML del host privado no se baja');
-    eq(privado.urlFinal, 'http://192.168.1.5/admin',
-      'la URL final queda registrada para el aviso de "Now at"');
+    eq(privado.error, 'redireccion-local',
+      'un redirect a la red local no se informa como 200 sano: queda como redirección local');
+    eq(privado.estado, undefined, 'ni se da estado del host privado');
+    eq(privado.texto, undefined, 'ni se baja el HTML del host privado');
     ok(!leido, 'ni siquiera se llama al cuerpo del host privado');
+    const clasifPrivado = await leer(h.ctx,
+      "clasificarRespuesta('https://evil.test/x', { error: 'redireccion-local' })");
+    eq(clasifPrivado.severidad, 'no-comprobable',
+      'y el clasificador lo deja en no comprobable (no sano ni roto)');
+    eq(clasifPrivado.motivo, 'red-local', 'con motivo red-local');
 
     // Control: un redirect publico normal si se lee.
     h.sandbox.fetchImpl = () => Promise.resolve({
@@ -7149,7 +7154,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       `exportarAMarkdown([{ title: '[A]', url: 'https://a.test/)', folder: 'Carpeta' }])`);
     ok(md.includes('\\[A\\]'), 'Markdown escapa los corchetes del título');
     ok(md.includes('https://a.test/\\)'), 'y el paréntesis de la URL');
-    ok(md.includes('— Carpeta'), 'y añade la carpeta');
+    ok(md.includes('- Carpeta'), 'y añade la carpeta');
 
     const grid = h122.doc.getElementById('main-content-grid');
     const work = h122.arbol.children[0].children[0];
@@ -7297,7 +7302,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       h115.ctx,
       "exportarAMarkdown([{ title:'A [x]', url:'https://a.test/', folder:'Carpeta' }])"
     );
-    ok(md115.includes('[A \\[x\\]](https://a.test/) — Carpeta'),
+    ok(md115.includes('[A \\[x\\]](https://a.test/) - Carpeta'),
       'el Markdown exporta título y carpeta sin extras');
   }
 
@@ -12528,6 +12533,158 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'y la comprobación queda marcada como hecha');
     eq(await leer(h175g.ctx, 'estadoSalud.datos.httpsListos.length'), 1,
       'con la https sana en la lista');
+  }
+
+  console.log('\n== 176. P3: robustez (matchMedia, cuentas, Markdown, topes, semáforo, redirects, avisos y reloj) ==');
+  {
+    // A) B10: initTheme sin matchMedia no revienta; cuentas con longitudes acotadas.
+    const h176a = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        if (sandbox.window) sandbox.window.matchMedia = undefined;
+        almacen.googleCuentas = JSON.stringify([{
+          id: 'x'.repeat(100),
+          etiqueta: 'E'.repeat(500),
+          email: 'a'.repeat(1000),
+          indice: 0,
+          activa: true,
+        }]);
+      },
+    });
+    h176a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h176a.ctx);
+    await esperar(40);
+    eq(await leer(h176a.ctx, 'typeof initTheme'), 'function',
+      'initTheme se carga aunque matchMedia no exista');
+    eq(h176a.doc.documentElement.getAttribute('data-theme'), 'dark',
+      'y el tema queda aplicado sin lanzar');
+    eq(await leer(h176a.ctx, 'estado.cuentas[0].etiqueta.length'), 120,
+      'la etiqueta de la cuenta se recorta a 120 caracteres');
+    eq(await leer(h176a.ctx, 'estado.cuentas[0].email.length'), 200,
+      'el correo se recorta a 200');
+    eq(await leer(h176a.ctx, 'estado.cuentas[0].id.length'), 64,
+      'el id se recorta a 64');
+
+    // B) B14: Markdown escapa también el paréntesis de apertura y los saltos.
+    const h176b = await cargar();
+    const md176 = await leer(h176b.ctx,
+      "exportarAMarkdown([{ title: 'A\\nB', url: 'https://x176.test/a(b)c', folder: 'Carp\\neta' }])");
+    ok(md176.startsWith('- [A B](https://x176.test/a\\(b\\)c) - Carp eta'),
+      'Markdown escapa los dos paréntesis y aplana los saltos de línea: ' + md176);
+
+    // C) B14: el desplegable de importación avisa cuando oculta carpetas.
+    const h176c = await cargar();
+    h176c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h176c.ctx);
+    await esperar(40);
+    await leer(h176c.ctx, 'poblarDestinosImportacion()');
+    const opciones176c = h176c.doc.getElementById('import-destino')
+      .querySelectorAll('option');
+    ok(opciones176c.some((o) => o.disabled && /more folders \(not listed\)/.test(o.textContent)),
+      'si hay más de 50 carpetas de primer nivel, el desplegable lo dice');
+    ok(!opciones176c.some((o) => !o.disabled && o.value === ''),
+      'y el aviso no es seleccionable como destino');
+
+    // D) B14: el fallback sin streams respeta content-length antes de leer.
+    const h176d = await cargar();
+    const leer176 = await leer(h176d.ctx, 'leerTextoConTope');
+    let leido176d = false;
+    const sinStreams176 = {
+      headers: { get: (n) => (n === 'content-length' ? '999999' : null) },
+      text: async () => { leido176d = true; return 'x'.repeat(5000); },
+    };
+    eq(await leer176(sinStreams176, 1024), '',
+      'con content-length mayor que el tope no se lee el cuerpo');
+    eq(leido176d, false, 'ni se llama a text()');
+    eq(await leer176({ text: async () => 'abcdef' }, 1024), 'abcdef',
+      'sin content-length declarado se lee y se recorta como antes');
+
+    // E) B14: tope GLOBAL de 8 creaciones en vuelo con carpetas hermanas.
+    const h176e = await cargar();
+    h176e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h176e.ctx);
+    await esperar(40);
+    let enVuelo176 = 0;
+    let maxEnVuelo176 = 0;
+    let secuencia176 = 0;
+    h176e.chrome.bookmarks.create = (o) => new Promise((resolver) => {
+      enVuelo176++;
+      if (enVuelo176 > maxEnVuelo176) maxEnVuelo176 = enVuelo176;
+      setTimeout(() => {
+        enVuelo176--;
+        resolver({ id: 'c176_' + (++secuencia176), title: o.title, ...o });
+      }, 4);
+    });
+    const ejecutarPlan176 = await leer(h176e.ctx, 'ejecutarPlan');
+    const marcadores176 = (n) => Array.from({ length: n }, (_, i) => ({
+      url: 'https://x176.test/' + i, titulo: 'X' + i,
+    }));
+    const plan176 = {
+      marcadores: [],
+      carpetas: [1, 2, 3, 4].map((n) => ({
+        titulo: 'Carpeta ' + n,
+        marcadores: marcadores176(5),
+        carpetas: [],
+      })),
+    };
+    const contador176 = { creadas: 0, fallos: 0 };
+    await ejecutarPlan176(plan176, '1', () => {}, contador176);
+    ok(maxEnVuelo176 <= 8,
+      'el semáforo global mantiene como mucho 8 creaciones en vuelo (máx ' + maxEnVuelo176 + ')');
+    ok(maxEnVuelo176 >= 2, 'y sí aprovecha el paralelismo (máx ' + maxEnVuelo176 + ')');
+    eq(contador176.creadas, 20, 'se crean los 20 marcadores');
+    eq(contador176.fallos, 0, 'sin fallos');
+    eq(enVuelo176, 0, 'y no queda ninguna creación en vuelo');
+
+    // F) M1: RSS no lee el cuerpo si el feed redirige a la red local.
+    const h176f = await cargar();
+    h176f.doc.readyState = 'loading';
+    await vm.runInContext('init()', h176f.ctx);
+    await esperar(40);
+    await leer(h176f.ctx, "guardarFuentesRss(['https://feed176.example/rss.xml'])");
+    let leido176f = false;
+    h176f.sandbox.fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      url: 'http://192.168.1.10/feed',
+      headers: { get: () => 'application/rss+xml' },
+      text: async () => { leido176f = true; return '<rss><channel><item><title>LAN</title></item></channel></rss>'; },
+    });
+    const refresco176f = await leer(h176f.ctx, 'refrescarFeedsRss({ temporizadorMs: 200 })');
+    eq(refresco176f, false, 'un feed que redirige a la LAN no se refresca');
+    eq(leido176f, false, 'ni se lee su cuerpo');
+    ok(!String(h176f.almacen.rssEntradas || '').includes('feed176'),
+      'ni se guardan titulares de la LAN');
+
+    // G) M3: fallo definitivo de un módulo deja aviso visible.
+    const h176g = await cargar({ sinDiferidos: true });
+    h176g.doc.readyState = 'loading';
+    await vm.runInContext('init()', h176g.ctx);
+    await esperar(40);
+    await leer(h176g.ctx, 'void (globalThis.__p176 = cargarScriptUnaVez("salud.js"))');
+    await esperar(10);
+    const scriptSalud176g = h176g.doc.querySelectorAll('script').find((s) => s.src === 'salud.js');
+    ok(!!scriptSalud176g, 'se inyecta salud.js');
+    scriptSalud176g.onerror();
+    await esperar(10);
+    eq(await leer(h176g.ctx, '__p176'), false, 'la promesa resuelve false');
+    ok(h176g.doc.getElementById('copiar-live').textContent.includes('Could not load part of the interface'),
+      'y se anuncia el fallo en vez de dejarlo silencioso');
+
+    // H) M3: el reloj se programa al siguiente minuto (no un setInterval de 20 s)
+    //    y el botón Sync arranca en estado neutro hasta que cargue ajustes.js.
+    const h176h = await cargar();
+    h176h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h176h.ctx);
+    await esperar(40);
+    eq(await leer(h176h.ctx, 'temporizadorReloj !== null'), true,
+      'initEnfoque programa el reloj con un temporizador al siguiente minuto');
+    ok(!fs.readFileSync(ENFOQUE_JS, 'utf8').includes('setInterval(actualizarReloj'),
+      'y ya no usa el setInterval de 20 s');
+    const html176h = fs.readFileSync(INDEX, 'utf8');
+    ok(/id="sync-activar"[^>]*>Sync settings: …</.test(html176h),
+      'el botón Sync arranca con texto neutro en el HTML');
+    eq(h176h.doc.getElementById('sync-activar').textContent, 'Sync settings: Off',
+      'y ajustes.js lo pinta con el estado real al cargar');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

@@ -115,10 +115,14 @@ function cargarCuentas() {
     .filter((c) => c && typeof c === 'object')
     .slice(0, CUENTAS_MAX)
     .map((c, i) => ({
-      id: typeof c.id === 'string' ? c.id : `c${i}`,
+      // Longitudes acotadas: un localStorage manipulado a mano no puede colar
+      // etiquetas o correos enormes que se pinten en el panel.
+      id: typeof c.id === 'string' ? c.id.slice(0, 64) : `c${i}`,
       etiqueta:
-        typeof c.etiqueta === 'string' && c.etiqueta.trim() ? c.etiqueta.trim() : `Account ${i + 1}`,
-      email: typeof c.email === 'string' ? c.email.trim() : '',
+        typeof c.etiqueta === 'string' && c.etiqueta.trim()
+          ? c.etiqueta.trim().slice(0, 120)
+          : `Account ${i + 1}`,
+      email: typeof c.email === 'string' ? c.email.trim().slice(0, 200) : '',
       indice: Number.isFinite(c.indice) ? c.indice : i,
       activa: c.activa === true,
     }));
