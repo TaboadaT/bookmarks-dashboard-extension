@@ -670,10 +670,16 @@ function pedirPermisoHttpsDeSalud(candidatos) {
 }
 
 /** Comprueba las versiones https candidatas y deja la lista lista para subir. */
-async function ejecutarComprobacionHttps() {
-  const d = estadoSalud.datos;
-  if (!d || !d.limpieza) return;
+let comprobandoHttps = false;
 
+async function ejecutarComprobacionHttps() {
+  // Un doble clic no lanza dos pasadas de red en paralelo; si ya se comprobó,
+  // no se repite hasta que la salud vuelva a analizar.
+  if (comprobandoHttps) return;
+  const d = estadoSalud.datos;
+  if (!d || !d.limpieza || d.httpsComprobado) return;
+  comprobandoHttps = true;
+  try {
   const porUrlHttps = new Map();
   (d.limpieza.http || []).forEach((c) => {
     if (!porUrlHttps.has(c.urlHttps)) porUrlHttps.set(c.urlHttps, c);
@@ -712,6 +718,9 @@ async function ejecutarComprobacionHttps() {
   d.httpsComprobado = true;
   estadoSalud.seleccionHttps = new Set(d.httpsListos.map((i) => i.id));
   pintarSalud();
+  } finally {
+    comprobandoHttps = false;
+  }
 }
 
 /** Cambia las URLs http elegidas a https, con Undo que devuelve las viejas. */

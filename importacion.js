@@ -822,7 +822,8 @@ async function alElegirArchivo(files) {
     }
 
     const texto = await leerTextoArchivo(file);
-    const arbol = parseBookmarkText(texto, file.name);
+    const leido = parseBookmarkConFormato(texto);
+    const arbol = leido ? leido.arbol : null;
 
     if (!arbol) {
       avisos.push({
@@ -836,13 +837,21 @@ async function alElegirArchivo(files) {
     }
 
     prepararArbol(arbol);
+    if (arbol.truncado) {
+      avisos.push({
+        navegador: file.name,
+        perfil: '',
+        mensaje:
+          'That file is too large to import whole; only its first part was loaded.',
+      });
+    }
 
     /*
      * El rótulo depende del FORMATO, no del nombre del fichero: una copia de
      * Firefox se llama "bookmarks-2026-04-10_846_<hash>=.jsonlz4" y a nadie le
      * sirve ese nombre; lo que importa es saber de qué navegador es.
      */
-    const formato = formatoDeTexto(texto);
+    const formato = leido.formato;
     const nombreFuente =
       formato === IMPORT_FORMATO_FIREFOX
         ? 'Firefox'
@@ -863,6 +872,10 @@ async function alElegirArchivo(files) {
       arbol,
       cuentas: contarNodos(arbol.children),
     });
+
+    // Cede el hilo entre fichero y fichero: si se sueltan varios a la vez, la
+    // interfaz puede repintar en lugar de quedarse congelada hasta el final.
+    await new Promise((resolver) => setTimeout(resolver, 0));
   }
 
   if (total > hasta) {
@@ -2019,13 +2032,12 @@ async function ejecutarImportacion() {
   };
   setTexto('Importing…');
 
-  const existentes = new Set(catalogoUrlsChrome());
-  const plan = planDeImportacion(fuente.arbol.children, existentes);
-
   const contador = { creadas: 0, fallos: 0 };
   let carpeta = null;
 
   try {
+    const existentes = new Set(catalogoUrlsChrome());
+    const plan = planDeImportacion(fuente.arbol.children, existentes);
     carpeta = await chrome.bookmarks.create({
       parentId: destinoId,
       title: 'Imported from ' + (fuente.navegador || 'other browser'),
@@ -2033,14 +2045,15 @@ async function ejecutarImportacion() {
     await ejecutarPlan(plan, carpeta.id, setTexto, contador);
   } catch (_) {
     contador.fallos++;
+  } finally {
+    // Pase lo que pase, los eventos vuelven a escucharse y el botón se libera.
+    estadoImportacion.importando = false;
+    importandoPropio = false;
+    programarRefresco();
   }
 
   const creadas = contador.creadas;
   const fallos = contador.fallos;
-
-  estadoImportacion.importando = false;
-  importandoPropio = false;
-  programarRefresco();
 
   /*
    * Si no ha entrado nada, la carpeta destino no puede quedarse ahí vacía y

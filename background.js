@@ -254,14 +254,19 @@ function sugerenciasDeMarcadores(resultados, maximo) {
 }
 
 if (chrome.omnibox && chrome.omnibox.onInputChanged) {
+  // Turno de la última consulta: una respuesta lenta de una consulta anterior
+  // no puede pisar las sugerencias de la que el usuario está escribiendo.
+  let turnoOmnibox = 0;
   chrome.omnibox.onInputChanged.addListener((texto, sugerir) => {
     const consulta = String(texto || '').trim();
+    const turno = ++turnoOmnibox;
     if (!consulta) {
       sugerir([]);
       return;
     }
 
     chrome.bookmarks.search(consulta, (resultados) => {
+      if (turno !== turnoOmnibox) return;
       if (chrome.runtime.lastError) {
         sugerir([]);
         return;

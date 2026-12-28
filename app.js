@@ -1778,6 +1778,17 @@ function eventoEliminado(id, removeInfo) {
    */
   if (!nodo.url) return false;
 
+  // Si el marcador estaba seleccionado (borrado aquí o en otra ventana), sale
+  // de la selección: antes la barra seguía contando un id que ya no existe.
+  if (estadoSeleccion.activo && id !== undefined && id !== null &&
+      estadoSeleccion.marcadores.delete(String(id))) {
+    if (estadoSeleccion.marcadores.size === 0 && !estadoSeleccion.moverCarpetaId) {
+      salirDeSeleccion();
+    } else {
+      sincronizarBarraDeSeleccion();
+    }
+  }
+
   if (urlSegura(nodo.url)) {
     estado.totalBookmarks = Math.max(0, estado.totalBookmarks - 1);
     const parent = removeInfo.parentId ? estado.foldersMap.get(removeInfo.parentId) : null;
@@ -1869,6 +1880,12 @@ function eventoCambiado(id, changeInfo) {
     estado.pila.forEach((n) => {
       if (n.id === id) n.title = changeInfo.title || '(untitled)';
     });
+  }
+  // Si el marcador renombrado está seleccionado, la copia de la selección
+  // también lleva el título nuevo (se usa al abrir o archivar la selección).
+  if (estadoSeleccion.activo) {
+    const seleccionado = estadoSeleccion.marcadores.get(String(id));
+    if (seleccionado) seleccionado.titulo = changeInfo.title;
   }
   // Sea carpeta o bookmark, el repintado de recientes traerá el título nuevo.
   return true;
@@ -2179,6 +2196,7 @@ function procesarArbol(raiz) {
   // Ojo: forEach pasa (valor, indice, array). Con Arrow para que el segundo
   // argumento no acabe siendo el índice en lugar del padre.
   hijos.forEach((hijo) => recorrerNodo(hijo, null));
+  depurarSeleccionConArbol(raiz);
 }
 
 /**
@@ -5825,6 +5843,41 @@ function salirDeSeleccion() {
 function asegurarAmbitoDeSeleccion() {
   if (!estadoSeleccion.activo) return;
   if (estadoSeleccion.ambito !== ambitoActual()) salirDeSeleccion();
+}
+
+/**
+ * Quita de la selección los marcadores que ya no están en el árbol (borrado
+ * en otra ventana o refresco completo) y sale de selección si no queda
+ * ninguno. Se llama al final de procesarArbol().
+ */
+function depurarSeleccionConArbol(raiz) {
+  if (!estadoSeleccion.activo || estadoSeleccion.marcadores.size === 0) return;
+
+  const vivos = new Set();
+  const visitar = (nodo) => {
+    if (!nodo) return;
+    if (nodo.url) {
+      const id = String(nodo.id);
+      if (estadoSeleccion.marcadores.has(id)) vivos.add(id);
+      return;
+    }
+    (nodo.children || []).forEach(visitar);
+  };
+  (raiz && raiz.children ? raiz.children : []).forEach(visitar);
+
+  let cambiado = false;
+  for (const id of Array.from(estadoSeleccion.marcadores.keys())) {
+    if (!vivos.has(id)) {
+      estadoSeleccion.marcadores.delete(id);
+      cambiado = true;
+    }
+  }
+  if (!cambiado) return;
+  if (estadoSeleccion.marcadores.size === 0 && !estadoSeleccion.moverCarpetaId) {
+    salirDeSeleccion();
+  } else {
+    sincronizarBarraDeSeleccion();
+  }
 }
 
 function seleccionarTodosLosMarcadores() {

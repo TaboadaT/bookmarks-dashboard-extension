@@ -118,9 +118,26 @@ function limpiarTexto(texto) {
     .replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g, '')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&quot;/gi, '"')
-    .replace(/&#0?39;|&apos;/gi, "'")
+    .replace(/&apos;/gi, "'")
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
+    /*
+     * Entidades numéricas (&#39;, &#x27;, &#8217;…): los exportadores HTML
+     * las usan para apóstrofos, comillas tipográficas y símbolos, y antes se
+     * veían literales. Se descartan valores fuera de rango y sustitutos.
+     */
+    .replace(/&#x([0-9a-f]{1,6});/gi, (_, hex) => {
+      const n = parseInt(hex, 16);
+      return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)
+        ? String.fromCodePoint(n)
+        : '';
+    })
+    .replace(/&#([0-9]{1,7});/g, (_, dec) => {
+      const n = parseInt(dec, 10);
+      return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)
+        ? String.fromCodePoint(n)
+        : '';
+    })
     .replace(/&amp;/gi, '&')
     .replace(/\s+/g, ' ')
     .trim();
@@ -277,11 +294,21 @@ function parseCromiumBookmarks(obj) {
 /** Convierte un nodo de la copia JSON de Firefox al modelo común. */
 function nodoFirefox(nodo) {
   if (!nodo || typeof nodo !== 'object') return null;
+  /*
+   * Separadores y nodos sin contenido: no son ni marcador ni carpeta. Antes
+   * caían como `{ title: '', url: '', children: [] }` y aparecían como
+   * carpetas vacías sin título en el explorador y en los recuentos.
+   */
+  if (nodo.type === 'text/x-moz-place-separator') return null;
+  const url = String(nodo.uri || nodo.url || '');
+  // Un nodo con URL es marcador aunque traiga `children: []`.
+  if (url) return { title: String(nodo.title || ''), url, children: [] };
   const esCarpeta = Array.isArray(nodo.children);
+  if (!esCarpeta) return null;
   return {
     title: String(nodo.title || ''),
-    url: String(nodo.uri || nodo.url || ''),
-    children: esCarpeta ? nodo.children.map(nodoFirefox).filter(Boolean) : [],
+    url: '',
+    children: nodo.children.map(nodoFirefox).filter(Boolean),
   };
 }
 
@@ -322,6 +349,17 @@ function parseFirefoxBackup(obj) {
  * Chromium puede venir con cualquier nombre.
  */
 function parseBookmarkText(texto, nombreArchivo) {
+  const leido = parseBookmarkConFormato(texto);
+  return leido ? leido.arbol : null;
+}
+
+/**
+ * Igual que parseBookmarkText, pero devuelve también el formato detectado
+ * ({ arbol, formato }). El JSON se parsea UNA sola vez: antes alElegirArchivo
+ * llamaba a parseBookmarkText y luego a formatoDeTexto, que volvía a hacer
+ * JSON.parse del mismo texto (doble coste en ficheros grandes).
+ */
+function parseBookmarkConFormato(texto) {
   if (typeof texto !== 'string') return null;
   const recortado = texto.trim();
   if (!recortado) return null;
@@ -333,31 +371,27 @@ function parseBookmarkText(texto, nombreArchivo) {
     } catch (_) {
       return null;
     }
-    if (obj && obj.roots) return parseCromiumBookmarks(obj);
-    if (obj && Array.isArray(obj.children)) return parseFirefoxBackup(obj);
+    if (obj && obj.roots) {
+      const arbol = parseCromiumBookmarks(obj);
+      return arbol ? { arbol, formato: IMPORT_FORMATO_CHROMIUM } : null;
+    }
+    if (obj && Array.isArray(obj.children)) {
+      const arbol = parseFirefoxBackup(obj);
+      return arbol ? { arbol, formato: IMPORT_FORMATO_FIREFOX } : null;
+    }
     return null;
   }
 
-  if (recortado.startsWith('<')) return parseBookmarksHtml(recortado);
-
+  if (recortado.startsWith('<')) {
+    return { arbol: parseBookmarksHtml(recortado), formato: IMPORT_FORMATO_HTML };
+  }
   return null;
 }
 
 /** Formato que se ha detectado en un texto (para mostrarlo en la interfaz). */
 function formatoDeTexto(texto) {
-  const recortado = String(texto || '').trim();
-  if (recortado.startsWith('{')) {
-    try {
-      const obj = JSON.parse(recortado);
-      if (obj && obj.roots) return IMPORT_FORMATO_CHROMIUM;
-      if (obj && Array.isArray(obj.children)) return IMPORT_FORMATO_FIREFOX;
-    } catch (_) {
-      return null;
-    }
-    return null;
-  }
-  if (recortado.startsWith('<')) return IMPORT_FORMATO_HTML;
-  return null;
+  const leido = parseBookmarkConFormato(texto);
+  return leido ? leido.formato : null;
 }
 
 /* --------------------------------------------------------- Descompresión LZ4 */
@@ -556,23 +590,45 @@ function contarNodos(nodos) {
  * carpeta está marcada del todo, a medias o sin marcar con UNA comparación,
  * en vez de recorrer su subárbol cada vez que se pinta una fila.
  */
+const IMPORT_MAX_NODOS_ARBOL = 200000;
+const IMPORT_MAX_PROFUNDIDAD = 100;
+
 function prepararArbol(arbol) {
   let contador = 0;
+  let truncado = false;
 
-  (function rec(nodo, padreId) {
+  (function rec(nodo, padreId, profundidad) {
     if (!nodo) return;
     nodo.id = 'n' + contador++;
     nodo.padreId = padreId || null;
-    nodo.hijos = Array.isArray(nodo.children) ? nodo.children : [];
+    const teniaHijos = Array.isArray(nodo.children);
+    const hijosOriginales = teniaHijos ? nodo.children.slice() : [];
+    nodo.hijos = [];
+
+    if (profundidad >= IMPORT_MAX_PROFUNDIDAD) {
+      truncado = true;
+      if (teniaHijos) nodo.children = [];
+      nodo.totalDescendientes = 0;
+      return;
+    }
 
     let total = 0;
-    nodo.hijos.forEach((hijo) => {
-      rec(hijo, nodo.id);
+    for (const hijo of hijosOriginales) {
+      if (!hijo) continue;
+      if (contador >= IMPORT_MAX_NODOS_ARBOL) {
+        truncado = true;
+        break;
+      }
+      nodo.hijos.push(hijo);
+      rec(hijo, nodo.id, profundidad + 1);
       total += 1 + (hijo.totalDescendientes || 0);
-    });
+    }
+    // children y hijos quedan coherentes aunque se haya recortado el árbol.
+    if (teniaHijos) nodo.children = nodo.hijos.slice();
     nodo.totalDescendientes = total;
-  })(arbol, null);
+  })(arbol, null, 0);
 
+  if (arbol) arbol.truncado = truncado;
   return arbol;
 }
 

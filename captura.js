@@ -323,7 +323,20 @@ async function guardarUrlsEnWayback(urls, opciones) {
         signal: senalWayback,
       });
       const final = String((r && r.url) || '');
-      if (r && (r.ok || /web\.archive\.org\/web\//.test(final))) {
+      /*
+       * Solo cuenta como archivado si la respuesta viene de web.archive.org:
+       * antes bastaba con r.ok, así que un redirect que acabara en otro sitio
+       * con un 200 se daba por archivado.
+       */
+      let deWayback = false;
+      if (final) {
+        try {
+          deWayback = new URL(final).hostname === 'web.archive.org';
+        } catch (_) {
+          deWayback = false;
+        }
+      }
+      if (r && (deWayback || /web\.archive\.org\/web\//.test(final))) {
         mapa[clave] = Date.now();
         guardarMapaWayback(mapa);
         archivadas++;

@@ -12230,6 +12230,306 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(altasOyente174i, 1, 'recrear los menús no vuelve a registrar el oyente');
   }
 
+  console.log('\n== 175. P2: importación (separadores, entidades, formato, topes, finally), selección depurada, omnibox y red ==');
+  {
+    // A) B5: separadores de Firefox fuera; un marcador con children:[] sigue siendo marcador.
+    const h175a = await cargar();
+    const backup175 = { title: '', children: [{
+      title: 'menu', type: 'text/x-moz-place-container', children: [
+        { title: 'Ejemplo', type: 'text/x-moz-place', uri: 'https://ej175.example/' },
+        { title: '', type: 'text/x-moz-place-separator' },
+        { title: 'Carpeta', type: 'text/x-moz-place-container', children: [
+          { title: 'Otra', type: 'text/x-moz-place', uri: 'https://otra175.example/' },
+          { title: 'Sin hijos', type: 'text/x-moz-place', uri: 'https://hijos175.example/', children: [] },
+        ] },
+        { title: 'Raro', type: 'text/x-moz-place-separator', uri: 'https://raro175.example/' },
+      ],
+    }] };
+    const parseFF175 = await leer(h175a.ctx, 'parseFirefoxBackup');
+    const arbolFF175 = parseFF175(backup175);
+    const menu175 = arbolFF175.children[0];
+    eq(menu175.title, 'Bookmarks Menu', 'la raíz de Firefox se renombra como antes');
+    eq(menu175.children.map((n) => n.title).join('|'), 'Ejemplo|Carpeta',
+      'el separador no aparece como carpeta vacía');
+    eq(menu175.children[0].url, 'https://ej175.example/', 'el marcador conserva su URL');
+    eq(menu175.children[1].children.length, 2, 'la carpeta conserva sus dos hijos');
+    eq(menu175.children[1].children[1].url, 'https://hijos175.example/',
+      'un marcador con children:[] sigue siendo marcador');
+    ok(!JSON.stringify(arbolFF175).includes('raro175'),
+      'un separador con URL tampoco se cuela');
+
+    // B) B6: entidades numéricas HTML.
+    const parseHtml175 = await leer(h175a.ctx, 'parseBookmarksHtml');
+    const html175 = '<DL><p><DT><H3>Carpeta</H3><DL><p>' +
+      '<DT><A HREF="https://ent175.example/">Tom&#x27;s &amp; &#8217;page&#8217; &lt;b&gt; &#x1F600; &#xD800; &#0;</A>' +
+      '<DT><A HREF="https://ent2-175.example/">&amp;lt;no&amp;gt; &#38;listo;</A>' +
+      '</DL><p></DL><p>';
+    const arbolHtml175 = parseHtml175(html175);
+    const t175 = arbolHtml175.children[0].children.map((n) => n.title);
+    eq(t175[0], "Tom's & ’page’ <b> 😀",
+      'las entidades numéricas se decodifican y los valores inválidos se descartan');
+    eq(t175[1], '&lt;no&gt; &listo;',
+      'y no hay doble decodificación (&amp;lt; queda literal)');
+
+    // C) B8: un solo JSON.parse y formato en el mismo parseo.
+    const conFormato175 = await leer(h175a.ctx, 'parseBookmarkConFormato');
+    const leidoHtml175 = conFormato175('<DL><p><DT><A HREF="https://x175.example/">X</A></DL><p>');
+    eq(leidoHtml175 && leidoHtml175.formato, 'html', 'detecta HTML');
+    eq(leidoHtml175 && leidoHtml175.arbol.children[0].url, 'https://x175.example/', 'y devuelve el árbol');
+    const leidoFF175 = conFormato175(JSON.stringify(backup175));
+    eq(leidoFF175 && leidoFF175.formato, 'firefox', 'detecta la copia de Firefox');
+    const leidoChrome175 = conFormato175(JSON.stringify({
+      roots: { bookmark_bar: { type: 'folder', name: 'Bar', children: [] } },
+    }));
+    eq(leidoChrome175 && leidoChrome175.formato, 'chromium', 'detecta el JSON de Chromium');
+    const parseText175 = await leer(h175a.ctx, 'parseBookmarkText');
+    eq(!!parseText175(JSON.stringify(backup175)), true,
+      'parseBookmarkText sigue devolviendo el árbol (compatibilidad)');
+
+    const h175b = await cargar();
+    h175b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h175b.ctx);
+    await esperar(40);
+    await leer(h175b.ctx,
+      'globalThis.__formatoLlamado175 = 0;' +
+      'globalThis.formatoDeTexto = function () { globalThis.__formatoLlamado175++; return null; };');
+    const alElegir175 = await leer(h175b.ctx, 'alElegirArchivo');
+    await alElegir175([{
+      name: 'bookmarks.html',
+      size: 120,
+      text: async () => '<DL><p><DT><A HREF="https://elegido175.example/">Elegido</A></DL><p>',
+    }]);
+    eq(await leer(h175b.ctx, '__formatoLlamado175'), 0,
+      'alElegirArchivo no vuelve a parsear el JSON para detectar el formato');
+    eq(await leer(h175b.ctx, 'estadoImportacion.fuentes.length'), 1,
+      'y la fuente se añade con su formato');
+    eq(await leer(h175b.ctx, 'estadoImportacion.fuentes[0].formato'), 'html',
+      'detectado en el mismo parseo');
+
+    // D) B8: topes de profundidad y nodos en prepararArbol.
+    const preparar175 = await leer(h175a.ctx, 'prepararArbol');
+    const raiz175 = { title: 'raiz', url: '', children: [] };
+    let cur175 = raiz175;
+    for (let i = 0; i < 130; i++) {
+      const nodo = { title: 'c' + i, url: '', children: [] };
+      cur175.children.push(nodo);
+      cur175 = nodo;
+    }
+    cur175.children.push({ title: 'fondo', url: 'https://fondo175.example/', children: [] });
+    const prep175 = preparar175(raiz175);
+    eq(prep175.truncado, true, 'una jerarquía de 130 niveles se marca como truncada');
+    // Sin JSON.stringify: un árbol preparado profundo tiene children e hijos
+    // (dos caminos) y serializarlo crece de forma exponencial.
+    let hayFondo175 = false;
+    let prof175 = 0;
+    (function medir(n, d) {
+      if (d > prof175) prof175 = d;
+      if (n.url === 'https://fondo175.example/') hayFondo175 = true;
+      (n.hijos || []).forEach((h) => medir(h, d + 1));
+    })(prep175, 0);
+    ok(!hayFondo175, 'y el nodo que queda más allá del tope no se prepara');
+    ok(prof175 <= 101, 'la profundidad queda acotada por el tope (medida ' + prof175 + ')');
+    const normal175 = preparar175({ title: '', url: '', children: [{ title: 'a', children: [] }] });
+    eq(normal175.truncado, false, 'un árbol normal no se marca como truncado');
+
+    // E) B9: un fallo antes de crear nada restaura importando/importandoPropio.
+    const h175c = await cargar();
+    h175c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h175c.ctx);
+    await esperar(40);
+    await vm.runInContext(
+      '(async () => {' +
+        'const fuente = { navegador: "Test", etiqueta: "Test", arbol: { title: "", url: "", children: [' +
+          '{ title: "X", url: "https://b9-175.example/x", children: [] } ] } };' +
+        'prepararArbol(fuente.arbol);' +
+        'abrirExploradorImportacion(fuente);' +
+        'alternarNodoImportacion(fuente.arbol.children[0], true);' +
+        'globalThis.planDeImportacion = () => { throw new Error("boom"); };' +
+        'await ejecutarImportacion();' +
+      '})()',
+      h175c.ctx
+    );
+    eq(await leer(h175c.ctx, 'estadoImportacion.importando'), false,
+      'un fallo al calcular el plan no deja estadoImportacion.importando en true');
+    eq(await leer(h175c.ctx, 'importandoPropio'), false,
+      'ni importandoPropio en true (los eventos se siguen escuchando)');
+
+    // F) B7: la selección se depura con borrados/renombrados externos y refrescos.
+    const h175d = await cargar();
+    const bar175d = h175d.arbol.children[0];
+    const work175d = bar175d.children[0];
+    bar175d.children.forEach((c, i) => { c.parentId = bar175d.id; c.index = i; });
+    work175d.children.forEach((b, i) => { b.parentId = work175d.id; b.index = i; });
+    h175d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h175d.ctx);
+    await esperar(40);
+    const grid175d = h175d.doc.getElementById('main-content-grid');
+    grid175d.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar175d.id)).click();
+    await esperar(50);
+    grid175d.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work175d.id)).click();
+    await esperar(50);
+    const tarjetas175d = grid175d.querySelectorAll('.bookmark-card');
+    const id175d = String(tarjetas175d[0].getAttribute('data-marcador-id'));
+    const id2_175d = String(tarjetas175d[1].getAttribute('data-marcador-id'));
+    h175d.doc.getElementById('seleccion-btn').click();
+    tarjetas175d[0].click();
+    tarjetas175d[1].click();
+    eq(await leer(h175d.ctx, 'estadoSeleccion.marcadores.size'), 2, 'dos marcadores seleccionados');
+    h175d.listeners.onChanged.forEach((f) => f(id175d, { title: 'Renombrado 175' }));
+    eq(await leer(h175d.ctx, "estadoSeleccion.marcadores.get('" + id175d + "').titulo"),
+      'Renombrado 175', 'renombrar un marcador seleccionado actualiza su copia en la selección');
+    h175d.listeners.onRemoved.forEach((f) => f(id175d, {
+      parentId: work175d.id,
+      index: 0,
+      node: { id: id175d, title: 'X', url: 'https://x175d.example/', parentId: work175d.id },
+    }));
+    await esperar(20);
+    eq(await leer(h175d.ctx, 'estadoSeleccion.marcadores.size'), 1,
+      'borrar un marcador seleccionado lo quita de la selección');
+    eq(h175d.doc.getElementById('seleccion-cuenta').textContent, '1 selected',
+      'y la barra lo refleja');
+    h175d.listeners.onRemoved.forEach((f) => f(id2_175d, {
+      parentId: work175d.id,
+      index: 1,
+      node: { id: id2_175d, title: 'Y', url: 'https://y175d.example/', parentId: work175d.id },
+    }));
+    await esperar(20);
+    eq(await leer(h175d.ctx, 'estadoSeleccion.activo'), false,
+      'al quedarse sin marcadores sale de la selección');
+    ok(h175d.doc.getElementById('seleccion-barra').classList.contains('is-hidden'),
+      'y la barra se oculta');
+
+    // Refresco completo con un marcador seleccionado ya ausente del árbol.
+    const h175e = await cargar();
+    const work175e = h175e.arbol.children[0].children[0];
+    work175e.children.forEach((b, i) => { b.parentId = work175e.id; b.index = i; });
+    h175e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h175e.ctx);
+    await esperar(40);
+    await vm.runInContext('abrirCarpeta("' + work175e.id + '", "Work")', h175e.ctx);
+    await esperar(50);
+    const tarjetas175e = h175e.doc.getElementById('main-content-grid').querySelectorAll('.bookmark-card');
+    const id175e = String(tarjetas175e[0].getAttribute('data-marcador-id'));
+    h175e.doc.getElementById('seleccion-btn').click();
+    tarjetas175e[0].click();
+    eq(await leer(h175e.ctx, 'estadoSeleccion.marcadores.size'), 1, 'un marcador seleccionado');
+    work175e.children = work175e.children.filter((b) => String(b.id) !== id175e);
+    await vm.runInContext('refrescarVistaActual()', h175e.ctx);
+    await esperar(60);
+    eq(await leer(h175e.ctx, 'estadoSeleccion.marcadores.size'), 0,
+      'un refresco completo depura los seleccionados que ya no existen');
+    eq(await leer(h175e.ctx, 'estadoSeleccion.activo'), false, 'y sale de la selección');
+
+    // G) B11: una respuesta tardía del omnibox no pisa la consulta actual.
+    const busquedas175 = [];
+    let oyenteOmnibox175 = null;
+    const sb175g = {
+      console,
+      URL,
+      URLSearchParams,
+      chrome: {
+        runtime: {
+          id: 'testext175',
+          getURL: (p) => 'chrome-extension://test/' + p,
+          lastError: null,
+          onMessage: { addListener: () => {} },
+          onInstalled: { addListener: () => {} },
+        },
+        permissions: { contains: (q, cb) => { if (cb) cb(false); return Promise.resolve(false); } },
+        bookmarks: {
+          search: (consulta, cb) => { busquedas175.push({ consulta, cb }); },
+        },
+        omnibox: {
+          onInputChanged: { addListener: (fn) => { oyenteOmnibox175 = fn; } },
+          onInputEntered: { addListener: () => {} },
+        },
+      },
+    };
+    const ctx175g = vm.createContext(sb175g);
+    sb175g.importScripts = (nombre) => {
+      vm.runInContext(
+        fs.readFileSync(path.join(__dirname, '..', nombre), 'utf8'),
+        ctx175g,
+        { filename: nombre }
+      );
+    };
+    vm.runInContext(
+      fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8'),
+      ctx175g,
+      { filename: 'background.js' }
+    );
+    await esperar(10);
+    ok(typeof oyenteOmnibox175 === 'function', 'el SW registra onInputChanged');
+    let viejas175 = 0;
+    let nuevas175 = 0;
+    let sugeridas175 = null;
+    oyenteOmnibox175('vieja', () => { viejas175++; });
+    oyenteOmnibox175('nueva', () => { nuevas175++; });
+    oyenteOmnibox175('actual', (lista) => { sugeridas175 = lista; });
+    eq(busquedas175.length, 3, 'salen tres búsquedas');
+    busquedas175[0].cb([{ id: '1', title: 'Vieja', url: 'https://vieja175.example/' }]);
+    eq(viejas175, 0, 'una respuesta tardía de una consulta anterior no llama a sugerir');
+    busquedas175[1].cb([{ id: '2', title: 'Nueva', url: 'https://nueva175.example/' }]);
+    eq(nuevas175, 0, 'ni la de la penúltima si ya hay otra posterior');
+    busquedas175[2].cb([{ id: '3', title: 'Actual', url: 'https://actual175.example/' }]);
+    eq(sugeridas175 && sugeridas175.length, 1, 'la de la consulta actual sí sugiere');
+    eq(sugeridas175 && sugeridas175[0].content, 'https://actual175.example/',
+      'con la URL del marcador');
+
+    // H) B12: Wayback solo cuenta respuestas de web.archive.org.
+    const h175f = await cargar();
+    h175f.sandbox.fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://otro175.example/destino',
+    });
+    const wb175f = await leer(h175f.ctx,
+      "guardarUrlsEnWayback(['https://wb175.example/x'], { permisoConcedido: true })");
+    eq(wb175f, 0, 'un 200 en un host que no es web.archive.org no cuenta como archivado');
+    ok(h175f.doc.getElementById('copiar-live').textContent.includes('Nothing was archived'),
+      'y se avisa de que no se archivó');
+    h175f.sandbox.fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      url: 'https://web.archive.org/web/2026/https://wb175.example/x',
+    });
+    const wb175f2 = await leer(h175f.ctx,
+      "guardarUrlsEnWayback(['https://wb175.example/x'], { permisoConcedido: true })");
+    eq(wb175f2, 1, 'si la respuesta final es de web.archive.org, sí se archiva');
+
+    // I) B12: doble clic en Check https versions no lanza dos pasadas.
+    const h175g = await cargar();
+    h175g.doc.readyState = 'loading';
+    await vm.runInContext('init()', h175g.ctx);
+    await esperar(40);
+    await leer(h175g.ctx, 'abrirSalud()');
+    await esperar(120);
+    await leer(h175g.ctx,
+      'estadoSalud.datos.limpieza.http = [' +
+        "{ id: 'm175', url: 'http://x175.example/', urlHttps: 'https://x175.example/' }];" +
+      'estadoSalud.datos.httpsComprobado = false; estadoSalud.datos.httpsListos = [];');
+    let llamadas175g = 0;
+    h175g.sandbox.fetchImpl = async (url) => {
+      llamadas175g++;
+      return {
+        ok: true,
+        status: 200,
+        url,
+        headers: { get: () => 'text/html' },
+        text: async () => '<html><head><title>OK</title></head><body>hola</body></html>',
+      };
+    };
+    await leer(h175g.ctx, 'void ejecutarComprobacionHttps(); void ejecutarComprobacionHttps();');
+    await esperar(150);
+    eq(llamadas175g, 1, 'un doble clic en Check https versions no lanza dos pasadas de red');
+    eq(await leer(h175g.ctx, 'estadoSalud.datos.httpsComprobado'), true,
+      'y la comprobación queda marcada como hecha');
+    eq(await leer(h175g.ctx, 'estadoSalud.datos.httpsListos.length'), 1,
+      'con la https sana en la lista');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

@@ -581,6 +581,17 @@ byte en un `Array`: para 2 MB son 1,9 ms y 2 MB de memoria, en vez de 14,5 ms
 y unos 15 MB. El base64 que envuelve los trozos usa `atob` nativo cuando lo
 hay, con el decodificador propio como reserva.
 
+Al convertir las copias de Firefox se descartan los separadores
+(`text/x-moz-place-separator`, que antes aparecían como carpetas vacías sin
+título) y un nodo con URL es siempre un marcador aunque traiga `children: []`.
+El HTML importado decodifica también entidades numéricas (`&#39;`, `&#x27;`,
+`&#8217;`…) sin doble decodificación. `prepararArbol` acota el árbol a 200.000
+nodos y 100 niveles (lo que quede fuera no se prepara y el árbol se marca
+`truncado`, con aviso en el panel) y la importación detecta el formato en el
+mismo `JSON.parse` que construye el árbol. Entre fichero y fichero se cede el
+hilo para que la interfaz pueda repintar; el parseo de un único fichero enorme
+sigue siendo síncrono.
+
 Este detalle es la diferencia entre "Firefox no aparece" y "Firefox aparece
 con todos sus marcadores": es fácil asumir que el fichero es JSON y no
 mirarse el nombre.
@@ -1648,7 +1659,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **171 secciones y 1920 comprobaciones**, todas
+Al final imprime el total: hoy son **172 secciones y 1963 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1783,6 +1794,14 @@ reintroducir:
 | El RSS corta por timeout y no encadena refrescos | Que un feed que no contesta deje el refresco colgado para siempre, que dos clics lancen dos pasadas o que un esquema distinto de http/https pida permiso. |
 | Un módulo que falla al cargar se reintenta en el siguiente uso | Que un `onerror` deje la entrada `iniciado` para siempre: el `<script>` fallido se retira, la entrada se olvida y los cargadores encadenan `alCargarX` para inicializar el módulo en el reintento. |
 | El service worker registra el clic de los menús al recrearlos | Que si `contextMenus` no existía al cargar el SW y el permiso se concede después, los ítems se creen sin oyente de clic. |
+| Importar Firefox ignora separadores y marcadores con `children: []` | Que los separadores salgan como carpetas vacías sin título o que un marcador con `children` vacío pierda su URL. |
+| El HTML importado decodifica entidades numéricas | Que `&#x27;` o `&#8217;` se vean literales o que `&amp;lt;` se decodifique dos veces; los valores fuera de rango y los sustitutos se descartan. |
+| La importación detecta el formato en el mismo `JSON.parse` y acota el árbol | Que un JSON se parsee dos veces, que un árbol de 130 niveles desborde la pila o que se pase de 200.000 nodos / 100 niveles (se marca `truncado` y se avisa). |
+| Un fallo al calcular el plan de importación restaura los flags | Que `importando`/`importandoPropio` queden en `true` y el panel deje de escuchar eventos de bookmarks. |
+| La selección se depura con borrados, renombrados y refrescos completos | Que la barra cuente ids muertos, que se quede en selección sin marcadores o que un marcador renombrado conserve el título viejo. |
+| El omnibox descarta respuestas viejas | Que una búsqueda lenta de una consulta anterior pise las sugerencias de lo que se está escribiendo. |
+| Wayback solo cuenta respuestas de `web.archive.org` | Que un redirect con 200 en otro host se dé por archivado. |
+| `Check https versions` ignora el segundo clic | Que dos clics lancen dos pasadas de red y se pisen los resultados. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |
