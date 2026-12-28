@@ -391,17 +391,35 @@ async function recibirFicheroDeFondo(fichero) {
     return false;
   }
 
+  // Preview pequeño para el primer pintado de las próximas pestañas.
+  const previewBruto = typeof crearPreviewDeFondo === 'function'
+    ? await crearPreviewDeFondo(sana)
+    : '';
+  if (turno !== turnoDeFoto) return false;
+  const preview = typeof imagenPreviewSegura === 'function'
+    ? imagenPreviewSegura(previewBruto)
+    : '';
+
   // Todo sano: la copia entra en el almacén y el fondo se pone en pantalla.
   const cupo = aparienciaEscribir(APARIENCIA.claves.imagen, sana);
   const topeDeCaracteres = Number(topes.caracteresDeImagen) || 0;
   if (!cupo || sana.length > topeDeCaracteres) {
     aparienciaQuitar(APARIENCIA.claves.imagen);
+    if (APARIENCIA.claves.imagenPreview) aparienciaQuitar(APARIENCIA.claves.imagenPreview);
     avisoDeApariencia('That picture is too heavy to keep on this computer. Try a smaller one.', true);
     return false;
   }
 
   apariencia.imagen = sana;
+  apariencia.imagenPreview = preview;
   ultimaImagenGuardada = sana; // ya está escrita: guardarApariencia no la repite
+  if (APARIENCIA.claves.imagenPreview) {
+    if (preview && aparienciaEscribir(APARIENCIA.claves.imagenPreview, preview)) {
+      ultimaPreviewGuardada = preview;
+    } else {
+      aparienciaQuitar(APARIENCIA.claves.imagenPreview);
+    }
+  }
   avisoDeApariencia('');
   elegirFondo('personal');
   return true;
@@ -410,7 +428,9 @@ async function recibirFicheroDeFondo(fichero) {
 function quitarFondoDePantalla() {
   apariencia.fondo = 'ninguno';
   apariencia.imagen = '';
+  apariencia.imagenPreview = '';
   aparienciaQuitar(APARIENCIA.claves.imagen);
+  if (APARIENCIA.claves.imagenPreview) aparienciaQuitar(APARIENCIA.claves.imagenPreview);
   aparienciaQuitar(APARIENCIA.claves.fondo);
   aplicarApariencia();
   guardarApariencia();
@@ -436,6 +456,7 @@ function restablecerApariencia() {
   apariencia.acento = ACENTO_SIN_ACENTO;
   apariencia.fondo = 'ninguno';
   apariencia.imagen = '';
+  apariencia.imagenPreview = '';
   apariencia.velo = (APARIENCIA.topes || {}).veloPorDefecto || 0.55;
 
   aplicarApariencia();

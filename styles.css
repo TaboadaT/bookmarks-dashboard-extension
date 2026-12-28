@@ -693,6 +693,8 @@ button:focus-visible {
     border-radius: 4px;
     background-color: var(--bg-subtle);
     transition: background-color 0.2s;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 42px;
 }
 
 .bookmark-list li:hover {
@@ -1106,6 +1108,10 @@ button:focus-visible {
     gap: 2px;
     padding: 1px 2px;
     border-radius: 4px;
+    /* El árbol lateral admite 600 filas: las que quedan lejos del scroll no
+       participan en el layout hasta que hacen falta. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 26px;
 }
 
 .tree-row:hover {
@@ -2235,6 +2241,11 @@ button:focus-visible {
     gap: 6px;
     cursor: pointer;
     transition: border-color 0.2s, transform 0.2s;
+    /* Las tarjetas fuera del viewport no se maquetan ni pintan hasta que se
+       acercan al scroll. `auto` en contain-intrinsic-size recuerda el alto real
+       tras el primer pintado; el valor de respaldo evita saltos de scrollbar. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 92px;
 }
 
 .folder-card:hover {
@@ -3699,6 +3710,15 @@ html[data-fondo] {
 [data-densidad="compacta"] .folder-card {
     padding: 8px;
     gap: 4px;
+    contain-intrinsic-size: auto 76px;
+}
+
+[data-densidad="compacta"] .bookmark-card-wrap {
+    contain-intrinsic-size: auto 60px;
+}
+
+[data-densidad="compacta"] .tree-row {
+    contain-intrinsic-size: auto 22px;
 }
 
 [data-densidad="compacta"] .bookmark-card-title {
@@ -3720,6 +3740,10 @@ html[data-fondo] {
     position: relative;
     display: flex;
     min-width: 0;
+    /* Igual que .folder-card: una carpeta de 100 marcadores solo maqueta los
+       que están a la vista (el foco o la búsqueda interna los revelan). */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 74px;
 }
 
 .bookmark-card-wrap .bookmark-card {

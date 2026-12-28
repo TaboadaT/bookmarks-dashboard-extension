@@ -322,6 +322,56 @@ function resumirRondasSinteticas(rondas) {
   return resumen;
 }
 
+/**
+ * Siembra un fondo propio sintético pesado (JPEG ~1,2 MB) y su preview (JPEG
+ * ~40 KB) en localStorage para medir cuánto pesa el fondo en el primer pintado
+ * y comprobar que se aplica la imagen completa tras el arranque.
+ */
+async function sembrarFondoSintetico(puerto, id) {
+  const target = await abrirPagina(puerto, 'chrome-extension://' + id + '/popup.html');
+  const cdp = await new Cdp(target.webSocketDebuggerUrl).abrir();
+  try {
+    await cdp.enviar('Runtime.enable');
+    await esperarA(async () => (await cdp.evaluar('document.readyState')) === 'complete', 10000);
+    const datos = await cdp.evaluar(`(() => {
+      const c = document.createElement('canvas');
+      c.width = 1920;
+      c.height = 1080;
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(1920, 1080);
+      for (let i = 0; i < img.data.length; i += 4) {
+        img.data[i] = Math.floor(Math.random() * 255);
+        img.data[i + 1] = Math.floor(Math.random() * 255);
+        img.data[i + 2] = Math.floor(Math.random() * 255);
+        img.data[i + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+      let full = '';
+      for (const q of [0.7, 0.6, 0.5, 0.4]) {
+        const u = c.toDataURL('image/jpeg', q);
+        if (u.length <= 1400000) { full = u; break; }
+      }
+      const p = document.createElement('canvas');
+      p.width = 480;
+      p.height = 270;
+      p.getContext('2d').drawImage(c, 0, 0, 480, 270);
+      const preview = p.toDataURL('image/jpeg', 0.55);
+      localStorage.setItem('themeWallpaper', 'personal');
+      localStorage.setItem('themeWallpaperImage', full);
+      localStorage.setItem('themeWallpaperPreview', preview);
+      localStorage.setItem('themeWallpaperVeil', '0.55');
+      localStorage.removeItem('ultimaNavegacion');
+      return { full: full.length, preview: preview.length };
+    })()`);
+    return datos;
+  } finally {
+    cdp.cerrar();
+    try {
+      await fetch('http://127.0.0.1:' + puerto + '/json/close/' + encodeURIComponent(target.id));
+    } catch (_) { /* el target se cierra al matar Chrome */ }
+  }
+}
+
 async function crearPaginaMedida(puerto) {
   const target = await abrirPagina(puerto, 'about:blank');
   const cdp = await new Cdp(target.webSocketDebuggerUrl).abrir();
@@ -365,6 +415,7 @@ async function medirRonda(puerto, id) {
         tarjetas: document.querySelectorAll('.folder-card').length,
         scripts: Array.from(document.querySelectorAll('script[src]')).map((s) => s.getAttribute('src')),
         tema: document.documentElement.getAttribute('data-theme'),
+        fondoLargo: document.documentElement.style.getPropertyValue('--fondo-image').length,
         modulosListos: {
           paleta: typeof initPaleta,
           enfoque: typeof initEnfoque,
@@ -421,6 +472,7 @@ async function medirRonda(puerto, id) {
       scriptsCargados: datos.scripts.map((s) => String(s).split('/').pop().split('?')[0]),
       scriptsRed: scripts,
       modulosListos: datos.modulosListos,
+      fondoLargo: datos.fondoLargo ?? null,
       errores,
     };
   } finally {
@@ -480,6 +532,7 @@ async function main() {
     if (!Number.isFinite(sintetico) || sintetico < 100) sintetico = 100;
     if (sintetico > 50000) sintetico = 50000;
   }
+  const conFondo = argv.includes('--fondo');
   const comoJson = argv.includes('--json');
 
   const t = tamanos();
@@ -494,6 +547,7 @@ async function main() {
   const rondas = [];
   let sesion = null;
   let datosSinteticos = null;
+  let datosFondo = null;
   try {
     sesion = await lanzarChromeForTesting(exe);
     const sw = await esperarServiceWorker(sesion.puerto);
@@ -504,6 +558,7 @@ async function main() {
         rondas.push(await medirRondaSintetica(sesion.puerto, sw.id, datosSinteticos));
       }
     } else {
+      if (conFondo) datosFondo = await sembrarFondoSintetico(sesion.puerto, sw.id);
       for (let i = 0; i < nRondas; i++) {
         rondas.push(await medirRonda(sesion.puerto, sw.id));
       }
@@ -519,6 +574,7 @@ async function main() {
       chromeForTesting: exe,
       rondas: nRondas,
       sintetico: sintetico > 0 ? { marcadores: sintetico, datos: datosSinteticos } : null,
+      fondo: datosFondo,
       tamanos: {
         totalBytes: t.totalBytes,
         totalJs: t.totalJs,
@@ -606,6 +662,11 @@ async function main() {
   } else {
     console.log('\n  Sin errores de consola.');
   }
+  if (datosFondo) {
+    console.log('\n  Fondo propio sintético: ' + kb(datosFondo.full) + ' completos + ' +
+      kb(datosFondo.preview) + ' de preview; --fondo-image aplicado: ' +
+      fmt(rondas[0].fondoLargo) + ' caracteres');
+  }
 }
 
 if (require.main === module) {
@@ -622,5 +683,6 @@ module.exports = {
   resumirRondasSinteticas,
   sembrarBibliotecaSintetica,
   medirRondaSintetica,
+  sembrarFondoSintetico,
   mediana,
 };

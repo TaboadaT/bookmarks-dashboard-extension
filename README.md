@@ -32,7 +32,7 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | --- | --- |
 | `manifest.json` | Permisos, iconos, override de nueva pestaña, service worker, CSP. |
 | `index.html` | Estructura del panel. Sin scripts ni estilos inline. |
-| `theme-init.js` | Aplica tema, acento y fondo antes del primer pintado. Es además la **lista de opciones válidas y los topes** de la apariencia (`APARIENCIA_LIMITES`). |
+| `theme-init.js` | Aplica tema, acento y fondo antes del primer pintado (con el preview pequeño del fondo propio, sin leer la imagen completa). Es además la **lista de opciones válidas y los topes** de la apariencia (`APARIENCIA_LIMITES`). |
 | `comun.js` | Helpers mínimos en cabeza: `normalizarUrl`, `urlImportable`, `limpiarTexto`, `atributo`, `esDominioLocal`, `leerTextoConTope`, `origenDeRed`/`origenesDeRed` y la clave de la copia de comprobación. Lo comparten app.js, el service worker, el popup, enfoque.js y el Worker sin cargar los motores grandes. |
 | `styles.css` | Estilos; los colores viven en tokens (`:root`, los `[data-theme]` y los `[data-accent]`). |
 | `app.js` | Núcleo: lectura de marcadores, render, búsqueda, navegación, carga de módulos diferidos, bootstraps y helpers comunes (`obtenerArbolDeMarcadores`, `esCampoEditable`, `apiPermisosDisponible`, `comoPromesa`, `pedir/tiene/quitarPermisosOpcionales`, `abrirEnChrome`, diálogos). |
@@ -59,7 +59,7 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
 | `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local y smoke real con la extensión cargada. |
-| `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing; `--sintetico 2000` siembra un perfil grande por la API de bookmarks) y análisis informativo de código/CSS sin uso. |
+| `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing; `--sintetico 2000` siembra un perfil grande por la API de bookmarks y `--fondo` un fondo pesado con preview) y análisis informativo de código/CSS sin uso. |
 | `scripts/smoke-local.ps1` / `scripts/smoke-extension.js` | Smoke `file://` sin extensión y smoke real con `--load-extension` por CDP (Chrome for Testing). |
 | `scripts/instalar-chrome-for-testing.ps1` | Descarga Chrome for Testing (el Chrome estable bloquea `--load-extension` desde la 137). |
 | `scripts/empaquetar.ps1` | Genera el zip de `dist/` (incluye `importacion-worker.js`; deja fuera tests y herramientas). |
@@ -1094,6 +1094,16 @@ móvil de 4 MB no cabe en `localStorage`. El saneado se repone **también al
 recuperar**, así que quien escriba a mano en `localStorage` tampoco se salta la
 lista.
 
+**El arranque pinta un preview pequeño, no la foto completa.** Al subir una foto
+se genera además un JPEG de hasta 480 px (calidad 0.55, tope 200 000 caracteres,
+~40 KB) guardado en `themeWallpaperPreview`. `theme-init.js` lee solo esa clave y
+la pinta antes del primer frame; `tema.js` aplica la foto completa después de
+`load` + dos frames (y `medir.js --fondo` comprueba que acaba puesta). Si la foto
+es de una versión anterior y no tiene preview, el arranque usa la imagen completa
+como antes y el preview se genera en segundo plano para la próxima pestaña. El
+preview pasa por la misma lista blanca y por su propio tope; al quitar el fondo o
+restablecer se borran las dos claves.
+
 **Lo que se escribe, se escribe por CSSOM.** La CSP de MV3 no permite atributos
 `style` ni `<style>` inline, así que `--fondo-image` y `--fondo-veil-alpha` los
 fijan `theme-init.js` (antes del pintado) y `app.js` (al cambiar). Las muestras
@@ -1108,9 +1118,10 @@ en `:root`— las muestras enseñarían siempre el tema activo, no el que se ofr
   modales de importación y de enlaces, que ya tienen las suyas.
 - El estado se guarda en `localStorage`, en las claves de siempre y unas nuevas:
   `theme` (la del tema de toda la vida, sin tocar), `themeAccent`,
-  `themeWallpaper`, `themeWallpaperImage`, `themeWallpaperVeil`, `themeModeDark` y
-  `themeModeLight`. "Restablecer" borra las nuevas y reescribe `theme` con su
-  valor; no hay nada escrito en la página que no se pueda borrar ahí.
+  `themeWallpaper`, `themeWallpaperImage`, `themeWallpaperPreview`,
+  `themeWallpaperVeil`, `themeModeDark` y `themeModeLight`. "Restablecer" borra
+  las nuevas y reescribe `theme` con su valor; no hay nada escrito en la página
+  que no se pueda borrar ahí.
 - La capa de fondo no recibe foco ni contenido legible (`aria-hidden`): la imagen
   se la ha puesto el usuario, no es información.
 - **Las rejillas se actualizan en sitio, no se reconstruyen.** Elegir una opción
@@ -1170,6 +1181,8 @@ reproducibles viven en `scripts/` pero no entran en el paquete distribuido.
 | P23 | Al diferir tema/panel, el botón de Apariencia, el interruptor de la cabecera, el avatar de Google y los comandos de la paleta podían usarse antes de que su módulo cargara. | Bootstraps por gesto: Apariencia y la paleta encadenan `tema.js` → `apariencia.js`; el interruptor guarda el modo elegido y se aplica al llegar `tema.js`; el avatar reenvía el clic tras `cuentas.js`; Extensiones atiende refrescar, la tienda y `chrome://extensions` en el primer clic; `cargarModuloAjustes` encadena `tema.js`. | Ningún gesto perdido; los módulos siguen sin pedirse en el arranque |
 | P24 | No había forma reproducible de medir la carga real ni de validar la extensión cargada (Chrome estable bloquea `--load-extension`). | `scripts/smoke-extension.js` carga la extensión real en Chrome for Testing por CDP y `scripts/medir.js` publica la mediana de 3 rondas (tiempos, heap, nodos, fin de cada script). Decisión medida: `cuentas.js` (14,8 KB) sigue en idle porque el avatar debe funcionar sin gesto previo y solo suma ~0,8 ms de red; no se parte `cargarTodo`. | Chrome for Testing 159 headless (mediana de 3 rondas): FCP **48 ms** (rango 24–80), DOMContentLoaded **16,3 ms**, load **17,6 ms**, 486 nodos, heap **1,85 MB** tras idle; los 5 ligeros terminan hacia **28 ms** y ningún pesado se carga |
 | P25 | Cada pestaña nueva cargaba `link-check.js` (37,8 KB), `bookmarks-import.js` (22,0 KB) y la exportación de `utilidades.js` aunque no se usaran; cada tarjeta de marcador registraba ~9 listeners propios (hasta 12 en `chrome://`), 900–1.200 por página de 100; y el divisor/pomodoro gastaban frames y ticks de más. | `comun.js` (12,2 KB) reúne los helpers de uso inmediato; `link-check.js`, `bookmarks-import.js` y `herramientas.js` se piden en cadena al primer uso (con reintento si fallan); el service worker y el popup solo cargan `comun.js`. La rejilla usa delegación (8 oyentes una vez; 0 por tarjeta). El divisor va con rAF (flush al soltar), el scroll es pasivo, el Pomodoro alinea el tick al segundo y se pausa oculto, y `cederHilo()` usa `scheduler.yield`/`MessageChannel`. | JS crítico: **306,4 → 262,2 KB (-44,2 KB, -14,4 %)**. Perfil sintético de 2.000 marcadores (Chrome for Testing, 3 rondas): DCL 18,4 ms, load 19,6 ms, FCP 40 ms; abrir carpeta de 100 marcadores 12,7 ms (1.326 nodos DOM); índice local 1,1 ms y búsqueda de 2 tokens 1,6 ms; heap 6,2 MB. Worker/importación y smoke real validan la cadena diferida |
+| P26 | El fondo propio se leía de `localStorage` y se decodificaba entero (hasta 1,5 MB de base64) antes del primer pintado; las tarjetas y filas fuera del viewport se maquetaban aunque no se vieran. | Preview JPEG de 480 px en `themeWallpaperPreview` para el arranque; la foto completa se aplica tras `load` + dos frames (y las fotos antiguas generan su preview en segundo plano). `content-visibility: auto` + `contain-intrinsic-size: auto` en tarjetas, filas de recientes y filas del árbol lateral (con altos propios en densidad compacta). | Fondo sintético de 1.199,6 KB (3 rondas): sin preview DCL 23,8 / load 38,1 / FCP 64 ms; **con preview (41,9 KB): DCL 18,1 / load 19,6 / FCP 40 ms**; la imagen completa (1.228.386 caracteres) queda aplicada. Perfil de 2.000 marcadores: DCL 17,1 ms, load 18,3 ms, FCP 36 ms; abrir carpeta de 100 marcadores **4,9 ms** (antes 12,7 ms); ScriptDuration 7,4 ms |
+| P27 | ¿Partir `app.js` (223,7 KB) en más módulos diferidos para bajar el arranque? | Decisión: **no por ahora**. Con el JS crítico en 262,2 KB y DCL ~17 ms en el perfil de 2.000 marcadores, V8 ya compila perezosamente las funciones que no se usan; más fronteras y bootstraps costarían más pruebas y riesgo que los ~1–3 ms que se podrían recortar. | DCL 17,1 ms / ScriptDuration 7,4 ms / 2.000 marcadores; se revisará con 20.000+ marcadores o equipos más lentos |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1611,9 +1624,16 @@ El panel tiene su propio historial, independiente del de la pestaña:
   se inventan desde `app.js`: `pesoDeFicheroBytes` (8 MB, lo que se acepta por el
   `input` antes de tocarlo), `caracteresDeImagen` (1 500 000 caracteres de la
   `data:` URL guardada — `localStorage` ronda 5 MB por origen y aquí se guardan
-  caracteres sueltos), `ladoMaximoAlRecomprimir` (1920 px) y
+  caracteres sueltos), `caracteresDePreview` (200 000), `ladoPreview` (480 px),
+  `calidadPreview` (0.55), `ladoMaximoAlRecomprimir` (1920 px) y
   `calidadAlRecomprimir` (0.82). Con un fichero que no cabe se avisa
-  (`That picture is too heavy…`) y no se guarda nada a medias.
+  (`That picture is too heavy…`) y no se guarda nada a medias. El preview es
+  opcional: si no se puede generar, el arranque usa la imagen completa como antes.
+- **Las listas largas usan `content-visibility: auto`**: tarjetas de carpeta y
+  marcador, filas de recientes y filas del árbol lateral reservan su alto con
+  `contain-intrinsic-size: auto` y no se maquetan hasta acercarse al viewport;
+  el foco, la búsqueda del navegador y el arrastre siguen funcionando (Chrome
+  revela el contenido al enfocarlo).
 - **El recompresión es una mejora, no un arreglo**: si el navegador no tiene
   `canvas` o la imagen no carga, se deja la `data:` URL de entrada y arriba decide
   el tope de caracteres. No depende del entorno de pruebas para existir.
@@ -1692,6 +1712,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\verificar.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\instalar-chrome-for-testing.ps1
 node scripts\medir.js --rondas 3
 node scripts\medir.js --sintetico 2000 --rondas 3   # perfil sintético grande
+node scripts\medir.js --fondo --rondas 3            # fondo pesado con preview
 
 # Paquete para distribuir (dist\bookmarks-dashboard-v<VERSION>.zip).
 powershell -ExecutionPolicy Bypass -File .\scripts\empaquetar.ps1
@@ -1711,7 +1732,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **178 secciones y 2143 comprobaciones**, todas
+Al final imprime el total: hoy son **179 secciones y 2169 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1869,6 +1890,8 @@ reintroducir:
 | La rejilla delega sus eventos y las tarjetas no registran listeners | Que vuelvan ~9 listeners por tarjeta de marcador (900–1.200 por página), que un clic sin `target` rompa la delegación o que `M`/`Delete`/arrastrar/copiar dejen de funcionar. |
 | Divisor con rAF, scroll pasivo, Pomodoro alineado y `cederHilo` | Que un arrastre programe un frame por `pointermove`, que se pierda el último tramo al soltar, que el Pomodoro repinte 4 veces por segundo o que la salud/importación encadenen `setTimeout(0)` con el retardo de 4 ms. |
 | El banco sintético de `medir.js` siembra y resume el perfil grande | Que una optimización de render/búsqueda se valide solo con 2 tarjetas o que el perfil sintético no se pueda reproducir con `--sintetico N`. |
+| El fondo arranca con preview sin leer la imagen completa | Que el primer pintado vuelva a leer/decodificar hasta 1,5 MB de base64, que el preview se cuele sin pasar la lista blanca o su tope, que quitar el fondo deje el preview huérfano o que la foto completa no se aplique tras `load` + dos frames. |
+| Las tarjetas y filas largas usan `content-visibility: auto` | Que una carpeta de 100 marcadores o el árbol de 600 filas vuelvan a maquetar todo el contenido fuera del viewport; `contain-intrinsic-size` reserva su alto (también en densidad compacta). |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

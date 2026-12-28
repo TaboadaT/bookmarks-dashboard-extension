@@ -4,6 +4,41 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.49.0] - 2026-12-29
+
+### Añadido
+- Preview pequeño del fondo propio (`themeWallpaperPreview`, JPEG de hasta
+  480 px / 200 000 caracteres; ~42 KB frente a ~1,2 MB de la imagen completa):
+  `theme-init.js` pinta el preview antes del primer frame sin leer la clave de
+  la imagen completa, `tema.js` aplica la foto completa tras `load` + dos
+  frames y `apariencia.js` genera/guarda el preview al subir una foto (y lo
+  borra al quitar el fondo o restablecer). Las fotos antiguas sin preview lo
+  generan en segundo plano para la siguiente pestaña.
+- `content-visibility: auto` + `contain-intrinsic-size` en `.folder-card`,
+  `.bookmark-card-wrap`, `.bookmark-list li` y `.tree-row` (con altos propios
+  en densidad compacta): las tarjetas/filas fuera del viewport no se maquetan
+  ni pintan hasta acercarse al scroll.
+- `scripts/medir.js --fondo`: banco reproducible del fondo pesado con preview y
+  comprobación de que se aplica la imagen completa (`--fondo-image`).
+- Prueba 182: preview de arranque (sin leer la imagen completa), subida que
+  guarda preview, limpieza al quitar, saneado/topes y CSS de
+  `content-visibility`; el smoke real comprueba `contentVisibility` en tarjetas
+  y que `crearPreviewDeFondo` genera un JPEG menor en Chrome.
+
+### Cambiado
+- Medido en Chrome for Testing (3 rondas; fondo sintético de 1.199,6 KB):
+  antes sin preview DCL 23,8 ms / load 38,1 ms / FCP 64 ms; ahora con preview
+  de 41,9 KB DCL 18,1 ms / load 19,6 ms / FCP 40 ms. `--fondo-image` acaba con
+  los 1.228.386 caracteres de la imagen completa.
+- Medido con el perfil sintético de 2.000 marcadores: DCL 17,1 ms, load
+  18,3 ms, FCP 36 ms; abrir una carpeta de 100 marcadores **4,9 ms** (antes
+  12,7 ms en la misma ronda; 1.326 nodos DOM); ScriptDuration 7,4 ms.
+- Decisión documentada con las cifras anteriores: **no se parte `app.js`**
+  (223,7 KB) en más módulos diferidos; con DCL ~17 ms y ScriptDuration ~7 ms,
+  añadir más fronteras y bootstraps no compensa el riesgo. Se deja como
+  candidato si aparece un perfil de 20.000+ marcadores o un equipo más lento.
+- README actualizado (apariencia, rendimiento, comandos y regresiones).
+
 ## [1.48.0] - 2026-12-28
 
 ### Añadido

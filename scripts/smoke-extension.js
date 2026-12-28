@@ -397,6 +397,36 @@ async function main() {
     comprobar(perezosos.cargoTools, 'Exportar carga herramientas.js en diferido y abre el menú (sin CSP rota)');
     comprobar(perezosos.cargoEnlaces, 'Clear results carga link-check.js y después enlaces.js en diferido');
 
+    // Rendimiento real: content-visibility en las tarjetas y preview JPEG del fondo.
+    const extras = await cdp.evaluar(`(async () => {
+      const tarjeta = document.querySelector('.folder-card');
+      const cv = tarjeta ? getComputedStyle(tarjeta).contentVisibility : '';
+      let preview = { ok: false, error: 'sin funcion' };
+      try {
+        if (typeof crearPreviewDeFondo === 'function') {
+          const c = document.createElement('canvas');
+          c.width = 640;
+          c.height = 360;
+          const ctx = c.getContext('2d');
+          ctx.fillStyle = '#345678';
+          ctx.fillRect(0, 0, 640, 360);
+          const full = c.toDataURL('image/png');
+          const prev = await crearPreviewDeFondo(full);
+          preview = {
+            ok: /^data:image\\/jpeg;base64,/.test(prev) && prev.length > 0 && prev.length < full.length,
+            full: full.length,
+            prev: prev.length,
+          };
+        }
+      } catch (e) { preview = { ok: false, error: String((e && e.message) || e) }; }
+      return { cv, preview };
+    })()`);
+    comprobar(extras.cv === 'auto',
+      'content-visibility: auto está aplicado en las tarjetas reales (obtuvo: ' + extras.cv + ')');
+    comprobar(extras.preview.ok === true,
+      'crearPreviewDeFondo genera un JPEG más pequeño en Chrome real (' +
+      (extras.preview.ok ? extras.preview.full + ' → ' + extras.preview.prev + ' chars' : extras.preview.error) + ')');
+
     const erroresPagina = erroresDe(cdp);
     comprobar(erroresPagina.length === 0,
       'sin errores de consola en index.html' + (erroresPagina.length ? ': ' + erroresPagina.join(' | ') : ''));

@@ -24,6 +24,10 @@
     acento: 'themeAccent',
     fondo: 'themeWallpaper',
     imagen: 'themeWallpaperImage',
+    // Copia pequeña (máx. 480 px) de la imagen propia para el primer pintado.
+    // `imagen` sigue siendo la copia completa: el preview evita leer y decodificar
+    // hasta 1,5 MB de base64 de forma síncrona antes del primer frame.
+    imagenPreview: 'themeWallpaperPreview',
     velo: 'themeWallpaperVeil',
     // Tema que pone el interruptor rapido de la cabecera en cada modo. Guardan
     // el ultimo tema oscuro y el ultimo claro elegidos: al volver del modo
@@ -57,6 +61,12 @@
     // Largo maximo de la data URL guardada. localStorage ronda los 5 MB por
     // origen y aqui se guardan caracteres sueltos: mejor no apurar el borde.
     caracteresDeImagen: 1500000,
+    // Preview de arranque: se pinta antes del primer frame y la imagen completa
+    // se aplica despues (load + dos frames). Pequeña de verdad para que su
+    // lectura y decodificacion no retrasen la primera pintura.
+    caracteresDePreview: 200000,
+    ladoPreview: 480,
+    calidadPreview: 0.55,
     // Recompresion: 1920 px de lado basta para una pantalla y deja la foto en
     // un par de cientos de KB. Con la calidad 0.82 no se nota el salto.
     ladoMaximoAlRecomprimir: 1920,
@@ -86,6 +96,15 @@
     if (typeof valor !== 'string') return '';
     const recortada = valor.trim();
     if (recortada.length > TOPES.caracteresDeImagen) return '';
+    if (!URL_DE_IMAGEN.test(recortada)) return '';
+    return recortada;
+  }
+
+  /** Igual que sanearImagen, con el tope pequeño del preview de arranque. */
+  function sanearImagenPreview(valor) {
+    if (typeof valor !== 'string') return '';
+    const recortada = valor.trim();
+    if (recortada.length > TOPES.caracteresDePreview) return '';
     if (!URL_DE_IMAGEN.test(recortada)) return '';
     return recortada;
   }
@@ -164,6 +183,7 @@
     topes: TOPES,
     esOpcionDe,
     sanearImagen,
+    sanearImagenPreview,
     veloValido,
     modoDe,
   };
@@ -180,15 +200,19 @@
     const acento = claveGuardada('acento');
     if (acento) raiz.setAttribute('data-accent', acento);
 
-    // Imagen guardada: se sanea SIEMPRE, incluida la que ya esta escrita en
-    // localStorage (quien escribe ahi directamente tampoco se salta la lista).
-    const imagen = sanearImagen(leerDeAlmacen(CLAVES.imagen));
+    // Imagen de arranque: si hay preview pequeno se usa ESE y no se lee la
+    // copia completa (hasta 1,5 MB) antes del primer pintado. Sin preview (foto
+    // guardada por una version anterior) se cae a la imagen completa saneada.
+    // Todo pasa por la lista blanca tambien si viene escrito a mano en localStorage.
+    const preview = sanearImagenPreview(leerDeAlmacen(CLAVES.imagenPreview));
+    const imagen = preview ? '' : sanearImagen(leerDeAlmacen(CLAVES.imagen));
+    const imagenDeArranque = preview || imagen;
     const fondoGuardado = claveGuardada('fondo');
 
     let fondo = null;
     if (fondoGuardado && fondoGuardado !== 'ninguno') {
       // `personal` sin imagen no deja un fondo roto: se queda sin atributo.
-      fondo = fondoGuardado === 'personal' && !imagen ? null : fondoGuardado;
+      fondo = fondoGuardado === 'personal' && !imagenDeArranque ? null : fondoGuardado;
     }
 
     if (fondo) {
@@ -196,7 +220,7 @@
       if (fondo === 'personal') {
         // La CSP no permite <style> inline ni atributos style en el HTML, pero si
         // escribe la propiedad por CSSOM: es lo unico que hace falta aqui.
-        raiz.style.setProperty('--fondo-image', 'url(' + JSON.stringify(imagen) + ')');
+        raiz.style.setProperty('--fondo-image', 'url(' + JSON.stringify(imagenDeArranque) + ')');
       }
       raiz.style.setProperty('--fondo-veil-alpha', String(veloValido(leerDeAlmacen(CLAVES.velo))));
     }

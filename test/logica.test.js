@@ -13448,6 +13448,146 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(res181i.resultadosLocales, 15, 'más los resultados locales');
   }
 
+  console.log('\n== 182. Rendimiento: preview del fondo y content-visibility en listas ==');
+  {
+    const previewOk182 = 'data:image/jpeg;base64,' + 'P'.repeat(80);
+    const fullOk182 = 'data:image/jpeg;base64,' + 'F'.repeat(400);
+
+    // A) theme-init pinta el preview y NI SIQUIERA lee la clave de la imagen completa.
+    const h182a = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        almacen.themeWallpaper = 'personal';
+        almacen.themeWallpaperImage = fullOk182;
+        almacen.themeWallpaperPreview = previewOk182;
+        almacen.themeWallpaperVeil = '0.55';
+        sandbox.__leidas182 = [];
+        const leerOriginal = sandbox.localStorage.getItem;
+        sandbox.localStorage.getItem = (clave) => {
+          sandbox.__leidas182.push(clave);
+          return leerOriginal(clave);
+        };
+        sandbox.__load182 = [];
+        sandbox.__rafs182 = [];
+        sandbox.window.addEventListener = (tipo, fn) => {
+          if (tipo === 'load') sandbox.__load182.push(fn);
+        };
+        sandbox.requestAnimationFrame = (cb) => {
+          sandbox.__rafs182.push(cb);
+          return sandbox.__rafs182.length;
+        };
+        sandbox.cancelAnimationFrame = () => {};
+      },
+    });
+    const var182a = h182a.doc.documentElement.style.getPropertyValue('--fondo-image');
+    ok(var182a.includes('PPPP') && !var182a.includes('FFFF'),
+      'theme-init pinta el preview pequeño, no la imagen completa');
+    ok(!h182a.sandbox.__leidas182.includes('themeWallpaperImage'),
+      'theme-init ni siquiera lee la clave de la imagen completa cuando hay preview');
+    h182a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h182a.ctx);
+    await esperar(20);
+    ok(h182a.doc.documentElement.style.getPropertyValue('--fondo-image').includes('PPPP'),
+      'initTheme vuelve a aplicar el preview al arrancar');
+    eq(await leer(h182a.ctx, 'apariencia.imagenPreview'), previewOk182,
+      'el estado conoce el preview');
+    eq(await leer(h182a.ctx, 'apariencia.imagen'), fullOk182,
+      'y la imagen completa sigue disponible para el panel y la exportación');
+    eq(await leer(h182a.ctx, 'typeof __load182[0]'), 'function',
+      'el pase a la imagen completa espera al evento load');
+    await leer(h182a.ctx, '__load182.shift()()');
+    await leer(h182a.ctx, '(() => { const c = __rafs182.pop(); if (c) c(); })()');
+    await leer(h182a.ctx, '(() => { const c = __rafs182.pop(); if (c) c(); })()');
+    ok(h182a.doc.documentElement.style.getPropertyValue('--fondo-image').includes('FFFF'),
+      'tras load + dos frames se aplica la imagen completa');
+    eq(await leer(h182a.ctx, 'APARIENCIA.sanearImagenPreview("data:image/png;base64,AAA\\"), color: \\"red")'), '',
+      'el preview también pasa por la lista blanca de imágenes');
+    eq(await leer(h182a.ctx,
+      "APARIENCIA.sanearImagenPreview('data:image/jpeg;base64,' + 'A'.repeat(APARIENCIA.topes.caracteresDePreview + 1))"),
+      '', 'y por su tope de caracteres');
+
+    // B) Subir una foto genera y guarda el preview; quitar el fondo lo borra.
+    const h182b = await cargar();
+    h182b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h182b.ctx);
+    await esperar(20);
+    const bruto182 = 'data:image/png;base64,' + 'B'.repeat(160);
+    const comp182 = 'data:image/jpeg;base64,' + 'F'.repeat(100);
+    const prev182 = 'data:image/jpeg;base64,' + 'P'.repeat(60);
+    let lienzos182 = 0;
+    h182b.sandbox.FileReader = class {
+      readAsDataURL() {
+        setTimeout(() => {
+          this.result = bruto182;
+          if (typeof this.onload === 'function') this.onload();
+        }, 0);
+      }
+    };
+    h182b.sandbox.Image = class {
+      set src(valor) {
+        this._src = valor;
+        this.naturalWidth = 1600;
+        this.naturalHeight = 900;
+        setTimeout(() => { if (typeof this.onload === 'function') this.onload(); }, 0);
+      }
+      get src() { return this._src; }
+    };
+    const crearOriginal182 = h182b.doc.createElement.bind(h182b.doc);
+    h182b.doc.createElement = (tag) => {
+      if (String(tag).toLowerCase() !== 'canvas') return crearOriginal182(tag);
+      lienzos182++;
+      const lienzo = {
+        width: 0,
+        height: 0,
+        getContext: () => ({ drawImage() {} }),
+        toDataURL: () => (lienzo.width > 0 && lienzo.width <= 500 ? prev182 : comp182),
+      };
+      return lienzo;
+    };
+    const campo182 = h182b.doc.getElementById('appearance-file');
+    campo182.files = [{ type: 'image/png', name: 'foto.png', size: 900 }];
+    campo182.dispatch('change', {});
+    await esperar(50);
+    eq(h182b.almacen.themeWallpaperImage, comp182,
+      'la foto recompuesta se guarda como siempre');
+    eq(h182b.almacen.themeWallpaperPreview, prev182,
+      'y su preview pequeño se guarda en su propia clave');
+    ok(lienzos182 >= 2, 'se usaron canvas para recomprimir y para el preview');
+    ok(h182b.doc.documentElement.style.getPropertyValue('--fondo-image').includes('FFFF'),
+      'al subirla se aplica la imagen completa directamente');
+    h182b.doc.getElementById('appearance-quitar').click();
+    ok(!('themeWallpaperPreview' in h182b.almacen),
+      'quitar el fondo borra también el preview');
+    ok(!h182b.almacen.themeWallpaperImage, 'y la imagen completa');
+
+    // C) content-visibility: tarjetas y filas fuera del viewport no se maquetan.
+    const css182 = fs.readFileSync(STYLES, 'utf8');
+    const regla182 = (selector) => {
+      const escapado = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = new RegExp('(?:^|\\n)' + escapado + '\\s*\\{([^}]*)\\}').exec(css182);
+      return m ? m[1] : '';
+    };
+    for (const [selector, alto] of [['.folder-card', '92px'], ['.bookmark-card-wrap', '74px'],
+      ['.tree-row', '26px'], ['.bookmark-list li', '42px']]) {
+      const bloque = regla182(selector);
+      ok(/content-visibility:\s*auto/.test(bloque),
+        selector + ' usa content-visibility: auto');
+      ok(new RegExp('contain-intrinsic-size:\\s*auto\\s+' + alto).test(bloque),
+        selector + ' reserva su alto intrínseco (' + alto + ')');
+    }
+    ok(/contain-intrinsic-size:\s*auto\s+76px/.test(regla182('[data-densidad="compacta"] .folder-card')) &&
+       /contain-intrinsic-size:\s*auto\s+60px/.test(regla182('[data-densidad="compacta"] .bookmark-card-wrap')) &&
+       /contain-intrinsic-size:\s*auto\s+22px/.test(regla182('[data-densidad="compacta"] .tree-row')),
+      'la densidad compacta ajusta los altos intrínsecos');
+
+    // D) El medidor reproducible también acepta --fondo (preview + imagen completa).
+    const raiz182 = path.join(__dirname, '..');
+    const medir182 = require(path.join(raiz182, 'scripts', 'medir.js'));
+    ok(typeof medir182.sembrarFondoSintetico === 'function',
+      'medir.js exporta el banco de fondo sintético');
+    ok(fs.readFileSync(path.join(raiz182, 'scripts', 'medir.js'), 'utf8').includes('--fondo'),
+      'y acepta --fondo para medir el arranque con una foto pesada y su preview');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

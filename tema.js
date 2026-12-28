@@ -21,7 +21,19 @@ function initTheme() {
   const toggle = document.getElementById('checkbox');
 
   leerAparienciaGuardada();
+  // Con preview, el primer pintado ya salió con la copia pequeña que puso
+  // theme-init.js: aquí se vuelve a aplicar esa misma y la foto completa se
+  // programa para después de `load` + dos frames, fuera del primer pintado.
+  const hayPreview = !!(apariencia.fondo === 'personal' &&
+    apariencia.imagen && apariencia.imagenPreview);
+  aplicarSoloPreview = hayPreview;
   aplicarApariencia();
+  if (hayPreview) programarFondoCompleto();
+  // Fotos guardadas por versiones anteriores: se genera su preview en segundo
+  // plano para que la próxima pestaña arranque con la copia pequeña.
+  if (apariencia.fondo === 'personal' && apariencia.imagen && !apariencia.imagenPreview) {
+    programarPreviewDeFondo();
+  }
 
   if (!toggle) return;
 
@@ -68,6 +80,7 @@ const APARIENCIA_SIN_TEMA_INICIAL = {
     acento: 'themeAccent',
     fondo: 'themeWallpaper',
     imagen: 'themeWallpaperImage',
+    imagenPreview: 'themeWallpaperPreview',
     velo: 'themeWallpaperVeil',
     temaModoOscuro: 'themeModeDark',
     temaModoClaro: 'themeModeLight',
@@ -77,6 +90,9 @@ const APARIENCIA_SIN_TEMA_INICIAL = {
   topes: {
     pesoDeFicheroBytes: 2 * 1024 * 1024,
     caracteresDeImagen: 200000,
+    caracteresDePreview: 200000,
+    ladoPreview: 480,
+    calidadPreview: 0.55,
     ladoMaximoAlRecomprimir: 1200,
     calidadAlRecomprimir: 0.8,
     veloMinimo: 0.1,
@@ -125,6 +141,7 @@ const apariencia = {
   acento: ACENTO_SIN_ACENTO,
   fondo: 'ninguno',
   imagen: '',
+  imagenPreview: '',
   velo: 0.55,
 };
 
@@ -150,6 +167,10 @@ function aparienciaLeer(clave) {
  */
 let ultimaImagenGuardada = null;
 let ultimaImagenAplicada = null;
+let ultimaPreviewGuardada = null;
+// Verdadero solo entre initTheme y el momento de aplicar la foto completa:
+// aplicarApariencia usa entonces el preview y no la imagen de 1,5 MB.
+let aplicarSoloPreview = false;
 
 /** Devuelve false si escribir es imposible (sin almacenamiento o sin cuota). */
 function aparienciaEscribir(clave, valor) {
@@ -166,6 +187,7 @@ function aparienciaQuitar(clave) {
   // misma cadena vuelva a estar en el estado se daría por escrita y no se guardaría.
   // Pasa de verdad al restablecer la apariencia y volver a subir la misma foto.
   if (APARIENCIA.claves && clave === APARIENCIA.claves.imagen) ultimaImagenGuardada = null;
+  if (APARIENCIA.claves && clave === APARIENCIA.claves.imagenPreview) ultimaPreviewGuardada = null;
   try {
     if (typeof localStorage.removeItem === 'function') localStorage.removeItem(clave);
     else localStorage.setItem(clave, '');
@@ -209,6 +231,21 @@ function imagenSegura(valor) {
   return typeof sana === 'string' ? sana : '';
 }
 
+/** Preview de arranque saneado (lista blanca + tope pequeño). */
+function imagenPreviewSegura(valor) {
+  if (typeof valor !== 'string') return '';
+  const recortada = valor.trim();
+  if (!recortada) return '';
+  if (typeof APARIENCIA.sanearImagenPreview === 'function') {
+    const sana = APARIENCIA.sanearImagenPreview(recortada);
+    return typeof sana === 'string' ? sana : '';
+  }
+  const tope = Number((APARIENCIA.topes || {}).caracteresDePreview) || 0;
+  if (tope && recortada.length > tope) return '';
+  if (!/^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(recortada)) return '';
+  return recortada;
+}
+
 function veloDeAjuste(valor) {
   if (typeof APARIENCIA.veloValido !== 'function') return 0.55;
   const velo = APARIENCIA.veloValido(valor);
@@ -236,10 +273,12 @@ function leerAparienciaGuardada() {
   // La imagen se sanea SIEMPRE al recuperar: quien escriba a mano en
   // localStorage tampoco se salta la lista blanca de imágenes.
   apariencia.imagen = imagenSegura(aparienciaLeer(claves.imagen));
+  apariencia.imagenPreview = imagenPreviewSegura(aparienciaLeer(claves.imagenPreview));
 
   // Lo leído viene del almacén, así que ya está escrito ahí: la memoria arranca
   // diciéndolo, y el primer guardado no vuelve a escribir 1.500.000 de caracteres.
   ultimaImagenGuardada = apariencia.imagen || null;
+  ultimaPreviewGuardada = apariencia.imagenPreview || null;
 
   const fondoGuardado = aparienciaLeer(claves.fondo);
   apariencia.fondo = fondoValido(fondoGuardado) && fondoGuardado !== 'ninguno' ? fondoGuardado : 'ninguno';
@@ -268,6 +307,7 @@ function guardarApariencia() {
   if (apariencia.fondo === 'ninguno') {
     aparienciaQuitar(claves.fondo);
     aparienciaQuitar(claves.imagen);
+    aparienciaQuitar(claves.imagenPreview);
   } else {
     aparienciaEscribir(claves.fondo, apariencia.fondo);
     if (apariencia.fondo === 'personal') {
@@ -284,10 +324,23 @@ function guardarApariencia() {
       if (cupo) ultimaImagenGuardada = apariencia.imagen;
       if (!cupo) {
         aparienciaQuitar(claves.imagen);
+        aparienciaQuitar(claves.imagenPreview);
         aparienciaQuitar(claves.fondo);
+      } else if (claves.imagenPreview) {
+        // El preview es opcional: si no se puede escribir, la foto sigue
+        // funcionando (se leerá la completa en el arranque siguiente).
+        const preview = apariencia.imagenPreview || '';
+        if (preview !== (ultimaPreviewGuardada || '')) {
+          if (!preview) {
+            aparienciaQuitar(claves.imagenPreview);
+          } else if (aparienciaEscribir(claves.imagenPreview, preview)) {
+            ultimaPreviewGuardada = preview;
+          }
+        }
       }
     } else {
       aparienciaQuitar(claves.imagen);
+      aparienciaQuitar(claves.imagenPreview);
     }
   }
 
@@ -297,6 +350,119 @@ function guardarApariencia() {
 
   if (typeof programarSyncAjustes === 'function') programarSyncAjustes();
   return cupo;
+}
+
+/**
+ * Aplica la foto completa cuando el primer pintado ya salió con el preview:
+ * espera a `load` y a dos frames (el primero aún puede caer antes del primer
+ * paint; el segundo ya no). Si la página no está completa se engancha a load.
+ */
+function programarFondoCompleto() {
+  const aplicar = () => {
+    aplicarSoloPreview = false;
+    if (apariencia.fondo === 'personal') aplicarApariencia();
+  };
+  const enFrames = () => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => requestAnimationFrame(aplicar));
+    } else {
+      setTimeout(aplicar, 60);
+    }
+  };
+  if (typeof document !== 'undefined' && document.readyState === 'complete') {
+    enFrames();
+  } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('load', enFrames, { once: true });
+  } else {
+    enFrames();
+  }
+}
+
+/**
+ * Genera una miniatura JPEG de la foto para el arranque. Reutiliza la misma
+ * lista blanca y el mismo patrón de canvas que la recompresión de apariencia.js;
+ * si no hay Image/canvas (tests, navegadores limitados) devuelve '' y el
+ * arranque seguirá usando la imagen completa como antes.
+ */
+function crearPreviewDeFondo(dataUrl) {
+  return new Promise((resolver) => {
+    try {
+      if (typeof Image !== 'function' || typeof document === 'undefined' ||
+          typeof document.createElement !== 'function' || !dataUrl) {
+        resolver('');
+        return;
+      }
+      const topes = APARIENCIA.topes || {};
+      const tope = Number(topes.caracteresDePreview) || 200000;
+      const intentos = [
+        [Number(topes.ladoPreview) || 480, Number(topes.calidadPreview) || 0.55],
+        [320, 0.45],
+        [240, 0.35],
+      ];
+      const imagen = new Image();
+      imagen.onload = () => {
+        try {
+          const ancho = Number(imagen.naturalWidth) || Number(imagen.width) || 0;
+          const alto = Number(imagen.naturalHeight) || Number(imagen.height) || 0;
+          if (ancho <= 0 || alto <= 0) {
+            resolver('');
+            return;
+          }
+          const lienzo = document.createElement('canvas');
+          if (!lienzo || typeof lienzo.getContext !== 'function' ||
+              typeof lienzo.toDataURL !== 'function') {
+            resolver('');
+            return;
+          }
+          const contexto = lienzo.getContext('2d');
+          if (!contexto || typeof contexto.drawImage !== 'function') {
+            resolver('');
+            return;
+          }
+          let elegido = '';
+          for (const [lado, calidad] of intentos) {
+            const factor = Math.min(1, lado / Math.max(ancho, alto));
+            lienzo.width = Math.max(1, Math.round(ancho * factor));
+            lienzo.height = Math.max(1, Math.round(alto * factor));
+            contexto.drawImage(imagen, 0, 0, lienzo.width, lienzo.height);
+            const salida = lienzo.toDataURL('image/jpeg', calidad);
+            if (typeof salida === 'string' && /^data:image\/jpeg;base64,/.test(salida) &&
+                salida.length <= tope && salida.length < String(dataUrl).length) {
+              elegido = salida;
+              break;
+            }
+          }
+          resolver(elegido);
+        } catch (_) {
+          resolver('');
+        }
+      };
+      imagen.onerror = () => resolver('');
+      imagen.src = dataUrl;
+    } catch (_) {
+      resolver('');
+    }
+  });
+}
+
+/** Migración diferida: una foto antigua sin preview lo genera sin bloquear. */
+function programarPreviewDeFondo() {
+  const imagen = apariencia.imagen;
+  if (!imagen || apariencia.imagenPreview) return;
+  const generar = () => {
+    if (!imagen || apariencia.imagen !== imagen || apariencia.imagenPreview) return;
+    crearPreviewDeFondo(imagen).then((preview) => {
+      const sana = imagenPreviewSegura(preview);
+      if (!sana || apariencia.imagen !== imagen || apariencia.imagenPreview) return;
+      apariencia.imagenPreview = sana;
+      const claves = APARIENCIA.claves;
+      if (claves && claves.imagenPreview && aparienciaEscribir(claves.imagenPreview, sana)) {
+        ultimaPreviewGuardada = sana;
+      }
+    }).catch(() => {});
+  };
+  if (typeof setTimeout === 'function') setTimeout(generar, 800);
+  else generar();
 }
 
 /** Aplica el estado en el <html> (atributos y variables, todo por CSSOM). */
@@ -324,13 +490,21 @@ function aplicarApariencia() {
   // La imagen propia se escribe por CSSOM: la CSP no permite style="…" en el
   // HTML ni <style> inline, y JSON.stringify deja el url("…") sin poder colar
   // otra propiedad (la URL ya viene validada por la lista blanca de imágenes).
-  if (apariencia.fondo === 'personal' && imagenSegura(apariencia.imagen)) {
-    // Con la foto puesta, el mando de intensidad vuelve a pasar por aquí decenas
-    // de veces por segundo: si la variable ya tiene ESA imagen, no se vuelve a
-    // serializar ni a escribir (son hasta 1.500.000 caracteres por pasada).
-    if (apariencia.imagen !== ultimaImagenAplicada) {
-      raiz.style.setProperty('--fondo-image', 'url(' + JSON.stringify(apariencia.imagen) + ')');
-      ultimaImagenAplicada = apariencia.imagen;
+  if (apariencia.fondo === 'personal') {
+    const completa = imagenSegura(apariencia.imagen);
+    const previa = aplicarSoloPreview ? imagenPreviewSegura(apariencia.imagenPreview) : '';
+    const activa = previa || completa || imagenPreviewSegura(apariencia.imagenPreview);
+    if (activa) {
+      // Con la foto puesta, el mando de intensidad vuelve a pasar por aquí decenas
+      // de veces por segundo: si la variable ya tiene ESA imagen, no se vuelve a
+      // serializar ni a escribir (son hasta 1.500.000 caracteres por pasada).
+      if (activa !== ultimaImagenAplicada) {
+        raiz.style.setProperty('--fondo-image', 'url(' + JSON.stringify(activa) + ')');
+        ultimaImagenAplicada = activa;
+      }
+    } else if (ultimaImagenAplicada !== null) {
+      raiz.style.removeProperty('--fondo-image');
+      ultimaImagenAplicada = null;
     }
   } else if (ultimaImagenAplicada !== null) {
     // Cambiar de la imagen propia a un preset: sin quitar la variable en línea,
