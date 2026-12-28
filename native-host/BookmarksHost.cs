@@ -451,6 +451,10 @@ internal static class BookmarksHost
             trozo["base64"] = base64.Substring(inicio, largo);
             Enviar(trozo);
         }
+
+        // El fichero ya viajó entero: se suelta para que una lista con varios
+        // perfiles grandes no acumule todos los bytes en memoria a la vez.
+        f.Datos = null;
     }
 
     private static string IdFuente(Fuente f)

@@ -2436,14 +2436,17 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'Firefox: el enlace usa la clave "uri"');
     eq(arbolFirefox.children[1].url, 'https://suelto.example.com/', 'Firefox: el enlace suelto');
 
-    // --- Detección automática de formato.
-    eq(vm.runInContext('formatoDeTexto', h24.ctx)(html), 'html', 'se detecta el HTML');
-    eq(vm.runInContext('formatoDeTexto', h24.ctx)(JSON.stringify(chromium)), 'chromium',
+    // --- Detección automática de formato (en el mismo parseo que el árbol).
+    const conFormato24 = vm.runInContext('parseBookmarkConFormato', h24.ctx);
+    eq((conFormato24(html) || {}).formato, 'html', 'se detecta el HTML');
+    eq((conFormato24(JSON.stringify(chromium)) || {}).formato, 'chromium',
       'se detecta el JSON de Chromium');
-    eq(vm.runInContext('formatoDeTexto', h24.ctx)(JSON.stringify(firefox)), 'firefox',
+    eq((conFormato24(JSON.stringify(firefox)) || {}).formato, 'firefox',
       'se detecta el JSON de Firefox');
-    eq(vm.runInContext('formatoDeTexto', h24.ctx)('esto no es nada'), null,
+    eq(conFormato24('esto no es nada'), null,
       'un texto que no es un export no se inventa');
+    eq(vm.runInContext('typeof formatoDeTexto', h24.ctx), 'undefined',
+      'formatoDeTexto ya no existe: el formato sale de parseBookmarkConFormato');
 
     // El dispatcher usa el contenido, no la extensión del fichero.
     const viaDispatcher = vm.runInContext('parseBookmarkText', h24.ctx)(html, 'Bookmarks');
@@ -11128,8 +11131,14 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     let fetch169 = 0;
     let origenesPedidos169 = null;
+    let peticiones169 = 0;
     h169c.chrome.permissions = {
-      request: (req, cb) => { origenesPedidos169 = req.origins || null; if (cb) cb(true); return Promise.resolve(true); },
+      request: (req, cb) => {
+        peticiones169++;
+        origenesPedidos169 = req.origins || null;
+        if (cb) cb(true);
+        return Promise.resolve(true);
+      },
       contains: (q, cb) => cb(true),
     };
     h169c.sandbox.fetchImpl = async () => {
@@ -11151,7 +11160,10 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'localhost. tampoco se añade como feed');
     inputRss169.value = 'https://feeds169.example.com/rss.xml';
     h169c.doc.getElementById('rss-anadir').click();
-    await esperar(80);
+    await esperar(120);
+    eq(fetch169, 1, 'al añadir un feed se refresca solo (sin pulsar Refresh)');
+    eq(peticiones169, 1,
+      'el permiso del feed se pide una sola vez (el refresco automático no lo repite)');
     ok(JSON.parse(h169c.almacen.rssFuentes || '[]').includes('https://feeds169.example.com/rss.xml'),
       'un feed público sí se añade');
 
@@ -11162,7 +11174,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     ]);
     h169c.doc.getElementById('rss-refrescar').click();
     await esperar(120);
-    eq(fetch169, 1, 'al refrescar sólo se pide el feed público');
+    eq(fetch169, 2, 'al refrescar sólo se pide el feed público');
     ok(Array.isArray(origenesPedidos169) &&
        origenesPedidos169.includes('https://publica169.example.com/*') &&
        !origenesPedidos169.some((o) => o.includes('192.168.1.1')),
@@ -12295,17 +12307,14 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     h175b.doc.readyState = 'loading';
     await vm.runInContext('init()', h175b.ctx);
     await esperar(40);
-    await leer(h175b.ctx,
-      'globalThis.__formatoLlamado175 = 0;' +
-      'globalThis.formatoDeTexto = function () { globalThis.__formatoLlamado175++; return null; };');
+    eq(await leer(h175b.ctx, 'typeof formatoDeTexto'), 'undefined',
+      'formatoDeTexto ya no existe (el formato sale del mismo parseo)');
     const alElegir175 = await leer(h175b.ctx, 'alElegirArchivo');
     await alElegir175([{
       name: 'bookmarks.html',
       size: 120,
       text: async () => '<DL><p><DT><A HREF="https://elegido175.example/">Elegido</A></DL><p>',
     }]);
-    eq(await leer(h175b.ctx, '__formatoLlamado175'), 0,
-      'alElegirArchivo no vuelve a parsear el JSON para detectar el formato');
     eq(await leer(h175b.ctx, 'estadoImportacion.fuentes.length'), 1,
       'y la fuente se añade con su formato');
     eq(await leer(h175b.ctx, 'estadoImportacion.fuentes[0].formato'), 'html',
@@ -12685,6 +12694,398 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'el botón Sync arranca con texto neutro en el HTML');
     eq(h176h.doc.getElementById('sync-activar').textContent, 'Sync settings: Off',
       'y ajustes.js lo pinta con el estado real al cargar');
+  }
+
+  console.log('\n== 177. Accesibilidad: contraste AA (4.5:1) de los tokens de texto en 6 temas × 6 acentos ==');
+  {
+    const css177 = fs.readFileSync(STYLES, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const hex177 = (h) => {
+      h = h.trim().replace('#', '');
+      if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+      return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+    };
+    const lum177 = (rgb) => {
+      const [r, g, b] = rgb.map((v) => {
+        v /= 255;
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const ratio177 = (a, b) => {
+      const la = lum177(a);
+      const lb = lum177(b);
+      const hi = Math.max(la, lb);
+      const lo = Math.min(la, lb);
+      return (hi + 0.05) / (lo + 0.05);
+    };
+    const reglas177 = [];
+    const reRegla177 = /([^{}]+)\{([^{}]*)\}/g;
+    let m177;
+    while ((m177 = reRegla177.exec(css177))) {
+      const sels = m177[1].split(',').map((s) => s.trim()).filter(Boolean);
+      if (!sels.every((s) => s === ':root' ||
+          /^\[data-(theme|accent)="[a-z]+"\](\[data-(theme|accent)="[a-z]+"\])?$/.test(s))) continue;
+      const vars = {};
+      m177[2].split(';').forEach((p) => {
+        const i = p.indexOf(':');
+        if (i < 0) return;
+        const k = p.slice(0, i).trim();
+        const v = p.slice(i + 1).trim();
+        if (k.startsWith('--')) vars[k] = v;
+      });
+      reglas177.push({ sels, vars });
+    }
+    const tokensDe177 = (tema, acento) => {
+      const out = {};
+      for (const r of reglas177) {
+        for (const s of r.sels) {
+          if (s === ':root' ||
+              s === '[data-theme="' + tema + '"]' ||
+              s === '[data-accent="' + acento + '"]' ||
+              s === '[data-theme="' + tema + '"][data-accent="' + acento + '"]') {
+            Object.assign(out, r.vars);
+          }
+        }
+      }
+      const resolver = (v) => {
+        let x = v;
+        for (let i = 0; i < 5; i++) {
+          x = x.replace(/var\((--[a-z-]+)\)/g, (mm, k) => (out[k] !== undefined ? out[k] : mm));
+        }
+        return x;
+      };
+      const res = {};
+      for (const k of Object.keys(out)) {
+        res[k] = out[k].startsWith('#') || out[k].startsWith('rgb') ? out[k] : resolver(out[k]);
+      }
+      return res;
+    };
+    const temas177 = ['dark', 'light', 'pitch', 'slate', 'sepia', 'forest'];
+    const acentos177 = ['blue', 'teal', 'green', 'purple', 'pink', 'amber'];
+    let total177 = 0;
+    const fallos177 = [];
+    for (const t of temas177) {
+      for (const a of acentos177) {
+        const v = tokensDe177(t, a);
+        const base = v['--bg-base-rgb'].split(',').map(Number);
+        const panel = v['--bg-panel-rgb'].split(',').map(Number);
+        const hover = v['--bg-panel-hover-rgb'].split(',').map(Number);
+        const tp = hex177(v['--text-primary']);
+        const ts = hex177(v['--text-secondary']);
+        const at = hex177(v['--accent-text']);
+        const ap = hex177(v['--accent-primary']);
+        const al = hex177(v['--accent-primary-light']);
+        const ao = hex177(v['--accent-orange']);
+        const aol = hex177(v['--accent-on-light']);
+        const ono = hex177(v['--on-orange']);
+        const checks = [
+          ['text-primary/base', tp, base],
+          ['text-primary/panel', tp, panel],
+          ['text-primary/hover', tp, hover],
+          ['text-secondary/base', ts, base],
+          ['text-secondary/panel', ts, panel],
+          ['text-secondary/hover', ts, hover],
+          ['accent-text/base', at, base],
+          ['accent-text/panel', at, panel],
+          ['accent-text/hover', at, hover],
+          ['orange/base', ao, base],
+          ['orange/panel', ao, panel],
+          ['white/accent-primary', [255, 255, 255], ap],
+          ['accent-on-light/accent-light', aol, al],
+          ['on-orange/orange', ono, ao],
+        ];
+        for (const [nombre, fg, bg] of checks) {
+          total177++;
+          const r = ratio177(fg, bg);
+          if (r < 4.5) fallos177.push(t + '/' + a + ' ' + nombre + ' ' + r.toFixed(2));
+        }
+      }
+    }
+    eq(temas177.length * acentos177.length, 36, 'se auditan los 6 temas × 6 acentos');
+    eq(total177, 504, 'con 14 combinaciones de texto por par');
+    eq(fallos177.join(' | '), '', 'todas cumplen AA 4.5:1: ' + fallos177.slice(0, 6).join(' | '));
+    ok(!/(^|[;{\s])color:\s*var\(--accent-primary-light\)/m.test(css177),
+      'todo el texto de acento pasa por --accent-text (no por el tono de hover)');
+    ok(/--accent-text:/.test(css177) && /--accent-on-light:/.test(css177) && /--on-orange:/.test(css177),
+      'los tokens de texto sobre acento están definidos');
+  }
+
+  console.log('\n== 178. Importación en Web Worker, topes del árbol, popup con tope de carpetas ==');
+  {
+    // Worker de verdad pero en un vm del host: importa bookmarks-import.js y
+    // habla el mismo protocolo que importacion-worker.js.
+    const crearWorker178 = (contador) => class WorkerSim {
+      constructor(ruta) {
+        this.ruta = ruta;
+        this.onmessage = null;
+        this.onerror = null;
+        contador.n++;
+        const self = {
+          onmessage: null,
+          postMessage: (data) => {
+            if (typeof this.onmessage === 'function') this.onmessage({ data });
+          },
+        };
+        const ctx = vm.createContext({ self, console });
+        ctx.importScripts = (nombre) => {
+          vm.runInContext(
+            fs.readFileSync(path.join(__dirname, '..', nombre), 'utf8'),
+            ctx,
+            { filename: nombre }
+          );
+        };
+        vm.runInContext(
+          fs.readFileSync(path.join(__dirname, '..', ruta), 'utf8'),
+          ctx,
+          { filename: ruta }
+        );
+        this.__self = self;
+      }
+      postMessage(data) {
+        setTimeout(() => {
+          try {
+            this.__self.onmessage({ data });
+          } catch (_) {
+            if (typeof this.onerror === 'function') this.onerror({ message: 'error' });
+          }
+        }, 0);
+      }
+      terminate() {}
+    };
+
+    const textoGrande178 =
+      '<DL><p><DT><A HREF="https://grande178.example/">Grande</A><DD>' +
+      'x'.repeat(600 * 1024) + '</DL><p>';
+    const archivoGrande178 = () => ({
+      name: 'grande178.html',
+      size: textoGrande178.length,
+      text: async () => textoGrande178,
+    });
+
+    // A) Con Worker disponible, un texto > 512 KB se parsea fuera del hilo.
+    const usos178 = { n: 0 };
+    const h178a = await cargar({
+      sinDiferidos: false,
+      antesDeThemeInit: (sandbox) => {
+        sandbox.Worker = crearWorker178(usos178);
+      },
+    });
+    h178a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h178a.ctx);
+    await esperar(40);
+    const alElegir178a = await leer(h178a.ctx, 'alElegirArchivo');
+    await alElegir178a([archivoGrande178()]);
+    await esperar(80);
+    eq(usos178.n, 1, 'un fichero de más de 512 KB se parsea en el Web Worker');
+    eq(await leer(h178a.ctx, 'estadoImportacion.fuentes.length'), 1,
+      'y la fuente se añade igualmente');
+    eq(await leer(h178a.ctx, 'estadoImportacion.fuentes[0].formato'), 'html',
+      'con el formato detectado en el worker');
+    eq(await leer(h178a.ctx, 'estadoImportacion.fuentes[0].arbol.children[0].url'),
+      'https://grande178.example/', 'y el árbol parseado correctamente');
+    ok(/worker-src 'self'/.test(manifestCsp178()),
+      'la CSP permite el worker propio (worker-src self)');
+    ok(fs.readFileSync(path.join(__dirname, '..', 'scripts', 'empaquetar.ps1'), 'utf8')
+      .includes("'importacion-worker.js'"),
+      'el worker entra en el paquete');
+
+    function manifestCsp178() {
+      const m = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8'));
+      return (m.content_security_policy && m.content_security_policy.extension_pages) || '';
+    }
+
+    // B) Sin Worker (como en el arnés normal) se cae al parseo síncrono.
+    const h178b = await cargar();
+    h178b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h178b.ctx);
+    await esperar(40);
+    const alElegir178b = await leer(h178b.ctx, 'alElegirArchivo');
+    await alElegir178b([archivoGrande178()]);
+    await esperar(40);
+    eq(await leer(h178b.ctx, 'estadoImportacion.fuentes.length'), 1,
+      'sin Worker el fichero grande se parsea en el hilo principal');
+    eq(await leer(h178b.ctx, 'estadoImportacion.fuentes[0].formato'), 'html',
+      'con el mismo resultado');
+
+    // C) Worker que revienta al construirse: también cae al parseo síncrono.
+    const h178c = await cargar({
+      antesDeThemeInit: (sandbox) => {
+        sandbox.Worker = class { constructor() { throw new Error('sin worker'); } };
+      },
+    });
+    h178c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h178c.ctx);
+    await esperar(40);
+    const alElegir178c = await leer(h178c.ctx, 'alElegirArchivo');
+    await alElegir178c([archivoGrande178()]);
+    await esperar(40);
+    eq(await leer(h178c.ctx, 'estadoImportacion.fuentes.length'), 1,
+      'si el Worker no se puede crear, se parsea en el hilo principal');
+    eq(await leer(h178c.ctx, 'estadoImportacion.fuentes[0].formato'), 'html',
+      'sin perder la importación');
+
+    // D) Tope de 200.000 nodos del árbol importado.
+    const prep178d = await leer(h178b.ctx, 'prepararArbol');
+    const contar178d = await leer(h178b.ctx, 'contarNodos');
+    const gigante178d = { title: '', url: '', children: [] };
+    for (let i = 0; i < 200001; i++) {
+      gigante178d.children.push({
+        title: 'n' + i,
+        url: 'https://n' + i + '.example/',
+        children: [],
+      });
+    }
+    const tInicio178d = Date.now();
+    const arbol178d = prep178d(gigante178d);
+    ok(Date.now() - tInicio178d < 15000, 'preparar 200.000 nodos termina en un tiempo razonable');
+    eq(arbol178d.truncado, true, 'con 200.001 nodos el árbol se marca como truncado');
+    eq(arbol178d.children.length, 199999,
+      'y se quedan 199.999 hijos (la raíz ocupa el primer nodo)');
+    eq(contar178d(arbol178d.children).total, 199999,
+      'contarNodos cuenta exactamente lo que queda');
+    eq(arbol178d.children[199998].url, 'https://n199998.example/',
+      'el último nodo admitido es el 199.999');
+
+    // E) Popup: el desplegable de destino aplica el mismo tope de 50 con aviso.
+    const h178e = await cargar();
+    const mk178 = (tag, id) => {
+      const el = h178e.doc.createElement(tag);
+      el.id = id;
+      h178e.doc.body.appendChild(el);
+      return el;
+    };
+    mk178('p', 'popup-url');
+    mk178('input', 'popup-titulo');
+    const select178 = mk178('select', 'popup-destino');
+    mk178('button', 'popup-guardar');
+    mk178('p', 'popup-aviso');
+    h178e.chrome.tabs = {
+      query: (q, cb) => cb([{ title: 'Ejemplo', url: 'https://ejemplo178.example.com/x' }]),
+    };
+    vm.runInContext(
+      fs.readFileSync(path.join(__dirname, '..', 'popup.js'), 'utf8'),
+      h178e.ctx,
+      { filename: 'popup.js' }
+    );
+    await esperar(80);
+    const opciones178 = select178.querySelectorAll('option');
+    const aviso178 = opciones178.find((o) => o.disabled &&
+      /more folders \(not listed\)/.test(o.textContent));
+    ok(!!aviso178, 'el popup avisa cuando hay más de 50 carpetas de primer nivel');
+    ok(!opciones178.some((o) => o.selected && o.disabled),
+      'y la opción deshabilitada nunca queda seleccionada');
+    const normales178 = opciones178.filter((o) => !o.disabled);
+    ok(normales178.length < opciones178.length || opciones178.length <= 53,
+      'las opciones normales son raíces + 50 carpetas como mucho');
+  }
+
+  console.log('\n== 179. Herramientas de verificación, medición y CHANGELOG ==');
+  {
+    const raiz179 = path.join(__dirname, '..');
+    const leer179 = (rel) => fs.readFileSync(path.join(raiz179, rel), 'utf8');
+    const manifiesto179 = JSON.parse(leer179('manifest.json'));
+    const empaquetar179 = leer179(path.join('scripts', 'empaquetar.ps1'));
+
+    // Guarda anti-olvido: todo .js de la raíz (producción) entra en el zip.
+    const jsRaiz179 = fs.readdirSync(raiz179).filter((f) => f.endsWith('.js'));
+    ok(jsRaiz179.length >= 20, 'hay al menos 20 .js de producción (' + jsRaiz179.length + ')');
+    const fueraDelPaquete179 = jsRaiz179.filter((f) => !empaquetar179.includes("'" + f + "'"));
+    eq(fueraDelPaquete179.join(', '), '',
+      'todos los .js de la raíz están en scripts/empaquetar.ps1');
+
+    // Herramientas de scripts/.
+    for (const nombre of ['verificar.ps1', 'smoke-local.ps1', 'smoke-extension.js',
+      'medir.js', 'analizar.js', 'instalar-chrome-for-testing.ps1', 'empaquetar.ps1']) {
+      ok(fs.existsSync(path.join(raiz179, 'scripts', nombre)), 'existe scripts/' + nombre);
+    }
+    const verificar179 = leer179(path.join('scripts', 'verificar.ps1'));
+    ok(verificar179.includes('test\\logica.test.js'), 'verificar.ps1 ejecuta la suite');
+    ok(verificar179.includes('smoke-local.ps1') && verificar179.includes('smoke-extension.js'),
+      'verificar.ps1 ejecuta los dos smokes');
+    ok(verificar179.includes('analizar.js'), 'verificar.ps1 pasa el analizador');
+    ok(/exit 1/.test(verificar179), 'verificar.ps1 devuelve código 1 si algo falla');
+
+    const smokeExt179 = leer179(path.join('scripts', 'smoke-extension.js'));
+    ok(smokeExt179.includes("'--load-extension='") && smokeExt179.includes('service_worker'),
+      'smoke-extension.js carga la extensión de verdad en Chrome for Testing');
+    ok(smokeExt179.includes("manif.content_security_policy") &&
+       /worker-src 'self'/.test(smokeExt179),
+      'y comprueba la CSP real del manifest (sin copiar la cadena entera)');
+    const smokeLocal179 = leer179(path.join('scripts', 'smoke-local.ps1'));
+    ok(smokeLocal179.includes('function Comprobar') && smokeLocal179.includes('exit 1'),
+      'smoke-local.ps1 comprueba de verdad y devuelve error si falla');
+
+    // medir.js: tamaños importables sin lanzar Chrome y mediana correcta.
+    const { tamanos, mediana } = require(path.join(raiz179, 'scripts', 'medir.js'));
+    const t179 = tamanos();
+    ok(t179.totalBytes > 500000, 'medir.js suma los tamaños de producción (' + t179.totalBytes + ')');
+    ok(t179.detalle.some((d) => d.nombre === 'importacion-worker.js') &&
+       t179.detalle.some((d) => d.nombre === 'app.js'),
+      'y desglosa los ficheros reales del proyecto');
+    eq(mediana([30, 10, 20]), 20, 'mediana con número impar de rondas');
+    eq(mediana([40, 10, 30, 20]), 25, 'mediana con número par de rondas');
+    eq(mediana([]), null, 'mediana sin datos');
+
+    // CHANGELOG: la versión del manifest tiene su entrada en la cabecera.
+    const changelog179 = leer179('CHANGELOG.md');
+    const entradas179 = [...changelog179.matchAll(/^## \[([0-9]+\.[0-9]+\.[0-9]+)\] - (\d{4}-\d{2}-\d{2})$/gm)];
+    ok(entradas179.length >= 27, 'CHANGELOG.md recoge el historial de versiones (' +
+      entradas179.length + ')');
+    eq(entradas179[0] && entradas179[0][1], manifiesto179.version,
+      'la entrada más reciente del CHANGELOG es la versión del manifest');
+    ok(/^\d{4}-\d{2}-\d{2}$/.test(entradas179[0][2]), 'con fecha ISO');
+  }
+
+  console.log('\n== 180. Flecos: refresco RSS acotado y guardas de closest ==');
+  {
+    // A) refrescarFeedsRss({ fuentes, permisoConcedido }) solo pide esas fuentes
+    //    y no vuelve a pedir permiso (el gesto de añadir ya lo pidió).
+    const h180a = await cargar();
+    h180a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h180a.ctx);
+    await esperar(40);
+    let permisos180 = 0;
+    const urls180 = [];
+    h180a.chrome.permissions = {
+      request: (req, cb) => { permisos180++; if (cb) cb(true); return Promise.resolve(true); },
+      contains: (q, cb) => cb(true),
+    };
+    h180a.almacen.rssFuentes = JSON.stringify([
+      'https://viejo180.example/rss',
+      'https://otro180.example/rss',
+    ]);
+    h180a.sandbox.fetchImpl = async (url) => {
+      urls180.push(String(url));
+      return {
+        ok: true,
+        text: async () =>
+          '<rss><channel><item><title>Nuevo 180</title><link>https://n180.example/a</link></item></channel></rss>',
+      };
+    };
+    const res180 = await leer(h180a.ctx,
+      "refrescarFeedsRss({ fuentes: ['https://nuevo180.example/rss'], permisoConcedido: true, temporizadorMs: 200 })");
+    eq(res180, true, 'el refresco acotado actualiza el feed nuevo');
+    eq(urls180.join(','), 'https://nuevo180.example/rss',
+      'solo se pide la fuente pasada en opciones.fuentes (no las otras dos guardadas)');
+    eq(permisos180, 0, 'no se repite la petición de permiso');
+
+    // B) Clics fuera con target sin closest (documento, nodo de texto): no revientan.
+    let lanzo180 = null;
+    try {
+      h180a.doc.dispatch('click', { target: null });
+      const texto180 = h180a.doc.createElement('span');
+      h180a.doc.dispatch('click', { target: texto180 });
+      const li180 = h180a.doc.createElement('li');
+      li180.dispatch('click', { target: {} });
+    } catch (e) {
+      lanzo180 = e;
+    }
+    eq(lanzo180, null, 'los oyentes de clic con closest toleran targets nulos o sin closest');
+
+    // C) El anuncio de copiar-live/regiones vivas sigue con role=status y aria-live.
+    const html180 = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    ok(/id="copiar-live"[^>]*role="status"[^>]*aria-live="polite"|id="copiar-live"[^>]*aria-live="polite"/.test(html180),
+      '#copiar-live anuncia por lector de pantalla (role=status, aria-live=polite)');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

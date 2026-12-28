@@ -423,9 +423,13 @@ let refrescoRssEnCurso = false;
 async function refrescarFeedsRss(opciones = {}) {
   if (refrescoRssEnCurso) return false;
 
-  // Se filtran las fuentes locales/LAN también aquí: si alguien editó
-  // localStorage a mano, no se sondea la red de casa.
-  const fuentes = leerFuentesRss().filter((u) => !esFuenteRssLocal(u));
+  // `opciones.fuentes` permite refrescar solo el feed recién añadido; si no
+  // viene, se refrescan todas las guardadas. Se filtran locales/LAN también
+  // aquí: con localStorage editado a mano no se sondea la red de casa.
+  const lista = Array.isArray(opciones.fuentes) ? opciones.fuentes : leerFuentesRss();
+  const fuentes = lista.filter(
+    (u) => typeof u === 'string' && /^https?:\/\//i.test(u) && !esFuenteRssLocal(u)
+  );
   if (fuentes.length === 0) {
     pintarFeedsRss();
     return false;
@@ -435,7 +439,9 @@ async function refrescarFeedsRss(opciones = {}) {
     Number(opciones.temporizadorMs) > 0 ? Number(opciones.temporizadorMs) : RSS_TIMEOUT_MS;
   refrescoRssEnCurso = true;
   try {
-    const concedido = await pedirPermisoRss(fuentes);
+    // Al añadir un feed el permiso ya se pidió en el gesto: no se repite.
+    const concedido =
+      opciones.permisoConcedido === true ? true : await pedirPermisoRss(fuentes);
     if (!concedido) {
       anunciar('copiar-live', 'Feed access was not granted');
       return false;
@@ -529,7 +535,13 @@ async function anadirFuenteRss() {
   guardarFuentesRss(fuentes);
   if (input) input.value = '';
   pintarFeedsRss();
-  anunciar('copiar-live', 'Feed added — press Refresh');
+  /*
+   * Se refresca solo el feed recién añadido: el permiso de su host ya se pidió
+   * arriba, dentro de este mismo gesto. Si el refresco no trae titulares (feed
+   * caído o formato raro), el aviso del refresco lo dice.
+   */
+  anunciar('copiar-live', 'Feed added');
+  await refrescarFeedsRss({ fuentes: [url], permisoConcedido: true });
   return true;
 }
 

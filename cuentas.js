@@ -180,10 +180,12 @@ function initCuentasGoogle() {
     else cerrarPanelGoogle();
   });
 
-  // Clic fuera del panel: lo cierra.
+  // Clic fuera del panel: lo cierra. Guarda por si el target no es un Element.
   document.addEventListener('click', (e) => {
     if (panel.classList.contains('is-hidden')) return;
-    if (!e.target.closest('.google-panel-wrap')) cerrarPanelGoogle();
+    const fuera =
+      !e.target || typeof e.target.closest !== 'function' || !e.target.closest('.google-panel-wrap');
+    if (fuera) cerrarPanelGoogle();
   });
 
   document.addEventListener('keydown', (e) => {

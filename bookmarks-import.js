@@ -388,12 +388,6 @@ function parseBookmarkConFormato(texto) {
   return null;
 }
 
-/** Formato que se ha detectado en un texto (para mostrarlo en la interfaz). */
-function formatoDeTexto(texto) {
-  const leido = parseBookmarkConFormato(texto);
-  return leido ? leido.formato : null;
-}
-
 /* --------------------------------------------------------- Descompresión LZ4 */
 
 /*

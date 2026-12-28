@@ -46,7 +46,7 @@ try {
         'theme-init.js', 'bookmarks-import.js', 'link-check.js', 'deshacer.js',
         'utilidades.js', 'tema.js', 'apariencia.js', 'cuentas.js',
         'papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js',
-        'paleta.js', 'importacion.js', 'enlaces.js', 'extensiones.js',
+        'paleta.js', 'importacion.js', 'importacion-worker.js', 'enlaces.js', 'extensiones.js',
         'enfoque.js', 'captura.js',
         'app.js', 'README.md',
         'popup.html', 'popup.css', 'popup.js'

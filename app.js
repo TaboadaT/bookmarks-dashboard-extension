@@ -2342,7 +2342,7 @@ function renderRecent(recientes) {
 
     // Clic en el relleno de la fila (el enlace ya se encarga de sí mismo).
     li.addEventListener('click', (e) => {
-      if (e.target.closest('a')) return;
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('a')) return;
       abrirUrl(bm.url, !(e.ctrlKey || e.metaKey));
     });
 
@@ -3115,7 +3115,10 @@ function initSearch() {
 
   // Cerrar al hacer clic fuera.
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('.header-search-wrapper')) cerrarBuscador();
+    const dentro =
+      e.target && typeof e.target.closest === 'function' &&
+      e.target.closest('.header-search-wrapper');
+    if (!dentro) cerrarBuscador();
   });
 
   input.addEventListener('input', () => {

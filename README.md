@@ -47,7 +47,8 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `papelera.js` | Bajo demanda: historial de borrados de 30 días con restauración; se pide al primer borrado o al abrir la papelera. |
 | `salud.js` | Bajo demanda: salud de la biblioteca y duplicados; se pide al pulsar sus botones o desde la paleta. |
 | `ayudante.js` | Bajo demanda: protocolo con el ayudante nativo; se pide junto con `importacion.js`. |
-| `importacion.js` | Bajo demanda: importar de otros navegadores (estado, detección automática y explorador); se pide al usar la sección Other Browsers, la paleta o el importador de Chrome. |
+| `importacion.js` | Bajo demanda: importar de otros navegadores (estado, detección automática y explorador); se pide al usar la sección Other Browsers, la paleta o el importador de Chrome. Los textos de más de 512 KB se parsean en `importacion-worker.js`; si no hay Worker o falla, se parsean en el hilo principal. |
+| `importacion-worker.js` | Web Worker de importación: carga `bookmarks-import.js` con `importScripts` y devuelve `{ arbol, formato }` para textos grandes. La CSP permite `worker-src 'self'`. |
 | `enlaces.js` | Bajo demanda: motor de comprobación de enlaces y su explorador; se pide al pulsar Check links/Clear, tocar la sección Broken Links, abrir Salud o buscar con operadores. |
 | `popup.html` / `popup.js` | Popup del icono («Save this page»): título editable y carpeta destino recordada. |
 | `bookmarks-import.js` | Módulo puro: parsers de marcadores (HTML, JSON de Chromium, JSON de Firefox), detección de perfiles, normalización de URLs y deduplicación. Sin DOM ni API de Chrome. |
@@ -55,6 +56,12 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `bookmarks-import.js`). |
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
+| `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local y smoke real con la extensión cargada. |
+| `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing) y análisis informativo de código/CSS sin uso. |
+| `scripts/smoke-local.ps1` / `scripts/smoke-extension.js` | Smoke `file://` sin extensión y smoke real con `--load-extension` por CDP (Chrome for Testing). |
+| `scripts/instalar-chrome-for-testing.ps1` | Descarga Chrome for Testing (el Chrome estable bloquea `--load-extension` desde la 137). |
+| `scripts/empaquetar.ps1` | Genera el zip de `dist/` (incluye `importacion-worker.js`; deja fuera tests y herramientas). |
+| `CHANGELOG.md` | Historial breve de versiones; la más reciente coincide con `manifest.json`. |
 
 ## Decisiones que conviene no deshacer
 
@@ -589,8 +596,12 @@ El HTML importado decodifica también entidades numéricas (`&#39;`, `&#x27;`,
 nodos y 100 niveles (lo que quede fuera no se prepara y el árbol se marca
 `truncado`, con aviso en el panel) y la importación detecta el formato en el
 mismo `JSON.parse` que construye el árbol. Entre fichero y fichero se cede el
-hilo para que la interfaz pueda repintar; el parseo de un único fichero enorme
-sigue siendo síncrono.
+hilo para que la interfaz pueda repintar; un fichero de más de 512 KB se parsea
+en el Web Worker `importacion-worker.js` (con `bookmarks-import.js` vía
+`importScripts`) y, si no hay Worker, falla o tarda más de 30 s, se cae al
+parseo síncrono en el hilo principal. El árbol preparado se queda en el hilo
+principal: el Worker solo devuelve `{ arbol, formato }` crudo. El smoke real
+comprueba que el Worker carga con la CSP `worker-src 'self'`.
 
 Este detalle es la diferencia entre "Firefox no aparece" y "Firefox aparece
 con todos sus marcadores": es fácil asumir que el fichero es JSON y no
@@ -1125,9 +1136,10 @@ en `:root`— las muestras enseñarían siempre el tema activo, no el que se ofr
 ## Rendimiento: qué se midió y qué se cambió
 
 Todo lo de esta sección está **medido**, no supuesto. Las cifras salen de
-cargar el código real en un `vm` de Node o de comparar las dos implementaciones
-sobre los mismos datos durante las rondas de rendimiento; fueron mediciones
-puntuales y sus scripts no forman parte del paquete distribuido.
+cargar el código real en un `vm` de Node, de comparar las dos implementaciones
+sobre los mismos datos durante las rondas de rendimiento o de medir en Chrome
+for Testing con la extensión cargada (`node scripts/medir.js`). Las herramientas
+reproducibles viven en `scripts/` pero no entran en el paquete distribuido.
 
 | # | Qué pasaba | Qué hay ahora | Medido |
 | --- | --- | --- | --- |
@@ -1154,6 +1166,7 @@ puntuales y sus scripts no forman parte del paquete distribuido.
 | P21 | El permiso de red de enlaces se pide con `permissions.request()`, que Chrome solo admite dentro del gesto del clic. Con `enlaces.js` bajo demanda, el clic se reenvía al llegar el módulo, ya sin gesto. | El bootstrap pide el permiso en el gesto (`pedirPermisoDeRedEnElGesto`, con `origenesDeRed` movido a `link-check.js`) y `solicitarPermisoDeRed` consume esa petición (`tomarPermisoDeRedEnElGesto`) en vez de repetirla fuera del gesto. | Una sola petición, siempre dentro del gesto |
 | P22 | `app.js` (268,2 KB, 7.991 líneas) llevaba en el camino crítico el estado y la UI de tema/apariencia, las cuentas de Google y la gestión de extensiones (~1.850 líneas). | Esos bloques viven en `tema.js` (13,5 KB), `apariencia.js` (18,4 KB), `cuentas.js` (14,4 KB) y `extensiones.js` (21,5 KB). El núcleo conserva los helpers compartidos (permisos, `abrirEnChrome`) y los bootstraps. `tema.js` y `cuentas.js` entran en idle; `apariencia.js` (el panel) y `extensiones.js`, bajo demanda. | `app.js`: **268,2 KB → 208,7 KB** (−59,5 KB, −22,2 %; −1.865 líneas); cabeza: **357,6 → 298,0 KB**; idle: 42,7 → 71,6 KB; bajo demanda: 192,7 → 232,5 KB |
 | P23 | Al diferir tema/panel, el botón de Apariencia, el interruptor de la cabecera, el avatar de Google y los comandos de la paleta podían usarse antes de que su módulo cargara. | Bootstraps por gesto: Apariencia y la paleta encadenan `tema.js` → `apariencia.js`; el interruptor guarda el modo elegido y se aplica al llegar `tema.js`; el avatar reenvía el clic tras `cuentas.js`; Extensiones atiende refrescar, la tienda y `chrome://extensions` en el primer clic; `cargarModuloAjustes` encadena `tema.js`. | Ningún gesto perdido; los módulos siguen sin pedirse en el arranque |
+| P24 | No había forma reproducible de medir la carga real ni de validar la extensión cargada (Chrome estable bloquea `--load-extension`). | `scripts/smoke-extension.js` carga la extensión real en Chrome for Testing por CDP y `scripts/medir.js` publica la mediana de 3 rondas (tiempos, heap, nodos, fin de cada script). Decisión medida: `cuentas.js` (14,8 KB) sigue en idle porque el avatar debe funcionar sin gesto previo y solo suma ~0,8 ms de red; no se parte `cargarTodo`. | Chrome for Testing 159 headless (mediana de 3 rondas): FCP **48 ms** (rango 24–80), DOMContentLoaded **16,3 ms**, load **17,6 ms**, 486 nodos, heap **1,85 MB** tras idle; los 5 ligeros terminan hacia **28 ms** y ningún pesado se carga |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1538,6 +1551,13 @@ El panel tiene su propio historial, independiente del de la pestaña:
   de 3000, el aviso lo dice (`Checked the first 3,000 links of 8,500 (the
   limit).`) y no se finge una pasada completa: el resto se puede comprobar
   volviendo a lanzar la sección.
+- **La importación grande va a un Web Worker por encima de 512 KB** y el árbol
+  se acota a 200 000 nodos / 100 niveles (aviso de truncado).
+- **Renombrar marcadores desde el panel y buscar en el contenido de las páginas
+  quedan pospuestos** (no se incluyen en esta tanda): lo primero es viable con
+  `chrome.bookmarks.update`, pero añade edición en línea y estados nuevos en
+  tarjetas y modo selección; lo segundo obliga a descargar páginas ajenas con
+  permisos de host amplios, fuera del modelo de permisos actual.
 - **El cuerpo descargado no pasa de 200 000 caracteres**
   (`COMPROBACION_TOPE_TEXTO`) y sólo se lee si el `content-type` parece una
   página. Un vídeo de 800 MB se mira por dentro en la pestaña nueva: eso reventaría
@@ -1636,6 +1656,20 @@ El panel tiene su propio historial, independiente del de la pestaña:
   no lea un número suelto.
 - **La capa del fondo está fuera del alcance de un lector** (`aria-hidden` en
   `#fondo-capa`): es un adorno puesto por el usuario, no información.
+- **Contraste AA (4,5:1) en los 6 temas × 6 acentos.** El texto de acento usa
+  `--accent-text` (no el tono claro reservado a hover); el texto sobre
+  `accent-primary-light` usa `--accent-on-light` y sobre naranja `--on-orange`.
+  Se oscurecieron los acentos oscuros que no daban 4,5:1 con blanco (teal,
+  green, pink, amber) y los claros que no se leían sobre papel (blue, teal,
+  green, amber, naranja), y se aclaró el purple oscuro. El test 177 resuelve los
+  tokens de `styles.css` por tema/acento y audita 504 combinaciones; la marca
+  de seleccionado usa `#ffffff` fijo sobre el acento.
+- **Clics fuera con `closest` guardado**: los oyentes de documento y filas
+  toleran `target` nulo o sin `closest` (nodo de texto, evento sintético) en
+  vez de lanzar `TypeError`.
+- **El RSS recién añadido se refresca solo** en el mismo gesto, reutilizando el
+  permiso ya pedido (`refrescarFeedsRss({ fuentes, permisoConcedido: true })`):
+  no hay que pulsar Refresh ni se vuelve a pedir permiso.
 
 ## Desarrollo
 
@@ -1647,6 +1681,16 @@ Comprobaciones rápidas:
 ```powershell
 node --check app.js          # sintaxis
 node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'))"
+
+# Verificación completa: sintaxis, suite, análisis, smoke local y smoke real.
+powershell -ExecutionPolicy Bypass -File .\scripts\verificar.ps1
+
+# Medición reproducible (requiere Chrome for Testing y Node 22+).
+powershell -ExecutionPolicy Bypass -File .\scripts\instalar-chrome-for-testing.ps1
+node scripts\medir.js --rondas 3
+
+# Paquete para distribuir (dist\bookmarks-dashboard-v<VERSION>.zip).
+powershell -ExecutionPolicy Bypass -File .\scripts\empaquetar.ps1
 
 # Ayudante nativo: compila y habla el protocolo sin abrir el navegador.
 powershell -ExecutionPolicy Bypass -File .\native-host\install.ps1 -NoRegistry
@@ -1663,7 +1707,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **173 secciones y 1991 comprobaciones**, todas
+Al final imprime el total: hoy son **177 secciones y 2046 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1812,7 +1856,11 @@ reintroducir:
 | Las creaciones de la importación comparten un tope global de 8 | Que varias carpetas hermanas multipliquen las llamadas en vuelo (8 × nº de carpetas). |
 | Un redirect a la red local no se da por sano ni se lee (enlaces y RSS) | Que un enlace público que acaba en un router interno figure como sano, o que un feed lea y guarde titulares de la LAN. |
 | Un fallo de carga de módulo deja aviso visible | Que un módulo que no carga deje la interfaz muda; el botón Sync arranca neutro («…») hasta que `ajustes.js` pinta el estado real y el reloj se actualiza al cambiar de minuto (no con un intervalo de 20 s). |
-| El smoke con extensión real queda pendiente de Chrome for Testing | El smoke local abre `index.html` como `file://`; Chrome estable bloquea `--load-extension`, así que la carga real de la extensión (CSP de `extension_pages`, SW, popup) debe validarse en Chrome for Testing. |
+| El smoke real carga la extensión en Chrome for Testing | Que la CSP real de `extension_pages`, el service worker, el Worker de importación, los cinco módulos ligeros en idle, el popup o la consola se rompan solo al cargar la extensión de verdad (el smoke local `file://` no lo ve). Chrome estable bloquea `--load-extension` desde la 137. |
+| Contraste AA de todos los temas y acentos | Que un acento claro quede ilegible sobre papel, que el texto de acento use el tono de hover o que el naranja no se lea en claro/sepia; el test 177 audita 504 combinaciones. |
+| Importación grande en Web Worker con caída al hilo principal | Que un fichero de más de 512 KB congele la pestaña, que falte `worker-src 'self'` en la CSP o que el parser se duplique entre hilo y Worker. |
+| El feed RSS recién añadido se refresca una sola vez en el gesto | Que haya que pulsar Refresh tras añadir, que se repita el permiso fuera del gesto o que el refresco pida también los feeds LAN. |
+| Las herramientas de verificación y el paquete no se desincronizan | Que un `.js` nuevo de la raíz quede fuera de `empaquetar.ps1`, que `CHANGELOG.md` no coincida con el manifest o que falten los smokes en `verificar.ps1`. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

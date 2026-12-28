@@ -1,0 +1,244 @@
+# Changelog
+
+Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
+siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
+Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
+
+## [1.47.0] - 2026-12-28
+
+### Añadido
+- **Verificación real de la extensión** con Chrome for Testing
+  (`--load-extension`): `scripts/smoke-extension.js` comprueba el service worker,
+  la CSP real de `extension_pages` (`script-src 'self'`, `worker-src 'self'`, sin
+  `unsafe-*`), el Worker de importación cargando de verdad, la carga de los cinco
+  módulos ligeros en idle (sin pesados), el popup y la ausencia de errores de
+  consola.
+- **Medición reproducible** (`scripts/medir.js`): tamaños de producción, último
+  paquete, first-paint, FCP, DOMContentLoaded, load, heap tras idle, nodos del
+  DOM y fin de carga de cada script, con mediana de varias rondas. Medido en
+  Chrome for Testing 159 headless (3 rondas): FCP 48 ms (rango 24–80),
+  DOMContentLoaded 16,3 ms, load 17,6 ms, heap 1,85 MB, 486 nodos; los cinco
+  ligeros terminan hacia 28 ms.
+- `scripts/verificar.ps1`: sintaxis, suite de regresión, análisis informativo,
+  smoke local y smoke real en un solo comando.
+- `scripts/analizar.js` (declaraciones, clases y variables CSS sin uso, ids de
+  marcado y funciones duplicadas) y `scripts/smoke-local.ps1` (smoke `file://`
+  con comprobaciones y código de salida 0/1).
+- `scripts/instalar-chrome-for-testing.ps1`: descarga Chrome for Testing (el
+  Chrome estable bloquea `--load-extension` desde la versión 137).
+- **Contraste AA (4,5:1)** en los 6 temas × 6 acentos: tokens `--accent-text`,
+  `--accent-on-light` y `--on-orange`; el texto de acento ya no usa el tono de
+  hover; acentos oscuros (teal, green, pink, amber) y claros (blue, teal, green,
+  amber, naranja) ajustados; purple oscuro aclarado; marca de seleccionado en
+  `#ffffff`. Test 177 audita las 504 combinaciones resolviendo tokens.
+- **Web Worker de importación** (`importacion-worker.js`): los textos de más de
+  512 KB se parsean fuera del hilo principal con `importScripts('bookmarks-import.js')`;
+  si no hay Worker, falla o tarda más de 30 s, se cae al parseo síncrono. La CSP
+  pasa a `worker-src 'self'` y el worker entra en el zip. El árbol se sigue
+  preparando en el hilo principal (no se clona `children`+`hijos`).
+- Pruebas 178 (Worker real simulado con `vm`, fallback sin Worker y con Worker
+  roto, tope de 200 000 nodos, popup con más de 50 carpetas), 179 (herramientas,
+  guarda anti-olvido del paquete y CHANGELOG) y 180 (RSS acotado y guardas).
+- Este `CHANGELOG.md`.
+
+### Cambiado
+- Popup: el desplegable de destino muestra como máximo 50 carpetas de primer
+  nivel y una opción deshabilitada «… and N more folders (not listed)».
+- El feed RSS recién añadido se refresca solo en el mismo gesto reutilizando el
+  permiso ya pedido (`refrescarFeedsRss({ fuentes, permisoConcedido: true })`):
+  no hay que pulsar Refresh ni se repite la petición de permiso.
+- Decisión documentada tras medir: `cuentas.js` (14,8 KB) sigue cargándose en
+  idle junto con los otros cuatro ligeros porque el avatar debe funcionar sin un
+  gesto previo y su carga real ronda 0,8 ms; no se parte `cargarTodo`.
+- Se elimina `formatoDeTexto`: el formato sale del mismo `parseBookmarkConFormato`
+  que el árbol.
+- Ayudante nativo (`BookmarksHost.cs`): se libera `f.Datos` al terminar de
+  enviar cada fuente para no acumular varios perfiles grandes en memoria.
+- `scripts/smoke-local.ps1` valida DOM, reloj, Pomodoro, Salud y consola (solo
+  el aviso esperado del modo demo).
+
+### Corregido
+- Guardas de `closest` en los clics fuera (buscador y panel de cuentas) y en
+  las filas de marcadores: un target nulo o sin `closest` ya no lanza
+  `TypeError`.
+- README al día: archivos nuevos, Worker, contraste, scripts de verificación,
+  medición real y decisiones de alcance (renombrar marcadores y búsqueda en
+  contenido quedan pospuestos).
+
+## [1.46.0] - 2026-12-28
+
+### Corregido
+- Guardas de `matchMedia` en `initTheme` y `animateValue`; cuentas acotadas
+  (id 64, etiqueta 120, correo 200).
+- Importación: aviso visible si falla la carga de un módulo; semáforo global de
+  8 creaciones (`conLimiteDeCreacion`); `leerTextoConTope` respeta
+  `content-length`; aviso de más de 50 carpetas en el destino del popup.
+- Red: `solicitarDeRed` marca `redireccion-local` si la URL final es local y
+  RSS no lee fuentes locales; Wayback solo para hosts de `web.archive.org`; la
+  salud no repite comprobaciones https en curso.
+- Reloj reprogramado al minuto (`programarReloj`); botón de Sync con estado
+  neutro inicial; Markdown escapa `(`/`)` y saltos; README al día (IndexedDB v3,
+  scripts reales, Chrome for Testing).
+
+## [1.45.0] - 2026-12-28
+
+### Corregido
+- Importación: separadores de Firefox fuera; marcador con `children: []`
+  conserva su URL; entidades numéricas HTML; un solo `JSON.parse` para detectar
+  formato y árbol (`parseBookmarkConFormato`); topes de 200 000 nodos y 100
+  niveles con aviso de truncado; cesión del hilo entre ficheros; `try/finally`
+  en `ejecutarImportacion`.
+- Selección depurada al cambiar el árbol (`depurarSeleccionConArbol`); token
+  aleatorio en omnibox; Wayback restringido a `web.archive.org`.
+
+## [1.44.0] - 2026-12-28
+
+### Corregido
+- Permiso de captura pedido dentro del gesto (`ejecutarCapturaConPermiso`) y
+  `captura.js` acepta el permiso ya concedido; paleta y barra de selección; sin
+  selección no se pide Wayback.
+- RSS con timeout de 15 s y `AbortController`, guarda `refrescoRssEnCurso` y
+  permiso solo para http/https.
+- Recarga real de módulos con reintento (`onerror` retira el `<script>` y
+  olvida la entrada); bootstraps encadenados a `alCargarX`; oyente de menús
+  idempotente en el service worker.
+
+## [1.43.0] - 2026-12-26
+
+### Cambiado
+- Tema, panel de Apariencia, cuentas de Google y extensiones salen de `app.js`
+  a módulos diferidos (`tema.js`, `apariencia.js`, `cuentas.js`,
+  `extensiones.js`); `app.js` pasa de 268,2 KB a 208,7 KB.
+- Bootstraps por gesto y encadenado de `tema.js` antes de los módulos que lo
+  necesitan.
+
+## [1.42.0] - 2026-12-26
+
+### Cambiado
+- Carga bajo demanda real: en idle solo entran `paleta.js`, `enfoque.js` y
+  `captura.js` (42,7 KB); ajustes, papelera, salud, ayudante, importación y
+  enlaces se piden al primer uso, con permiso de red en el gesto.
+- Helpers de IndexedDB movidos al núcleo (`utilidades.js`).
+
+## [1.41.0] - 2026-12-26
+
+### Cambiado
+- Limpieza y rendimiento: selector de destinos perezoso, Apariencia sin montar
+  en `init`, árbol lateral incremental, accesos rápidos cacheados y guardado
+  diferido del historial de uso.
+
+## [1.40.2] - 2026-12-26
+
+### Corregido
+- Sin comodín de red si no hay enlaces públicos; guarda anti-doble-clic en el
+  popup; `referrerPolicy` en RSS y Wayback; limpieza de restos.
+
+## [1.40.1] - 2026-12-14
+
+### Seguridad
+- Tope de lectura en streaming, hosts locales con punto final, RSS sin LAN,
+  remitente del service worker y tope de ajustes.
+
+## [1.40.0] - 2026-12-14
+
+### Cambiado
+- `captura.js` y `enfoque.js` diferidos; helper único de permisos; menús solo
+  en el service worker; salud en una pasada; aviso de cuota de sync.
+
+## [1.39.2] - 2026-12-14
+
+### Corregido
+- Núcleo sin dependencias de módulos diferidos; salud a prueba de fallos;
+  catálogo con conteo de copias; popup con `lastError`; deduplicación del
+  service worker.
+
+## [1.39.1] - 2026-12-12
+
+### Corregido
+- Wayback codificado y con timeout; Alt+B sin permiso `tabs`; deduplicación
+  https; carpeta de pestañas y RSS con tope.
+
+## [1.39.0] - 2026-12-12
+
+### Añadido
+- Salud http→https, archivar en Wayback, Alt+B y menú contextual, RSS manual.
+
+## [1.38.0] - 2026-12-12
+
+### Añadido
+- Salud++ (vacías, viejos, similares), captura rápida (pestañas, popup, pegar),
+  exportar HTML/JSON y enfoque (reloj, foco, Pomodoro).
+
+## [1.37.2] - 2026-12-12
+
+### Corregido
+- Subcarpetas al importar, clave de comprobación en `link-check.js` y URL
+  cacheada en el plan.
+
+## [1.37.1] - 2026-12-12
+
+### Corregido
+- El ayudante nativo detecta Helium (host 1.1.0).
+
+## [1.37.0] - 2026-12-12
+
+### Cambiado
+- Al importar de otros navegadores, muertos y duplicados quedan excluidos por
+  defecto.
+
+## [1.36.1] - 2026-12-11
+
+### Corregido
+- Al activar el sync se borran los trozos de notas antiguos del remoto.
+
+## [1.36.0] - 2026-12-11
+
+### Cambiado
+- Se retiran notas y etiquetas (editor, datos, sync y exportación); Espacio en
+  selección y papelera parcial.
+
+## [1.35.0] - 2026-12-11
+
+### Añadido
+- Alt+flechas, papelera a la raíz, sync denso, instalador estable y empaquetado.
+
+## [1.34.4] - 2026-12-11
+
+### Seguridad
+- CSV sin fórmulas; análisis de código.
+
+## [1.34.3] - 2026-12-11
+
+### Corregido
+- Trozo parcial, despertar sin ayudante y guardas de carga.
+
+## [1.34.2] - 2026-12-11
+
+### Cambiado
+- Motor de enlaces diferido y cuota de sync visible.
+
+## [1.34.1] - 2026-12-11
+
+### Cambiado
+- Cuerpos de modal al helper común y cuota de sync visible.
+
+## [1.34.0] - 2026-12-11
+
+### Añadido
+- Carga diferida de módulos, notas sincronizadas y mover carpetas con M.
+
+## [1.33.0] - 2026-12-11
+
+### Añadido
+- Extracciones de salud/importación, mover carpetas con M y notas sincronizadas.
+
+## [1.32.2] - 2026-12-11
+
+### Cambiado
+- Refactor estructural (scripts por sección, guarda anti-deriva y helper de
+  diálogos), sin cambios de comportamiento.
+
+## [1.32.1] - 2026-12-11
+
+### Añadido
+- Panel de marcadores con importación automática, papelera, ajustes y sync.

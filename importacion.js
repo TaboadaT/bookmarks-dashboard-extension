@@ -59,6 +59,73 @@ const IMPORT_MAX_BYTES_DESCOMPRIMIDO = 128 * 1024 * 1024;
 const IMPORT_MAX_FICHEROS_SOLTADOS = 20;
 
 /*
+ * A partir de este tamaño el parseo va a un Web Worker. Por debajo el coste
+ * de arrancar el worker supera al del parseo directo.
+ */
+const IMPORT_WORKER_UMBRAL_BYTES = 512 * 1024;
+const IMPORT_WORKER_TIMEOUT_MS = 30000;
+let workerImportacion = null;
+
+/**
+ * Parsea el texto en un Web Worker (importacion-worker.js). Devuelve
+ * `{ arbol, formato }` o null si no hay Worker, si falla o si tarda más que
+ * el tope: el llamador cae entonces al parseo síncrono.
+ */
+function parsearConWorkerImportacion(texto) {
+  return new Promise((resolver) => {
+    if (typeof Worker !== 'function') {
+      resolver(null);
+      return;
+    }
+    let terminado = false;
+    let temporizador = null;
+    const acabar = (valor) => {
+      if (terminado) return;
+      terminado = true;
+      if (temporizador) clearTimeout(temporizador);
+      if (workerImportacion) {
+        workerImportacion.onmessage = null;
+        workerImportacion.onerror = null;
+      }
+      resolver(valor || null);
+    };
+    try {
+      if (!workerImportacion) {
+        workerImportacion = new Worker('importacion-worker.js');
+      }
+      temporizador = setTimeout(() => acabar(null), IMPORT_WORKER_TIMEOUT_MS);
+      if (temporizador && temporizador.unref) temporizador.unref();
+      workerImportacion.onmessage = (e) => {
+        const datos = e && e.data;
+        acabar(datos && datos.ok ? datos.leido : null);
+      };
+      workerImportacion.onerror = () => {
+        // Worker roto o script sin cargar: se descarta para que la próxima
+        // importación grande cree uno nuevo; esta cae al parseo síncrono.
+        try {
+          workerImportacion.terminate();
+        } catch (_) {
+          // Ya terminado.
+        }
+        workerImportacion = null;
+        acabar(null);
+      };
+      workerImportacion.postMessage({ texto });
+    } catch (_) {
+      if (workerImportacion) {
+        try {
+          workerImportacion.terminate();
+        } catch (_) {
+          // Ya terminado.
+        }
+        workerImportacion = null;
+      }
+      acabar(null);
+    }
+  });
+}
+
+/*
  * Cuánto dura la lista de navegadores detectados sin volver a mirar el disco.
  *
  * Antes se reescaneaba en CADA pestaña nueva (esta página es la pestaña
@@ -822,7 +889,17 @@ async function alElegirArchivo(files) {
     }
 
     const texto = await leerTextoArchivo(file);
-    const leido = parseBookmarkConFormato(texto);
+    /*
+     * Los textos grandes se parsean en un Web Worker para no congelar la
+     * página (JSON.parse y los regex de HTML son síncronos y pesados). Si no
+     * hay Worker, falla o tarda demasiado, se cae al parseo en el hilo
+     * principal, que es el camino único para los ficheros pequeños.
+     */
+    let leido = null;
+    if (texto.length > IMPORT_WORKER_UMBRAL_BYTES) {
+      leido = await parsearConWorkerImportacion(texto);
+    }
+    if (!leido) leido = parseBookmarkConFormato(texto);
     const arbol = leido ? leido.arbol : null;
 
     if (!arbol) {

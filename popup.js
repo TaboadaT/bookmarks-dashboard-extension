@@ -63,15 +63,34 @@
       });
       destinoEl.appendChild(grupo);
 
+      /*
+       * Mismo tope que el desplegable de importación: un perfil con cientos de
+       * carpetas de primer nivel no llena el <select>; si se corta, se avisa.
+       */
+      let totalHijos = 0;
       raices.forEach((raiz) => {
         (raiz.children || []).forEach((carpeta) => {
-          if (!carpeta || carpeta.url) return;
+          if (carpeta && !carpeta.url) totalHijos++;
+        });
+      });
+      let puestas = 0;
+      raices.forEach((raiz) => {
+        (raiz.children || []).forEach((carpeta) => {
+          if (!carpeta || carpeta.url || puestas >= 50) return;
+          puestas++;
           const opcion = document.createElement('option');
           opcion.value = String(carpeta.id);
           opcion.textContent = carpeta.title || '(untitled)';
           destinoEl.appendChild(opcion);
         });
       });
+      if (totalHijos > 50) {
+        const mas = document.createElement('option');
+        mas.value = '';
+        mas.disabled = true;
+        mas.textContent = '… and ' + (totalHijos - 50) + ' more folders (not listed)';
+        destinoEl.appendChild(mas);
+      }
 
       let recordado = '';
       try {
@@ -81,7 +100,9 @@
       }
       const opciones = Array.from(destinoEl.querySelectorAll('option'));
       const elegida =
-        opciones.find((o) => String(o.value) === recordado) || opciones[1] || opciones[0];
+        opciones.find((o) => !o.disabled && String(o.value) === recordado) ||
+        opciones[1] ||
+        opciones[0];
       if (elegida) elegida.selected = true;
     } catch (_) {
       // Sin árbol no hay destinos: el aviso de guardar lo dirá.

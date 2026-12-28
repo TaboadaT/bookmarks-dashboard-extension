@@ -60,12 +60,21 @@
 
     /* Acentos (el color de adorno elegido con data-accent) */
     --accent-primary: #3274d9;
-    --accent-primary-light: #5794f2;
+    --accent-primary-light: #6fa6f8;
     --accent-orange: #ff9830;
+
+    /* Color legible del acento (texto, enlaces e iconos) y texto sobre acento.
+       En temas oscuros el acento como texto es el tono claro; en claros, el
+       oscuro. --accent-on-light es el texto sobre el fondo accent-light (hover
+       de botones): oscuro sobre el tono claro de los temas oscuros y blanco
+       sobre el tono oscuro de los claros. */
+    --accent-text: var(--accent-primary-light);
+    --accent-on-light: #111217;
+    --on-orange: #111217;
 
     /* Foco */
     --focus-ring: var(--accent-primary-light);
-    --focus-shadow: rgba(87, 148, 242, 0.35);
+    --focus-shadow: rgba(111, 166, 248, 0.35);
 
     --panel-radius: 4px;
     --transition-speed: 0.2s;
@@ -88,16 +97,20 @@
     --border-hover: #4a5568;
 
     --accent-primary: #3274d9;
-    --accent-primary-light: #5794f2;
+    --accent-primary-light: #6fa6f8;
     --accent-orange: #ff9830;
 
     --focus-ring: var(--accent-primary-light);
-    --focus-shadow: rgba(87, 148, 242, 0.35);
+    --focus-shadow: rgba(111, 166, 248, 0.35);
 }
 
 /* Paper: el tema claro de siempre. */
 [data-theme="light"] {
     color-scheme: light;
+
+    --accent-text: var(--accent-primary);
+    --accent-on-light: #ffffff;
+    --on-orange: #ffffff;
 
     --bg-base-rgb: 244, 245, 245;
     --bg-panel-rgb: 255, 255, 255;
@@ -112,8 +125,8 @@
     --border-hover: #cbd0d6;
 
     --accent-primary: #1f5fbf;
-    --accent-primary-light: #2f6fd0;
-    --accent-orange: #f66a0a;
+    --accent-primary-light: #2d6bc9;
+    --accent-orange: #a84700;
 
     --focus-ring: #2f6fd0;
     --focus-shadow: rgba(47, 111, 208, 0.3);
@@ -171,6 +184,10 @@
 [data-theme="sepia"] {
     color-scheme: light;
 
+    --accent-text: var(--accent-primary);
+    --accent-on-light: #ffffff;
+    --on-orange: #ffffff;
+
     --bg-base-rgb: 246, 240, 230;
     --bg-panel-rgb: 255, 253, 248;
     --bg-panel-hover-rgb: 250, 245, 236;
@@ -184,8 +201,8 @@
     --border-hover: #c8bda5;
 
     --accent-primary: #1f5fbf;
-    --accent-primary-light: #2f6fd0;
-    --accent-orange: #d4630a;
+    --accent-primary-light: #2d6bc9;
+    --accent-orange: #9c4400;
 
     --focus-ring: #2f6fd0;
     --focus-shadow: rgba(47, 111, 208, 0.3);
@@ -228,20 +245,20 @@
 
 [data-accent="blue"] {
     --accent-primary: #3274d9;
-    --accent-primary-light: #5794f2;
+    --accent-primary-light: #6fa6f8;
     --focus-ring: var(--accent-primary-light);
-    --focus-shadow: rgba(87, 148, 242, 0.35);
+    --focus-shadow: rgba(111, 166, 248, 0.35);
 }
 
 [data-accent="teal"] {
-    --accent-primary: #16a29a;
+    --accent-primary: #0d766f;
     --accent-primary-light: #38c9bc;
     --focus-ring: var(--accent-primary-light);
     --focus-shadow: rgba(56, 201, 188, 0.35);
 }
 
 [data-accent="green"] {
-    --accent-primary: #2f9e5f;
+    --accent-primary: #1e7d46;
     --accent-primary-light: #57c37f;
     --focus-ring: var(--accent-primary-light);
     --focus-shadow: rgba(87, 195, 127, 0.35);
@@ -249,20 +266,20 @@
 
 [data-accent="purple"] {
     --accent-primary: #7c56d9;
-    --accent-primary-light: #a37cf2;
+    --accent-primary-light: #ad8df5;
     --focus-ring: var(--accent-primary-light);
-    --focus-shadow: rgba(163, 124, 242, 0.35);
+    --focus-shadow: rgba(173, 141, 245, 0.35);
 }
 
 [data-accent="pink"] {
-    --accent-primary: #d6478f;
-    --accent-primary-light: #f36fb0;
+    --accent-primary: #a82562;
+    --accent-primary-light: #f585bd;
     --focus-ring: var(--accent-primary-light);
-    --focus-shadow: rgba(243, 111, 176, 0.35);
+    --focus-shadow: rgba(245, 133, 189, 0.35);
 }
 
 [data-accent="amber"] {
-    --accent-primary: #c9792b;
+    --accent-primary: #9a5a15;
     --accent-primary-light: #f0a44f;
     --focus-ring: var(--accent-primary-light);
     --focus-shadow: rgba(240, 164, 79, 0.35);
@@ -276,25 +293,25 @@
 [data-theme="light"][data-accent="blue"],
 [data-theme="sepia"][data-accent="blue"] {
     --accent-primary: #1f5fbf;
-    --accent-primary-light: #2f6fd0;
-    --focus-ring: #2f6fd0;
-    --focus-shadow: rgba(47, 111, 208, 0.3);
+    --accent-primary-light: #2d6bc9;
+    --focus-ring: #2d6bc9;
+    --focus-shadow: rgba(45, 107, 201, 0.3);
 }
 
 [data-theme="light"][data-accent="teal"],
 [data-theme="sepia"][data-accent="teal"] {
-    --accent-primary: #0f7d76;
-    --accent-primary-light: #0f8f86;
-    --focus-ring: #0f8f86;
-    --focus-shadow: rgba(15, 143, 134, 0.3);
+    --accent-primary: #0d766f;
+    --accent-primary-light: #0b716b;
+    --focus-ring: #0b716b;
+    --focus-shadow: rgba(11, 113, 107, 0.3);
 }
 
 [data-theme="light"][data-accent="green"],
 [data-theme="sepia"][data-accent="green"] {
     --accent-primary: #1e7d46;
-    --accent-primary-light: #22874c;
-    --focus-ring: #22874c;
-    --focus-shadow: rgba(34, 135, 76, 0.3);
+    --accent-primary-light: #1f7d46;
+    --focus-ring: #1f7d46;
+    --focus-shadow: rgba(31, 125, 70, 0.3);
 }
 
 [data-theme="light"][data-accent="purple"],
@@ -316,9 +333,9 @@
 [data-theme="light"][data-accent="amber"],
 [data-theme="sepia"][data-accent="amber"] {
     --accent-primary: #9a5a15;
-    --accent-primary-light: #a76217;
-    --focus-ring: #a76217;
-    --focus-shadow: rgba(167, 98, 23, 0.3);
+    --accent-primary-light: #9a5a15;
+    --focus-ring: #9a5a15;
+    --focus-shadow: rgba(154, 90, 21, 0.3);
 }
 
 /* ------------------------------------------------------------------ Base */
@@ -401,7 +418,7 @@ button:focus-visible {
 }
 
 .header-icon {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     flex-shrink: 0;
 }
 
@@ -504,12 +521,12 @@ button:focus-visible {
 
 .search-results-dropdown li[role="option"]:hover .search-option-label,
 .search-results-dropdown li[role="option"].is-selected .search-option-label {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 .resultado-marca {
     background: transparent;
-    color: var(--accent-primary);
+    color: var(--accent-text);
     font-weight: 600;
 }
 
@@ -632,7 +649,7 @@ button:focus-visible {
 .stat-value {
     font-size: 48px;
     font-weight: 700;
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     line-height: 1.1;
     font-variant-numeric: tabular-nums;
 }
@@ -701,7 +718,7 @@ button:focus-visible {
 }
 
 .bookmark-list a:hover {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     text-decoration: underline;
 }
 
@@ -769,7 +786,7 @@ button:focus-visible {
 }
 
 .breadcrumb-item:hover {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 .breadcrumb-item.is-current {
@@ -898,7 +915,7 @@ button:focus-visible {
 }
 
 .pomodoro-tiempo {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     font-size: 18px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
@@ -940,7 +957,7 @@ button:focus-visible {
 }
 
 .rss-fuente-titulo {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     font-size: 12px;
     font-weight: 600;
 }
@@ -1100,7 +1117,7 @@ button:focus-visible {
 }
 
 .tree-row.is-actual .tree-name {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     font-weight: 600;
 }
 
@@ -1144,7 +1161,7 @@ button:focus-visible {
 }
 
 .tree-name:hover {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 .tree-count {
@@ -1227,7 +1244,7 @@ button:focus-visible {
 }
 
 .ext-fila.is-habilitada .ext-icon {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 .ext-nombre {
@@ -1247,7 +1264,7 @@ button:focus-visible {
 }
 
 .ext-nombre:hover {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 .ext-fila.is-deshabilitada .ext-nombre {
@@ -1358,6 +1375,7 @@ button:focus-visible {
 .ext-aviso-boton:hover {
     background-color: var(--accent-primary-light);
     border-color: var(--accent-primary-light);
+    color: var(--accent-on-light);
 }
 
 .ext-aviso-boton.is-neutro {
@@ -1462,7 +1480,7 @@ button:focus-visible {
     width: 32px;
     height: 32px;
     flex-shrink: 0;
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 .ext-modal-titulos {
@@ -1591,6 +1609,7 @@ button:focus-visible {
 .ext-accion.is-principal:hover {
     background-color: var(--accent-primary-light);
     border-color: var(--accent-primary-light);
+    color: var(--accent-on-light);
 }
 
 .ext-accion.is-peligro {
@@ -1601,7 +1620,7 @@ button:focus-visible {
 
 .ext-accion.is-peligro:hover {
     background-color: var(--accent-orange);
-    color: #111217;
+    color: var(--on-orange);
 }
 
 /* ------------------------------------- Marcadores de otros navegadores */
@@ -2039,7 +2058,7 @@ button:focus-visible {
 }
 
 .imp-marca.is-nuevo {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 .imp-marca.is-duplicado {
@@ -2556,7 +2575,7 @@ button:focus-visible {
     padding: 2px 0;
     background: none;
     border: none;
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     font-family: inherit;
     font-size: 12px;
     cursor: pointer;
@@ -3029,7 +3048,7 @@ html[data-fondo] {
    hoja puede tocarlo sin depender de que dentro solo haya un <svg>. */
 .ap-open-btn .ap-open-icon {
     flex: none;
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 /* ------------------------------------------------------------ Responsive */
@@ -3287,7 +3306,7 @@ html[data-fondo] {
 
 .panel-accion[aria-pressed="true"] {
     border-color: var(--accent-primary);
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 .vista-controles {
@@ -3333,7 +3352,7 @@ html[data-fondo] {
 .vista-filtro[aria-pressed="true"] {
     border-color: var(--accent-primary);
     background-color: var(--bg-chip);
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 .seleccion-barra {
@@ -3401,7 +3420,7 @@ html[data-fondo] {
     justify-content: center;
     border-color: var(--accent-primary);
     background-color: var(--accent-primary);
-    color: var(--bg-base);
+    color: #ffffff;
     font-size: 11px;
     line-height: 1;
 }
@@ -3430,7 +3449,7 @@ html[data-fondo] {
     padding: 0;
     border: none;
     background: none;
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     font-weight: 600;
     cursor: pointer;
 }
@@ -3469,7 +3488,7 @@ html[data-fondo] {
 
 .dup-mantener {
     flex-shrink: 0;
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     font-size: 9px;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -3654,7 +3673,7 @@ html[data-fondo] {
 .ap-segmento[aria-pressed="true"] {
     border-color: var(--accent-primary);
     background-color: var(--bg-chip);
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
 }
 
 [data-rejilla="pequena"] {
@@ -3742,7 +3761,7 @@ html[data-fondo] {
 }
 
 .bookmark-copy.is-copiado {
-    color: var(--accent-primary-light);
+    color: var(--accent-text);
     border-color: var(--accent-primary);
 }
 
