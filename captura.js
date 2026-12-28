@@ -34,7 +34,7 @@ function destinoPorDefectoParaCaptura() {
  * http/https, las que ya están en Chrome y las repetidas entre ellas.
  * Deshacer retira la carpeta creada entera.
  */
-async function guardarPestanasAbiertas() {
+async function guardarPestanasAbiertas(permisoConcedido) {
   if (typeof apiDisponible === 'function' && !apiDisponible()) {
     anunciar('copiar-live', 'Tabs are not available here');
     return false;
@@ -50,8 +50,10 @@ async function guardarPestanasAbiertas() {
     return false;
   }
 
-  // El helper solicita el permiso de forma síncrona (gesto del clic vivo).
-  const concedido = await pedirPermisosOpcionales({ permissions: ['tabs'] });
+  // El helper solicita el permiso de forma síncrona (gesto del clic vivo),
+  // salvo que el bootstrap ya lo pidiera en el gesto y lo pase concedido.
+  let concedido = permisoConcedido === true;
+  if (!concedido) concedido = await pedirPermisosOpcionales({ permissions: ['tabs'] });
   if (!concedido) {
     anunciar('copiar-live', 'Tabs permission was not granted');
     return false;
@@ -345,8 +347,14 @@ async function guardarUrlsEnWayback(urls, opciones) {
   return archivadas;
 }
 
-/** Archiva los marcadores seleccionados en la barra de selección. */
-function archivarSeleccionEnWayback() {
+/**
+ * Archiva los marcadores seleccionados en la barra de selección.
+ *
+ * `permisoConcedido` llega a true cuando el bootstrap de app.js ya pidió el
+ * permiso dentro del gesto (captura.js aún no había cargado); en ese caso no
+ * se vuelve a pedir, porque el .then de la carga ya no tiene gesto.
+ */
+function archivarSeleccionEnWayback(permisoConcedido) {
   const urls =
     typeof estadoSeleccion !== 'undefined' && estadoSeleccion && estadoSeleccion.marcadores
       ? Array.from(estadoSeleccion.marcadores.values())
@@ -356,6 +364,10 @@ function archivarSeleccionEnWayback() {
   if (urls.length === 0) {
     anunciar('copiar-live', 'Select bookmarks first');
     return false;
+  }
+  if (permisoConcedido === true) {
+    void guardarUrlsEnWayback(urls, { permisoConcedido: true });
+    return true;
   }
   // El permiso se pide sincrónicamente desde este gesto (ver pedirPermisoWayback).
   const promesaPermiso = pedirPermisoWayback();
@@ -374,7 +386,7 @@ function archivarSeleccionEnWayback() {
  * «recrear-menus»). Aquí sólo se pide el permiso y se le avisa; antes la
  * definición estaba duplicada en los dos ficheros.
  */
-async function habilitarMenuContextual() {
+async function habilitarMenuContextual(permisoConcedido) {
   if (
     typeof chrome === 'undefined' ||
     !chrome.permissions ||
@@ -383,7 +395,9 @@ async function habilitarMenuContextual() {
     anunciar('copiar-live', 'Context menu is not available in this browser');
     return false;
   }
-  const concedido = await pedirPermisosOpcionales({ permissions: ['contextMenus'] });
+  // Si el bootstrap ya pidió el permiso en el gesto, no se vuelve a pedir.
+  let concedido = permisoConcedido === true;
+  if (!concedido) concedido = await pedirPermisosOpcionales({ permissions: ['contextMenus'] });
   if (!concedido) {
     anunciar('copiar-live', 'Context menu permission was not granted');
     return false;

@@ -311,6 +311,9 @@ function pedirPermisoRss(fuentes) {
   (fuentes || []).forEach((u) => {
     try {
       const parsed = new URL(u);
+      // Sólo http/https: una fuente con otro esquema editada a mano en
+      // localStorage no debe colar un origen raro en la petición de permiso.
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
       // Nunca se pide permiso para hosts locales/LAN (aunque estuvieran en
       // localStorage por edición manual).
       if (esFuenteRssLocal(u)) return;
@@ -389,11 +392,21 @@ function pintarFeedsRss() {
   });
 }
 
+/** Un feed que no contesta no puede dejar el refresco colgado para siempre. */
+const RSS_TIMEOUT_MS = 15000;
+let refrescoRssEnCurso = false;
+
 /**
  * Refresca las fuentes a mano (nunca al abrir: ni red ni permiso de golpe).
  * El permiso se pide al entrar, todavía dentro del gesto del clic.
+ *
+ * Cada feed tiene su cuenta atrás (AbortController): antes no había ninguna y
+ * un servidor que aceptaba la conexión y no respondía dejaba el bucle parado y
+ * el botón sin volver. `temporizadorMs` sólo lo usan las pruebas.
  */
-async function refrescarFeedsRss() {
+async function refrescarFeedsRss(opciones = {}) {
+  if (refrescoRssEnCurso) return false;
+
   // Se filtran las fuentes locales/LAN también aquí: si alguien editó
   // localStorage a mano, no se sondea la red de casa.
   const fuentes = leerFuentesRss().filter((u) => !esFuenteRssLocal(u));
@@ -401,40 +414,64 @@ async function refrescarFeedsRss() {
     pintarFeedsRss();
     return false;
   }
-  const concedido = await pedirPermisoRss(fuentes);
-  if (!concedido) {
-    anunciar('copiar-live', 'Feed access was not granted');
-    return false;
-  }
 
-  const mapa = leerEntradasRss();
-  let actualizados = 0;
-  for (const urlFuente of fuentes) {
-    try {
-      const r = await fetch(urlFuente, {
-        credentials: 'omit',
-        cache: 'no-store',
-        // Igual que el comprobador de enlaces: no se filtra el origen
-        // chrome-extension:// de la extensión al servidor del feed.
-        referrerPolicy: 'no-referrer',
-      });
-      if (!r || !r.ok) continue;
-      const items = extraerTitularesRss(await leerTextoConTope(r, 1024 * 1024));
-      if (items.length > 0) {
-        mapa[urlFuente] = { actualizado: Date.now(), items };
-        actualizados++;
-      }
-    } catch (_) {
-      // Una fuente caída no tumba el resto.
+  const esperaMaxima =
+    Number(opciones.temporizadorMs) > 0 ? Number(opciones.temporizadorMs) : RSS_TIMEOUT_MS;
+  refrescoRssEnCurso = true;
+  try {
+    const concedido = await pedirPermisoRss(fuentes);
+    if (!concedido) {
+      anunciar('copiar-live', 'Feed access was not granted');
+      return false;
     }
+
+    const mapa = leerEntradasRss();
+    let actualizados = 0;
+    for (const urlFuente of fuentes) {
+      let control = null;
+      let temporizador = null;
+      if (typeof AbortController === 'function') {
+        control = new AbortController();
+        temporizador = setTimeout(() => {
+          try {
+            control.abort();
+          } catch (_) {
+            // Ya terminó.
+          }
+        }, esperaMaxima);
+        if (temporizador && temporizador.unref) temporizador.unref();
+      }
+      try {
+        const r = await fetch(urlFuente, {
+          credentials: 'omit',
+          cache: 'no-store',
+          // Igual que el comprobador de enlaces: no se filtra el origen
+          // chrome-extension:// de la extensión al servidor del feed.
+          referrerPolicy: 'no-referrer',
+          signal: control ? control.signal : undefined,
+        });
+        if (!r || !r.ok) continue;
+        const items = extraerTitularesRss(await leerTextoConTope(r, 1024 * 1024));
+        if (items.length > 0) {
+          mapa[urlFuente] = { actualizado: Date.now(), items };
+          actualizados++;
+        }
+      } catch (_) {
+        // Una fuente caída o que agota el tiempo no tumba el resto.
+      } finally {
+        if (temporizador) clearTimeout(temporizador);
+      }
+    }
+    guardarEntradasRss(mapa);
+    pintarFeedsRss();
+    anunciar(
+      'copiar-live',
+      actualizados > 0 ? 'Feeds refreshed' : 'Could not refresh any feed'
+    );
+    return actualizados > 0;
+  } finally {
+    refrescoRssEnCurso = false;
   }
-  guardarEntradasRss(mapa);
-  pintarFeedsRss();
-  anunciar(
-    'copiar-live',
-    actualizados > 0 ? 'Feeds refreshed' : 'Could not refresh any feed'
-  );
-  return actualizados > 0;
 }
 
 async function anadirFuenteRss() {

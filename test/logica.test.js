@@ -10943,7 +10943,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'sin precargar, enfoque.js no está al arrancar');
     eq(await leer(h168b.ctx, 'typeof initPegadoDeEnlaces'), 'undefined',
       'ni captura.js');
-    await vm.runInContext("void cargarScriptUnaVez('enfoque.js')", h168b.ctx);
+    await vm.runInContext("void cargarModuloEnfoque()", h168b.ctx);
     await esperar(20);
     const scriptEnfoque168 = h168b.doc.querySelectorAll('script')
       .find((s) => s.src === 'enfoque.js');
@@ -11200,8 +11200,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     eq(await leer(h170a.ctx, 'origenesDeRed().length'), 0,
       'sin enlaces públicos no hay orígenes que pedir');
-    eq(await leer(h170a.ctx, 'typeof cargarModuloEnfoque'), 'undefined',
-      'y el helper muerto cargarModuloEnfoque ya no existe');
+    eq(await leer(h170a.ctx, 'typeof cargarModuloEnfoque'), 'function',
+      'cargarModuloEnfoque es el cargador oficial (lo usa el idle y encadena initEnfoque)');
     ok(!h170a.doc.getElementById('link-ayudante').textContent.includes('permission'),
       'el texto de ayuda no habla de permiso cuando no se necesita');
     h170a.doc.getElementById('link-check-start').click();
@@ -11901,8 +11901,333 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     eq(h173h.doc.documentElement.getAttribute('data-theme'), 'dark',
       'al llegar tema.js se aplica el tema guardado (oscuro por defecto)');
-    eq(h173h.doc.getElementById('google-avatar').textContent, 'A',
+    ok(h173h.doc.getElementById('google-avatar').textContent === 'A',
       'y cuentas.js deja el avatar listo (inicial de «Account 1»)');
+  }
+
+  console.log('\n== 174. P1: permiso de captura en el gesto, RSS con timeout, reintento de carga y menús del SW ==');
+  {
+    const scriptsDe174 = (h) => Array.from(h.doc.querySelectorAll('script')).map((s) => s.src);
+    const simularCarga174 = (h, nombre, ruta) => {
+      const script = h.doc.querySelectorAll('script').find((s) => s.src === nombre);
+      if (!script) return false;
+      vm.runInContext(fs.readFileSync(ruta, 'utf8'), h.ctx, { filename: nombre });
+      if (typeof script.onload === 'function') script.onload();
+      return true;
+    };
+    const conRegistroDePermisos = (sandbox) => {
+      sandbox.__permisos174 = [];
+      const pedir = sandbox.chrome.permissions.request;
+      sandbox.chrome.permissions.request = (q) => {
+        sandbox.__permisos174.push(JSON.parse(JSON.stringify(q)));
+        return pedir(q);
+      };
+    };
+
+    // A) Archivar en Wayback desde la barra de selección con captura.js sin cargar:
+    //    el permiso sale SÍNCRONO en el clic, antes de cargar el módulo.
+    const h174a = await cargar({
+      sinDiferidos: true,
+      antesDeThemeInit: conRegistroDePermisos,
+    });
+    const bar174a = h174a.arbol.children[0];
+    const work174a = bar174a.children[0];
+    bar174a.children.forEach((c, i) => { c.parentId = bar174a.id; c.index = i; });
+    work174a.children.forEach((b, i) => { b.parentId = work174a.id; b.index = i; });
+    h174a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h174a.ctx);
+    await esperar(40);
+    const grid174a = h174a.doc.getElementById('main-content-grid');
+    grid174a.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar174a.id)).click();
+    await esperar(50);
+    grid174a.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work174a.id)).click();
+    await esperar(50);
+    h174a.doc.getElementById('seleccion-btn').click();
+    grid174a.querySelectorAll('.bookmark-card')[0].click();
+    eq(await leer(h174a.ctx, 'estadoSeleccion.marcadores.size'), 1, 'hay un marcador seleccionado');
+    eq((await leer(h174a.ctx, '__permisos174')).length, 0, 'todavía no se ha pedido ningún permiso');
+    h174a.doc.getElementById('seleccion-archivar').click();
+    const pedidos174a = await leer(h174a.ctx, '__permisos174');
+    eq(pedidos174a.length, 1,
+      'el permiso de Wayback sale síncrono en el clic, antes de cargar captura.js');
+    eq(JSON.stringify(pedidos174a[0]), JSON.stringify({ origins: ['https://web.archive.org/*'] }),
+      'con el origen de web.archive.org');
+    await esperar(20);
+    ok(scriptsDe174(h174a).includes('captura.js'), 'y se pide captura.js');
+    ok(!scriptsDe174(h174a).includes('importacion.js') && !scriptsDe174(h174a).includes('salud.js'),
+      'sin arrastrar otros módulos');
+    h174a.sandbox.fetchImpl = async (url) => ({
+      ok: true,
+      status: 200,
+      url: 'https://web.archive.org/web/2026/' + url,
+    });
+    simularCarga174(h174a, 'captura.js', CAPTURA_JS);
+    await esperar(100);
+    eq((await leer(h174a.ctx, '__permisos174')).length, 1,
+      'al llegar captura.js ya no se vuelve a pedir el permiso (no habría gesto)');
+    eq(h174a.acciones.permisosRed.length, 1, 'solo hubo una petición de red');
+    const wayback174a = JSON.parse(h174a.almacen.waybackArchivados || '{}');
+    eq(Object.keys(wayback174a).length, 1, 'y el marcador queda archivado en la Wayback');
+    ok(h174a.doc.getElementById('copiar-live').textContent.includes('Archived 1'),
+      'con su aviso en el anuncio');
+
+    // B) «Save open tabs» desde la paleta con captura.js sin cargar.
+    const h174b = await cargar({
+      sinDiferidos: true,
+      antesDeThemeInit: conRegistroDePermisos,
+    });
+    h174b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h174b.ctx);
+    await esperar(40);
+    vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), h174b.ctx, { filename: 'paleta.js' });
+    h174b.chrome.tabs.query = (q, cb) => {
+      const res = [{ id: 9, url: 'https://tab174.example/x', title: 'Tab 174' }];
+      if (cb) cb(res);
+      return Promise.resolve(res);
+    };
+    await vm.runInContext(
+      'comandosDeLaPaleta().find((c) => c.etiqueta === "Save open tabs").ejecutar()',
+      h174b.ctx
+    );
+    const pedidos174b = await leer(h174b.ctx, '__permisos174');
+    eq(pedidos174b.length, 1, 'el permiso tabs sale síncrono en el comando');
+    eq(JSON.stringify(pedidos174b[0]), JSON.stringify({ permissions: ['tabs'] }),
+      'con { permissions: [tabs] }');
+    ok(scriptsDe174(h174b).includes('captura.js'), 'y se pide captura.js');
+    simularCarga174(h174b, 'captura.js', CAPTURA_JS);
+    await esperar(100);
+    eq((await leer(h174b.ctx, '__permisos174')).length, 1,
+      'al llegar captura.js no se repite la petición');
+    ok(h174b.acciones.bookmarksCreados.some((c) => c.url === 'https://tab174.example/x'),
+      'y la pestaña se guarda en la carpeta nueva');
+
+    // C) «Enable right-click save menu» desde la paleta con captura.js sin cargar.
+    const h174c = await cargar({
+      sinDiferidos: true,
+      antesDeThemeInit: conRegistroDePermisos,
+    });
+    h174c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h174c.ctx);
+    await esperar(40);
+    vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), h174c.ctx, { filename: 'paleta.js' });
+    const mensajes174c = [];
+    h174c.chrome.runtime.sendMessage = (msg, cb) => { mensajes174c.push(msg); if (cb) cb(true); };
+    await vm.runInContext(
+      'comandosDeLaPaleta().find((c) => c.etiqueta === "Enable right-click save menu…").ejecutar()',
+      h174c.ctx
+    );
+    const pedidos174c = await leer(h174c.ctx, '__permisos174');
+    eq(pedidos174c.length, 1, 'el permiso contextMenus sale síncrono en el comando');
+    eq(JSON.stringify(pedidos174c[0]), JSON.stringify({ permissions: ['contextMenus'] }),
+      'con { permissions: [contextMenus] }');
+    simularCarga174(h174c, 'captura.js', CAPTURA_JS);
+    await esperar(60);
+    eq((await leer(h174c.ctx, '__permisos174')).length, 1,
+      'al llegar captura.js no se vuelve a pedir');
+    eq(mensajes174c.length, 1, 'y se avisa al service worker para recrear los menús');
+    eq(mensajes174c[0].cmd, 'recrear-menus', 'con el comando esperado');
+
+    // D) Permiso denegado en el gesto: no se carga captura.js y se avisa.
+    const h174d = await cargar({
+      sinDiferidos: true,
+      antesDeThemeInit: (sandbox) => {
+        sandbox.__permisos174d = [];
+        sandbox.chrome.permissions.request = (q) => {
+          sandbox.__permisos174d.push(JSON.parse(JSON.stringify(q)));
+          return Promise.resolve(false);
+        };
+      },
+    });
+    h174d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h174d.ctx);
+    await esperar(40);
+    vm.runInContext(fs.readFileSync(PALETA_JS, 'utf8'), h174d.ctx, { filename: 'paleta.js' });
+    await vm.runInContext(
+      'comandosDeLaPaleta().find((c) => c.etiqueta === "Enable right-click save menu…").ejecutar()',
+      h174d.ctx
+    );
+    await esperar(30);
+    eq((await leer(h174d.ctx, '__permisos174d')).length, 1, 'denegado: hubo una petición');
+    ok(!scriptsDe174(h174d).includes('captura.js'),
+      'y no se pide captura.js si el permiso se deniega');
+    eq(h174d.doc.getElementById('copiar-live').textContent, 'Context menu permission was not granted',
+      'con el aviso de permiso denegado');
+
+    // E) Archivar sin selección no pide permiso en balde.
+    const h174e = await cargar({
+      sinDiferidos: true,
+      antesDeThemeInit: conRegistroDePermisos,
+    });
+    h174e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h174e.ctx);
+    await esperar(40);
+    h174e.doc.getElementById('seleccion-archivar').click();
+    await esperar(20);
+    eq((await leer(h174e.ctx, '__permisos174')).length, 0,
+      'archivar sin selección no pide el permiso de Wayback');
+    ok(scriptsDe174(h174e).includes('captura.js'),
+      'solo se pide el módulo, que dará el aviso de selección vacía');
+
+    // F) RSS: un feed que no contesta se corta por timeout, no se encadenan
+    //    refrescos y un esquema que no es http/https no pide permiso.
+    const h174f = await cargar();
+    h174f.doc.readyState = 'loading';
+    await vm.runInContext('init()', h174f.ctx);
+    await esperar(40);
+    await leer(h174f.ctx, "guardarFuentesRss(['https://feed174.example/rss.xml'])");
+    h174f.sandbox.fetchImpl = (url, opciones) => new Promise((resolver, rechazar) => {
+      if (opciones && opciones.signal) {
+        opciones.signal.addEventListener('abort', () => rechazar(new Error('abortado')));
+      }
+    });
+    const t0 = Date.now();
+    const resultado174f = await leer(h174f.ctx, 'refrescarFeedsRss({ temporizadorMs: 40 })');
+    eq(resultado174f, false, 'un feed colgado termina en false por timeout');
+    ok(Date.now() - t0 < 1000, 'sin quedarse colgado (termina al agotar la cuenta atrás)');
+    eq(await leer(h174f.ctx, 'refrescoRssEnCurso'), false, 'y la guarda de refresco se libera');
+    ok(h174f.doc.getElementById('copiar-live').textContent.includes('Could not refresh any feed'),
+      'con su aviso');
+
+    let llamadas174f = 0;
+    h174f.sandbox.fetchImpl = (url, opciones) => {
+      llamadas174f++;
+      return new Promise((resolver, rechazar) => {
+        if (opciones && opciones.signal) {
+          opciones.signal.addEventListener('abort', () => rechazar(new Error('abortado')));
+        }
+      });
+    };
+    await leer(h174f.ctx, 'void refrescarFeedsRss({ temporizadorMs: 120 })');
+    const segunda174f = await leer(h174f.ctx, 'refrescarFeedsRss({ temporizadorMs: 120 })');
+    eq(segunda174f, false, 'un segundo refresco mientras hay uno en marcha no se lanza');
+    eq(llamadas174f, 1, 'y solo hay una petición de red');
+    await esperar(220);
+    eq(await leer(h174f.ctx, 'refrescoRssEnCurso'), false,
+      'al terminar la primera (por tiempo) la guarda queda libre');
+    const permisosAntes174f = h174f.acciones.permisosRed.length;
+    const ftp174f = await leer(h174f.ctx, "pedirPermisoRss(['ftp://x174.example/feed'])");
+    eq(ftp174f, false, 'un origen que no es http/https no pide permiso');
+    eq(h174f.acciones.permisosRed.length, permisosAntes174f,
+      'y no llama a permissions.request');
+
+    // G) Reintento de carga: si un módulo falla, se retira su <script>, se
+    //    olvida la entrada y el siguiente uso lo vuelve a pedir e inicializa.
+    const h174g = await cargar({ sinDiferidos: true });
+    h174g.doc.readyState = 'loading';
+    await vm.runInContext('init()', h174g.ctx);
+    await esperar(40);
+    await leer(h174g.ctx, 'void cargarModuloTema()');
+    await esperar(10);
+    const scriptTema174g = h174g.doc.querySelectorAll('script').find((s) => s.src === 'tema.js');
+    ok(!!scriptTema174g, 'se inyecta tema.js');
+    scriptTema174g.onerror();
+    await esperar(10);
+    eq(await leer(h174g.ctx, 'promesasModulos["tema.js"] === undefined'), true,
+      'tras el fallo se olvida la entrada');
+    ok(!scriptsDe174(h174g).includes('tema.js'), 'y el <script> fallido se retira del DOM');
+    eq(await leer(h174g.ctx, 'typeof initTheme'), 'undefined', 'el módulo no está');
+    await leer(h174g.ctx, 'void cargarModuloTema()');
+    await esperar(10);
+    const scriptTema174g2 = h174g.doc.querySelectorAll('script').find((s) => s.src === 'tema.js');
+    ok(!!scriptTema174g2 && scriptTema174g2 !== scriptTema174g,
+      'el siguiente uso vuelve a inyectar un <script> nuevo');
+    vm.runInContext(fs.readFileSync(TEMA_JS, 'utf8'), h174g.ctx, { filename: 'tema.js' });
+    if (typeof scriptTema174g2.onload === 'function') scriptTema174g2.onload();
+    await esperar(40);
+    eq(await leer(h174g.ctx, 'typeof initTheme'), 'function', 'al llegar, el módulo queda cargado');
+    eq(h174g.doc.documentElement.getAttribute('data-theme'), 'dark',
+      'y la inicialización encadenada (initTheme) se ejecuta');
+
+    // H) El fallo también deja la promesa de esa carga en false (quien
+    //    esperaba no se queda colgado) y el reintento posterior inicializa.
+    const h174h = await cargar({ sinDiferidos: true });
+    h174h.doc.readyState = 'loading';
+    await vm.runInContext('init()', h174h.ctx);
+    await esperar(40);
+    await leer(h174h.ctx, 'void (globalThis.__p174 = cargarModuloSalud())');
+    await esperar(10);
+    const scriptSalud174h = h174h.doc.querySelectorAll('script').find((s) => s.src === 'salud.js');
+    ok(!!scriptSalud174h, 'se inyecta salud.js');
+    scriptSalud174h.onerror();
+    await esperar(10);
+    eq(await leer(h174h.ctx, '__p174'), false, 'la carga fallida resuelve false');
+    await leer(h174h.ctx, 'void cargarModuloSalud()');
+    await esperar(10);
+    const scriptSalud174h2 = h174h.doc.querySelectorAll('script').find((s) => s.src === 'salud.js');
+    ok(!!scriptSalud174h2, 'el siguiente uso reintenta salud.js');
+    vm.runInContext(fs.readFileSync(SALUD_JS, 'utf8'), h174h.ctx, { filename: 'salud.js' });
+    if (typeof scriptSalud174h2.onload === 'function') scriptSalud174h2.onload();
+    await esperar(40);
+    eq(await leer(h174h.ctx, "modulosIniciados.has('salud')"), true,
+      'y al llegar ejecuta su inicialización (alCargarSalud encadenado)');
+
+    // I) Service worker: si contextMenus no existe al cargar y se concede
+    //    después, el oyente de clic se registra al recrear los menús.
+    const menus174i = [];
+    const creados174i = [];
+    const oyentesMensaje174i = [];
+    let oyenteClic174i = null;
+    let altasOyente174i = 0;
+    const sb174i = {
+      console,
+      URL,
+      URLSearchParams,
+      chrome: {
+        runtime: {
+          id: 'testext174',
+          getURL: (p) => 'chrome-extension://test/' + p,
+          lastError: null,
+          onMessage: { addListener: (fn) => oyentesMensaje174i.push(fn) },
+          onInstalled: { addListener: () => {} },
+        },
+        permissions: { contains: (q, cb) => { if (cb) cb(true); return Promise.resolve(true); } },
+        bookmarks: {
+          getTree: async () => [{
+            id: '0',
+            title: '',
+            children: [{ id: '1', title: 'Bookmarks bar', children: [] }],
+          }],
+          create: async (o) => { creados174i.push(o); return { id: 'n174', ...o }; },
+        },
+      },
+    };
+    const ctx174i = vm.createContext(sb174i);
+    sb174i.importScripts = (nombre) => {
+      vm.runInContext(
+        fs.readFileSync(path.join(__dirname, '..', nombre), 'utf8'),
+        ctx174i,
+        { filename: nombre }
+      );
+    };
+    vm.runInContext(
+      fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8'),
+      ctx174i,
+      { filename: 'background.js' }
+    );
+    await esperar(10);
+    eq(oyenteClic174i, null, 'sin contextMenus al arrancar no hay oyente de clic');
+    eq(menus174i.length, 0, 'ni menús');
+    // El permiso se concede en caliente: el API aparece y el panel pide recrear.
+    sb174i.chrome.contextMenus = {
+      create: (o) => menus174i.push(o),
+      removeAll: (cb) => { if (cb) cb(); },
+      onClicked: {
+        addListener: (fn) => { altasOyente174i++; oyenteClic174i = fn; },
+      },
+    };
+    oyentesMensaje174i.forEach((fn) => fn({ cmd: 'recrear-menus' }, { id: 'testext174' }, () => {}));
+    eq(menus174i.length, 2, 'al recrear se crean los dos menús');
+    eq(typeof oyenteClic174i, 'function',
+      'y se registra el oyente de clic aunque el API no existiera al cargar el SW');
+    eq(altasOyente174i, 1, 'registrado una sola vez');
+    oyenteClic174i({ menuItemId: 'bd-guardar-pagina', pageUrl: 'https://sw174.example/a' });
+    await esperar(40);
+    eq(creados174i.length, 1, 'un clic en el menú guarda el marcador');
+    eq(creados174i[0].url, 'https://sw174.example/a', 'con la URL de la página');
+    oyentesMensaje174i.forEach((fn) => fn({ cmd: 'recrear-menus' }, { id: 'testext174' }, () => {}));
+    eq(altasOyente174i, 1, 'recrear los menús no vuelve a registrar el oyente');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

@@ -29,11 +29,17 @@ const estadoPaleta = {
  */
 
 /*
- * Ejecuta una función de captura.js (diferido). Si el módulo aún no cargó,
- * lo pide y la llama al llegar; el gesto del clic sigue fresco para los
- * permisos opcionales que la función solicite (tabs, Wayback, contextMenus).
+ * Ejecuta una función de captura.js (diferido). Si el módulo ya está cargado,
+ * la función pide su permiso dentro del gesto actual. Si no, delega en
+ * ejecutarCapturaConPermiso (app.js), que pide el permiso en ESTE gesto antes
+ * de cargar el módulo: pedirlo en el .then de la carga ya sería fuera del gesto
+ * y Chrome lo rechazaría.
  */
 function ejecutarConCaptura(nombre) {
+  if (typeof ejecutarCapturaConPermiso === 'function') {
+    ejecutarCapturaConPermiso(nombre);
+    return;
+  }
   const lanzar = () => {
     const fn = typeof globalThis !== 'undefined' ? globalThis[nombre] : null;
     if (typeof fn === 'function') fn();

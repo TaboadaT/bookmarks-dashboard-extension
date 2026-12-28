@@ -624,41 +624,69 @@ function promesaDeModulo(nombre) {
   return promesasModulos[nombre];
 }
 
+/*
+ * Inyecta un módulo una sola vez. Si falla (onerror), se retira el <script>,
+ * se olvida la entrada y la promesa resuelve false: los que esperaban al
+ * módulo siguen sin él, pero el siguiente uso (cargarModuloX) vuelve a pedirlo
+ * y, al llegar, ejecuta su inicialización encadenada. Antes el fallo dejaba la
+ * entrada `iniciado` para siempre y el módulo no se recuperaba en esa pestaña.
+ */
 function cargarScriptUnaVez(nombre) {
   const entrada = promesaDeModulo(nombre);
   if (entrada.iniciado) return entrada.promesa;
   entrada.iniciado = true;
+
+  let script = null;
+  const alFallar = () => {
+    try {
+      if (script && script.parentNode) script.parentNode.removeChild(script);
+    } catch (_) {
+      // El nodo ya no está o el DOM de prueba no lo soporta.
+    }
+    if (promesasModulos[nombre] === entrada) delete promesasModulos[nombre];
+    entrada.resolver(false);
+  };
   try {
-    const script = document.createElement('script');
+    script = document.createElement('script');
     script.src = nombre;
     script.onload = () => entrada.resolver(true);
-    script.onerror = () => entrada.resolver(false);
+    script.onerror = alFallar;
     (document.head || document.documentElement || document.body).appendChild(script);
   } catch (_) {
-    entrada.resolver(false);
+    alFallar();
   }
   return entrada.promesa;
 }
 
-function esperarModulo(nombre, senal) {
-  try {
-    if (typeof globalThis[senal] === 'function') return Promise.resolve(true);
-  } catch (_) {
-    // Sin globalThis legible se espera a la carga de todos modos.
-  }
-  return promesaDeModulo(nombre).promesa;
+/*
+ * Cargadores de módulos diferidos. Todos encadenan la inicialización del
+ * módulo (alCargarX) al terminar la carga: así el módulo se inicializa igual
+ * si la carga la pidió un botón, la paleta, el idle o un reintento tras un
+ * fallo anterior. alCargarX son idempotentes (iniciarModuloUnaVez /
+ * quitarOyentesBootstrap).
+ */
+function cargarModuloPaleta() {
+  if (typeof abrirPaleta === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('paleta.js').then((ok) => {
+    if (ok) alCargarPaleta(true);
+    return ok;
+  });
 }
 
-function cargarModuloPaleta() {
-  return typeof abrirPaleta === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('paleta.js');
+function cargarModuloEnfoque() {
+  if (typeof initEnfoque === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('enfoque.js').then((ok) => {
+    if (ok) alCargarEnfoque(true);
+    return ok;
+  });
 }
 
 function cargarModuloTema() {
-  return typeof initTheme === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('tema.js');
+  if (typeof initTheme === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('tema.js').then((ok) => {
+    if (ok) alCargarTema(true);
+    return ok;
+  });
 }
 
 function cargarModuloApariencia() {
@@ -666,20 +694,27 @@ function cargarModuloApariencia() {
   // El panel usa el estado y los validadores de tema.js: primero ese módulo.
   return cargarModuloTema().then((okTema) => {
     if (!okTema) return false;
-    return cargarScriptUnaVez('apariencia.js');
+    return cargarScriptUnaVez('apariencia.js').then((ok) => {
+      if (ok) alCargarApariencia(true);
+      return ok;
+    });
   });
 }
 
 function cargarModuloCuentas() {
-  return typeof initCuentasGoogle === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('cuentas.js');
+  if (typeof initCuentasGoogle === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('cuentas.js').then((ok) => {
+    if (ok) alCargarCuentas(true);
+    return ok;
+  });
 }
 
 function cargarModuloExtensiones() {
-  return typeof initExtensiones === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('extensiones.js');
+  if (typeof initExtensiones === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('extensiones.js').then((ok) => {
+    if (ok) alCargarExtensiones(true);
+    return ok;
+  });
 }
 
 function cargarModuloAjustes() {
@@ -687,20 +722,27 @@ function cargarModuloAjustes() {
   // Guardar/aplicar ajustes usa la apariencia y sus validadores (tema.js).
   return cargarModuloTema().then((okTema) => {
     if (!okTema) return false;
-    return cargarScriptUnaVez('ajustes.js');
+    return cargarScriptUnaVez('ajustes.js').then((ok) => {
+      if (ok) alCargarAjustes(true);
+      return ok;
+    });
   });
 }
 
 function cargarModuloSalud() {
-  return typeof abrirSalud === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('salud.js');
+  if (typeof abrirSalud === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('salud.js').then((ok) => {
+    if (ok) alCargarSalud(true);
+    return ok;
+  });
 }
 
 function cargarModuloPapelera() {
-  return typeof registrarEnPapelera === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('papelera.js');
+  if (typeof registrarEnPapelera === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('papelera.js').then((ok) => {
+    if (ok) alCargarPapelera(true);
+    return ok;
+  });
 }
 
 function cargarModuloAyudante() {
@@ -710,15 +752,94 @@ function cargarModuloAyudante() {
 }
 
 function cargarModuloImportacion() {
-  return typeof initImportacion === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('importacion.js');
+  if (typeof initImportacion === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('importacion.js').then((ok) => {
+    if (ok) void alCargarImportacion(true);
+    return ok;
+  });
 }
 
 function cargarModuloCaptura() {
-  return typeof initPegadoDeEnlaces === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('captura.js');
+  if (typeof initPegadoDeEnlaces === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('captura.js').then((ok) => {
+    if (ok) alCargarCaptura(true);
+    return ok;
+  });
+}
+
+/*
+ * Permisos de las acciones de captura rápida. Si captura.js aún no ha cargado,
+ * hay que pedirlos DENTRO del gesto del clic: pedirlos en el .then de la carga
+ * sería fuera del gesto y Chrome los rechazaría. `listo` evita pedir permiso
+ * en balde cuando la acción no tiene nada que hacer (p. ej. archivar sin
+ * selección).
+ */
+const PERMISOS_DE_CAPTURA = {
+  guardarPestanasAbiertas: {
+    consulta: { permissions: ['tabs'] },
+    denegado: 'Tabs permission was not granted',
+  },
+  archivarSeleccionEnWayback: {
+    consulta: { origins: ['https://web.archive.org/*'] },
+    denegado: 'Web archive access was not granted',
+    listo: () =>
+      typeof estadoSeleccion !== 'undefined' &&
+      !!estadoSeleccion &&
+      !!estadoSeleccion.marcadores &&
+      estadoSeleccion.marcadores.size > 0,
+  },
+  habilitarMenuContextual: {
+    consulta: { permissions: ['contextMenus'] },
+    denegado: 'Context menu permission was not granted',
+  },
+};
+
+/**
+ * Ejecuta una acción de captura con su permiso pedido en el gesto.
+ *
+ * - Con captura.js ya cargado: la acción pide su permiso por su cuenta en este
+ *   mismo gesto (se le pasa `false`).
+ * - Sin el módulo: la petición de permiso sale aquí, síncronamente, y cuando
+ *   llega el módulo se le pasa `true` para que no vuelva a pedirla.
+ */
+function ejecutarCapturaConPermiso(nombre) {
+  const accion = typeof globalThis !== 'undefined' ? globalThis[nombre] : null;
+  if (typeof accion === 'function') {
+    accion(false);
+    return;
+  }
+
+  const entrada = PERMISOS_DE_CAPTURA[nombre];
+  const lanzar = (concedido) => {
+    const fn = typeof globalThis !== 'undefined' ? globalThis[nombre] : null;
+    if (typeof fn === 'function') fn(concedido === true);
+  };
+  const cargarYEjecutar = (concedido) => {
+    void cargarModuloCaptura().then((ok) => {
+      if (ok) lanzar(concedido === true);
+    });
+  };
+
+  if (!entrada || !entrada.consulta || typeof pedirPermisosOpcionales !== 'function') {
+    cargarYEjecutar(false);
+    return;
+  }
+  if (typeof entrada.listo === 'function' && !entrada.listo()) {
+    // No hay nada que hacer: se carga el módulo para que dé su aviso sin pedir
+    // permiso (p. ej. archivar sin selección).
+    cargarYEjecutar(false);
+    return;
+  }
+
+  // Síncrono dentro del gesto del clic: la petición sale antes de cualquier await.
+  const peticion = pedirPermisosOpcionales(entrada.consulta);
+  void peticion.then((concedido) => {
+    if (!concedido) {
+      anunciar('copiar-live', entrada.denegado || 'Permission was not granted');
+      return;
+    }
+    cargarYEjecutar(true);
+  });
 }
 
 const modulosIniciados = new Set();
@@ -792,41 +913,33 @@ function alCargarPaleta(ok) {
   if (ok === false || typeof initPaleta !== 'function') return;
   document.removeEventListener('keydown', despertarPaleta);
   iniciarModuloUnaVez('paleta', initPaleta);
+  // Los atajos viven en paleta.js: se inician en la misma carga.
+  if (typeof initAtajos === 'function') iniciarModuloUnaVez('atajos', initAtajos);
   if (paletaSolicitada && typeof abrirPaleta === 'function') abrirPaleta();
 }
 
-/* --- Bootstrap de atajos: viven en paleta.js; aquí solo se espera a que llegue. */
+/* --- Bootstrap de atajos: viven en paleta.js; alCargarPaleta los inicia. */
 function initAtajosBootstrap() {
-  if (typeof initAtajos === 'function') {
-    initAtajos();
-    return;
-  }
-  void esperarModulo('paleta.js', 'initAtajos').then(() => {
-    if (typeof initAtajos === 'function') iniciarModuloUnaVez('atajos', initAtajos);
-  });
+  if (typeof initAtajos === 'function') iniciarModuloUnaVez('atajos', initAtajos);
 }
 
 function initPaletaBootstrap() {
   if (typeof abrirPaleta === 'function') {
     initPaleta();
+    if (typeof initAtajos === 'function') iniciarModuloUnaVez('atajos', initAtajos);
     return;
   }
   document.addEventListener('keydown', despertarPaleta);
-  void esperarModulo('paleta.js', 'abrirPaleta').then(alCargarPaleta);
 }
 
-/* --- Bootstrap del enfoque/RSS (enfoque.js): en idle o al estar listo. */
+/* --- Bootstrap del enfoque/RSS (enfoque.js): en idle. */
 function alCargarEnfoque(ok) {
   if (ok === false || typeof initEnfoque !== 'function') return;
   iniciarModuloUnaVez('enfoque', initEnfoque);
 }
 
 function initEnfoqueBootstrap() {
-  if (typeof initEnfoque === 'function') {
-    alCargarEnfoque(true);
-    return;
-  }
-  void esperarModulo('enfoque.js', 'initEnfoque').then(alCargarEnfoque);
+  if (typeof initEnfoque === 'function') alCargarEnfoque(true);
 }
 
 /* --- Bootstrap de la captura (captura.js): pega enlaces y carga al uso. */
@@ -843,11 +956,7 @@ function alCargarCaptura(ok) {
 }
 
 function initCapturaBootstrap() {
-  if (typeof initPegadoDeEnlaces === 'function') {
-    iniciarPegadoUnaVez();
-    return;
-  }
-  void esperarModulo('captura.js', 'initPegadoDeEnlaces').then(alCargarCaptura);
+  if (typeof initPegadoDeEnlaces === 'function') iniciarPegadoUnaVez();
 }
 
 /* --- Bootstrap del tema (cabecera): tema.js llega en idle o al primer gesto. */
@@ -862,7 +971,6 @@ function initTemaBootstrap() {
     alCargarTema();
     return;
   }
-  void esperarModulo('tema.js', 'initTheme').then(alCargarTema);
 
   // Si se pulsa el interruptor antes de que llegue el módulo, se pide y se
   // aplica la elección cuando cargue (initTheme ya sincronizó el checked).
@@ -887,7 +995,6 @@ function initAparienciaBootstrap() {
     alCargarApariencia();
     return;
   }
-  void esperarModulo('apariencia.js', 'initApariencia').then(alCargarApariencia);
 
   const boton = document.getElementById('appearance-btn');
   escucharBootstrap('apariencia', boton, 'click', () => {
@@ -909,7 +1016,6 @@ function initCuentasGoogleBootstrap() {
     alCargarCuentas();
     return;
   }
-  void esperarModulo('cuentas.js', 'initCuentasGoogle').then(alCargarCuentas);
 
   // Clic en el avatar antes de que llegue el módulo: se pide y se reenvía.
   const boton = document.getElementById('google-accounts-btn');
@@ -932,7 +1038,6 @@ function initExtensionesBootstrap() {
     alCargarExtensiones();
     return;
   }
-  void esperarModulo('extensiones.js', 'initExtensiones').then(alCargarExtensiones);
 
   // Tocar la sección la pide sin esperar a un botón (como enlaces/importación).
   const zona = document.getElementById('panel-extensiones');
@@ -975,7 +1080,9 @@ function alCargarAjustes(ok) {
   if (ok === false || typeof initAjustes !== 'function') return;
   quitarOyentesBootstrap('ajustes');
   iniciarModuloUnaVez('ajustes', initAjustes);
-  if (typeof initSincronizacion === 'function') void initSincronizacion();
+  iniciarModuloUnaVez('ajustes-sync', () => {
+    if (typeof initSincronizacion === 'function') void initSincronizacion();
+  });
 }
 
 function initAjustesBootstrap() {
@@ -983,7 +1090,6 @@ function initAjustesBootstrap() {
     alCargarAjustes();
     return;
   }
-  void esperarModulo('ajustes.js', 'construirCopiaAjustes').then(alCargarAjustes);
 
   ['ajustes-exportar', 'ajustes-importar', 'sync-activar'].forEach((id) => {
     const boton = document.getElementById(id);
@@ -1008,7 +1114,6 @@ function initSaludBootstrap() {
     alCargarSalud();
     return;
   }
-  void esperarModulo('salud.js', 'abrirSalud').then(alCargarSalud);
 
   ['salud-scan', 'dup-scan'].forEach((id) => {
     const boton = document.getElementById(id);
@@ -1021,9 +1126,11 @@ function initSaludBootstrap() {
 }
 
 function cargarModuloEnlaces() {
-  return typeof initComprobacionEnlaces === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('enlaces.js');
+  if (typeof initComprobacionEnlaces === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('enlaces.js').then((ok) => {
+    if (ok) alCargarEnlaces(true);
+    return ok;
+  });
 }
 
 /*
@@ -1070,7 +1177,6 @@ function initComprobacionBootstrap() {
     alCargarEnlaces();
     return;
   }
-  void esperarModulo('enlaces.js', 'initComprobacionEnlaces').then(alCargarEnlaces);
 
   // Tocar la sección (o enfocarla con el teclado) pide el módulo sin esperar
   // al botón: así se pinta la ayuda y se restauran los resultados guardados.
@@ -1107,12 +1213,10 @@ function initPapeleraBootstrap() {
     alCargarPapelera();
     return;
   }
-  void esperarModulo('papelera.js', 'initPapeleraHistorial').then(alCargarPapelera);
 
   escucharBootstrap('papelera', document.getElementById('papelera-abrir'), 'click', () => {
-    void cargarModuloPapelera().then(() => {
-      alCargarPapelera();
-      if (typeof abrirPapelera === 'function') void abrirPapelera();
+    void cargarModuloPapelera().then((ok) => {
+      if (ok && typeof abrirPapelera === 'function') void abrirPapelera();
     });
   });
 }
@@ -1139,7 +1243,6 @@ function initImportacionBootstrap() {
     initImportacion();
     return;
   }
-  void esperarModulo('importacion.js', 'initImportacion').then(alCargarImportacion);
 
   const recargar = (idBoton, accion) => {
     const boton = document.getElementById(idBoton);
@@ -1209,11 +1312,12 @@ function initImportacionBootstrap() {
  */
 function programarCargaDiferida() {
   const cargarTodo = () => {
-    if (typeof abrirPaleta !== 'function') void cargarScriptUnaVez('paleta.js');
-    if (typeof initEnfoque !== 'function') void cargarScriptUnaVez('enfoque.js');
-    if (typeof initPegadoDeEnlaces !== 'function') void cargarScriptUnaVez('captura.js');
-    if (typeof initTheme !== 'function') void cargarScriptUnaVez('tema.js');
-    if (typeof initCuentasGoogle !== 'function') void cargarScriptUnaVez('cuentas.js');
+    // Los cargadores encadenan la inicialización del módulo (alCargarX).
+    void cargarModuloPaleta();
+    void cargarModuloEnfoque();
+    void cargarModuloCaptura();
+    void cargarModuloTema();
+    void cargarModuloCuentas();
 
     // Sync activo: comprobar el permiso no pide nada al usuario (contains).
     try {
@@ -5805,17 +5909,9 @@ function initSeleccion() {
   const archivar = document.getElementById('seleccion-archivar');
   if (archivar) {
     archivar.addEventListener('click', () => {
-      if (typeof archivarSeleccionEnWayback === 'function') {
-        archivarSeleccionEnWayback();
-        return;
-      }
-      // captura.js es diferido: si aún no está, se pide y se archiva al llegar
-      // (el permiso de Wayback se pide dentro de ese mismo gesto encadenado).
-      void cargarModuloCaptura().then((ok) => {
-        if (ok && typeof archivarSeleccionEnWayback === 'function') {
-          archivarSeleccionEnWayback();
-        }
-      });
+      // Pide el permiso de Wayback dentro de este gesto aunque captura.js aún
+      // no haya cargado (el .then de la carga ya no tendría gesto).
+      ejecutarCapturaConPermiso('archivarSeleccionEnWayback');
     });
   }
 

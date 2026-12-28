@@ -738,10 +738,18 @@ apuntando a la carpeta anterior.
   `ajustes.js` sin Sync, `papelera.js`, `salud.js`, `ayudante.js`,
   `importacion.js`, `enlaces.js` y `extensiones.js`, 232,5 KB— no se piden
   hasta su primer uso real (abrir el panel de Apariencia, Export/Import/Sync,
+  uso real (abrir el panel de Apariencia, Export/Import/Sync,
   primer borrado, papelera, Salud/Duplicados, sección Other Browsers o su
   primer gesto, Check links/Clear, tocar Broken Links o Extensiones, búsqueda
   por operadores, Ctrl+K o los botones de la sección Extensiones), con oyentes
-  bootstrap que se retiran al cargar el módulo real. El permiso de red de
+  bootstrap que se retiran al cargar el módulo real. Cada `cargarModuloX`
+  encadena la inicialización del módulo (`alCargarX`, idempotente) al terminar
+  la carga: si una carga falla (`onerror`), se retira el `<script>` y se olvida
+  la entrada, y el siguiente uso la vuelve a pedir e inicializa el módulo.
+  Los permisos de las acciones de captura (`tabs`, `contextMenus`, host de
+  Wayback) se piden **en el gesto** aunque `captura.js` aún no haya cargado
+  (`ejecutarCapturaConPermiso`); el RSS corta cada feed con un timeout de 15 s
+  y no encadena dos refrescos. El permiso de red de
   enlaces se pide **dentro del gesto** del clic aunque el módulo aún no haya
   cargado (`pedirPermisoDeRedEnElGesto` en `app.js`, `origenesDeRed` en
   `link-check.js`, y `solicitarPermisoDeRed` consume esa petición). Así el
@@ -1640,7 +1648,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **170 secciones y 1867 comprobaciones**, todas
+Al final imprime el total: hoy son **171 secciones y 1920 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1771,6 +1779,10 @@ reintroducir:
 | El panel de Apariencia, el interruptor de tema y la paleta piden sus módulos al usarse | Que fallar en `tema.js`/`apariencia.js` dé `ReferenceError` o pierda el primer clic: `cargarModuloApariencia` encadena `tema.js`, el interruptor guarda el modo elegido y lo aplica al llegar, y la paleta encadena sus comandos. |
 | Cuentas de Google y Extensiones cargan sin gesto o al tocar la sección | Que el avatar quede sin inicial, que la sección Extensiones no liste nada, o que perderse el primer clic en refrescar, la tienda o `chrome://extensions`. |
 | `cargarModuloAjustes` encadena `tema.js` | Que Export/Import/Sync o el panel de Apariencia usen `apariencia`/validadores antes de que `tema.js` exista. |
+| El permiso de captura se pide en el gesto aunque `captura.js` no haya cargado | Que «Save open tabs», «Archive selected on Wayback» o «Enable right-click save menu» (paleta y barra de selección) llamen a `permissions.request()` en el `.then` de la carga, fuera del gesto; archivar sin selección no pide permiso en balde. |
+| El RSS corta por timeout y no encadena refrescos | Que un feed que no contesta deje el refresco colgado para siempre, que dos clics lancen dos pasadas o que un esquema distinto de http/https pida permiso. |
+| Un módulo que falla al cargar se reintenta en el siguiente uso | Que un `onerror` deje la entrada `iniciado` para siempre: el `<script>` fallido se retira, la entrada se olvida y los cargadores encadenan `alCargarX` para inicializar el módulo en el reintento. |
+| El service worker registra el clic de los menús al recrearlos | Que si `contextMenus` no existía al cargar el SW y el permiso se concede después, los ítems se creen sin oyente de clic. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

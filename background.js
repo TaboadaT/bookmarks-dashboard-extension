@@ -115,8 +115,33 @@ if (chrome.commands && chrome.commands.onCommand) {
  * pide el permiso opcional y manda el mensaje «recrear-menus»; antes la
  * definición de los menús estaba duplicada en los dos ficheros.
  */
+/*
+ * Clic de los menús contextuales. Se registra una sola vez, y no sólo al
+ * evaluar el service worker: si el permiso opcional contextMenus se concede
+ * después, los ítems se crean con `asegurarMenusContextuales` y este mismo
+ * registro (idempotente) engancha el oyente si el API acaba de aparecer.
+ */
+let oyenteMenusRegistrado = false;
+
+function registrarOyenteMenus() {
+  if (oyenteMenusRegistrado) return;
+  if (!chrome.contextMenus || !chrome.contextMenus.onClicked) return;
+  oyenteMenusRegistrado = true;
+  chrome.contextMenus.onClicked.addListener((info) => {
+    if (!info) return;
+    if (info.menuItemId === 'bd-guardar-pagina') {
+      void guardarUrlDesdeMenu(info.pageUrl, info.pageUrl);
+    } else if (info.menuItemId === 'bd-guardar-enlace') {
+      void guardarUrlDesdeMenu(info.linkUrl, info.linkUrl);
+    }
+  });
+}
+
+registrarOyenteMenus();
+
 function asegurarMenusContextuales() {
   if (!chrome.contextMenus || typeof chrome.contextMenus.create !== 'function') return;
+  registrarOyenteMenus();
   const crearAhora = () => {
     try {
       chrome.contextMenus.create({
@@ -146,17 +171,6 @@ function asegurarMenusContextuales() {
   } catch (_) {
     // Sin permiso el API ni existe.
   }
-}
-
-if (chrome.contextMenus && chrome.contextMenus.onClicked) {
-  chrome.contextMenus.onClicked.addListener((info) => {
-    if (!info) return;
-    if (info.menuItemId === 'bd-guardar-pagina') {
-      void guardarUrlDesdeMenu(info.pageUrl, info.pageUrl);
-    } else if (info.menuItemId === 'bd-guardar-enlace') {
-      void guardarUrlDesdeMenu(info.linkUrl, info.linkUrl);
-    }
-  });
 }
 
 if (chrome.runtime && chrome.runtime.onMessage) {
