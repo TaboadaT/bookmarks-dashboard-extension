@@ -144,7 +144,7 @@ async function analizarSaludCompleta(raiz) {
         total += await rec(hijo, ruta.concat(hijo.title || '(untitled)'), profundidad + 1);
       }
       if (procesados % 1000 === 0) {
-        await new Promise((resolver) => setTimeout(resolver, 0));
+        await cederHilo();
       }
     }
 
@@ -964,7 +964,7 @@ async function agruparDuplicados(raiz) {
        * todas las URLs de golpe congelaba la página varios segundos.
        */
       if (procesados % 1000 === 0) {
-        await new Promise((resolver) => setTimeout(resolver, 0));
+        await cederHilo();
       }
     }
   }

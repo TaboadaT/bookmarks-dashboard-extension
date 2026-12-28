@@ -93,7 +93,7 @@ function pintarPomodoro() {
 }
 
 function detenerPomodoro() {
-  if (estadoPomodoro.intervalo) clearInterval(estadoPomodoro.intervalo);
+  if (estadoPomodoro.intervalo) clearTimeout(estadoPomodoro.intervalo);
   estadoPomodoro.intervalo = null;
   estadoPomodoro.corriendo = false;
 }
@@ -120,6 +120,32 @@ function tickPomodoro() {
   pintarPomodoro();
 }
 
+/*
+ * Programa el próximo tick del Pomodoro justo cuando cambia el segundo que se
+ * ve (antes un setInterval de 250 ms repintaba cuatro veces por segundo aunque
+ * el texto no cambiase). Con la pestaña oculta no se programan ticks: el
+ * tiempo sigue corriendo por `finEn` y al volver se pone al día.
+ */
+function programarTickPomodoro() {
+  if (estadoPomodoro.intervalo) {
+    clearTimeout(estadoPomodoro.intervalo);
+    estadoPomodoro.intervalo = null;
+  }
+  if (!estadoPomodoro.corriendo) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  const restante = estadoPomodoro.finEn - Date.now();
+  let espera = restante % 1000;
+  if (espera < 20) espera += 1000;
+  estadoPomodoro.intervalo = setTimeout(() => {
+    estadoPomodoro.intervalo = null;
+    tickPomodoro();
+    if (estadoPomodoro.corriendo) programarTickPomodoro();
+  }, Math.max(50, espera + 15));
+  if (estadoPomodoro.intervalo && estadoPomodoro.intervalo.unref) {
+    estadoPomodoro.intervalo.unref();
+  }
+}
+
 function alternarPomodoro() {
   if (estadoPomodoro.corriendo) {
     estadoPomodoro.restante = Math.max(
@@ -136,10 +162,7 @@ function alternarPomodoro() {
   }
   estadoPomodoro.finEn = Date.now() + estadoPomodoro.restante * 1000;
   estadoPomodoro.corriendo = true;
-  estadoPomodoro.intervalo = setInterval(tickPomodoro, 250);
-  if (estadoPomodoro.intervalo && estadoPomodoro.intervalo.unref) {
-    estadoPomodoro.intervalo.unref();
-  }
+  programarTickPomodoro();
   pintarPomodoro();
 }
 
@@ -173,6 +196,21 @@ function initEnfoque() {
   if (iniciar) iniciar.addEventListener('click', alternarPomodoro);
   if (pausar) pausar.addEventListener('click', alternarPomodoro);
   if (reiniciar) reiniciar.addEventListener('click', reiniciarPomodoro);
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (estadoPomodoro.intervalo) {
+          clearTimeout(estadoPomodoro.intervalo);
+          estadoPomodoro.intervalo = null;
+        }
+        return;
+      }
+      if (estadoPomodoro.corriendo) {
+        tickPomodoro();
+        if (estadoPomodoro.corriendo) programarTickPomodoro();
+      }
+    });
+  }
 
   // RSS: pinta la caché guardada (sin red) y deja los botones manuales.
   pintarFeedsRss();

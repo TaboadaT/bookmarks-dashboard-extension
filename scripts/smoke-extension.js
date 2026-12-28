@@ -293,7 +293,7 @@ async function main() {
     const norm = await swCdp.evaluar(
       "typeof normalizarUrl === 'function' ? normalizarUrl('https://x.test/a/?utm_source=b') : 'sin-normalizador'"
     );
-    comprobar(norm === 'https://x.test/a', 'el SW carga bookmarks-import.js y normaliza (obtuvo: ' + norm + ')');
+    comprobar(norm === 'https://x.test/a', 'el SW carga comun.js y normaliza (obtuvo: ' + norm + ')');
     const swVersion = await swCdp.evaluar('chrome.runtime.getManifest().version');
     comprobar(swVersion === manifiesto.version, 'el SW ve la versión ' + manifiesto.version);
     swCdp.cerrar();
@@ -337,7 +337,8 @@ async function main() {
     comprobar(!!datos.tema, 'aplica data-theme (' + datos.tema + ')');
     const ligeros = ['paleta.js', 'enfoque.js', 'captura.js', 'tema.js', 'cuentas.js'];
     const pesados = ['apariencia.js', 'ajustes.js', 'papelera.js', 'salud.js', 'ayudante.js',
-      'importacion.js', 'enlaces.js', 'extensiones.js', 'importacion-worker.js'];
+      'importacion.js', 'enlaces.js', 'extensiones.js', 'importacion-worker.js',
+      'herramientas.js', 'link-check.js', 'bookmarks-import.js'];
     comprobar(ligeros.every((s) => datos.scripts.includes(s)),
       'en idle se cargan los 5 módulos ligeros (' +
       datos.scripts.filter((s) => ligeros.includes(s)).join(', ') + ')');
@@ -368,6 +369,33 @@ async function main() {
       'el Worker de importación carga con la CSP real y parsea HTML' +
       (worker.ok ? '' : ' (' + worker.error + ')'));
     if (verbose) console.log('  worker:', JSON.stringify(worker));
+
+    // Carga en diferido real: exportar pide herramientas.js y Clear results
+    // pide link-check.js y luego enlaces.js, sin errores de CSP.
+    const perezosos = await cdp.evaluar(`(async () => {
+      const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+      const hayScript = (n) => Array.from(document.querySelectorAll('script[src]'))
+        .some((s) => s.getAttribute('src') === n);
+      const hasta = async (fn, ms) => {
+        const t = Date.now();
+        while (Date.now() - t < ms) {
+          try { if (fn()) return true; } catch (_) {}
+          await dormir(40);
+        }
+        return false;
+      };
+      const boton = document.getElementById('exportar-btn');
+      boton.click();
+      const cargoTools = await hasta(() => hayScript('herramientas.js') &&
+        typeof datosParaExportar === 'function' && !document.getElementById('exportar-menu').classList.contains('is-hidden'), 6000);
+      if (boton && !document.getElementById('exportar-menu').classList.contains('is-hidden')) boton.click();
+      document.getElementById('link-refresh').click();
+      const cargoEnlaces = await hasta(() => typeof comprobarEnlaces === 'function' &&
+        typeof initComprobacionEnlaces === 'function', 8000);
+      return { cargoTools, cargoEnlaces };
+    })()`);
+    comprobar(perezosos.cargoTools, 'Exportar carga herramientas.js en diferido y abre el menú (sin CSP rota)');
+    comprobar(perezosos.cargoEnlaces, 'Clear results carga link-check.js y después enlaces.js en diferido');
 
     const erroresPagina = erroresDe(cdp);
     comprobar(erroresPagina.length === 0,

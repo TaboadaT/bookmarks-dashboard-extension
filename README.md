@@ -33,9 +33,11 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `manifest.json` | Permisos, iconos, override de nueva pestaña, service worker, CSP. |
 | `index.html` | Estructura del panel. Sin scripts ni estilos inline. |
 | `theme-init.js` | Aplica tema, acento y fondo antes del primer pintado. Es además la **lista de opciones válidas y los topes** de la apariencia (`APARIENCIA_LIMITES`). |
+| `comun.js` | Helpers mínimos en cabeza: `normalizarUrl`, `urlImportable`, `limpiarTexto`, `atributo`, `esDominioLocal`, `leerTextoConTope`, `origenDeRed`/`origenesDeRed` y la clave de la copia de comprobación. Lo comparten app.js, el service worker, el popup, enfoque.js y el Worker sin cargar los motores grandes. |
 | `styles.css` | Estilos; los colores viven en tokens (`:root`, los `[data-theme]` y los `[data-accent]`). |
 | `app.js` | Núcleo: lectura de marcadores, render, búsqueda, navegación, carga de módulos diferidos, bootstraps y helpers comunes (`obtenerArbolDeMarcadores`, `esCampoEditable`, `apiPermisosDisponible`, `comoPromesa`, `pedir/tiene/quitarPermisosOpcionales`, `abrirEnChrome`, diálogos). |
-| `utilidades.js` | En cabeza: exportación (CSV/Markdown/HTML Netscape/JSON), búsquedas guardadas, títulos vacíos, colores de carpeta y los helpers de IndexedDB (`IMPORT_BD_*`, `abrirBdImportacion`, `leer/escribir/borrar/vaciar`), compartidos por la caché de importación y la papelera. |
+| `utilidades.js` | En cabeza: búsquedas guardadas, títulos vacíos, colores de carpeta, `fechaDeHoy`, `descargarArchivo`, `cederHilo` y los helpers de IndexedDB (`IMPORT_BD_*`, `abrirBdImportacion`, `leer/escribir/borrar/vaciar`). La exportación vive en `herramientas.js`. |
+| `herramientas.js` | Bajo demanda: exportación (CSV, Markdown, HTML Netscape y JSON) y `initExportar`; se pide al abrir el menú de exportar o al lanzar una exportación desde la paleta. |
 | `captura.js` | Diferido en idle (ligero): guardar pestañas abiertas, pegar enlace, archivar en Wayback y activar el menú contextual. |
 | `enfoque.js` | Diferido en idle (ligero): reloj, foco del día y Pomodoro; feeds RSS manuales. |
 | `paleta.js` | Diferido en idle (ligero): paleta de comandos (Ctrl/Cmd+K), panel de atajos y el comando que enciende cada módulo pesado. |
@@ -47,17 +49,17 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `papelera.js` | Bajo demanda: historial de borrados de 30 días con restauración; se pide al primer borrado o al abrir la papelera. |
 | `salud.js` | Bajo demanda: salud de la biblioteca y duplicados; se pide al pulsar sus botones o desde la paleta. |
 | `ayudante.js` | Bajo demanda: protocolo con el ayudante nativo; se pide junto con `importacion.js`. |
-| `importacion.js` | Bajo demanda: importar de otros navegadores (estado, detección automática y explorador); se pide al usar la sección Other Browsers, la paleta o el importador de Chrome. Los textos de más de 512 KB se parsean en `importacion-worker.js`; si no hay Worker o falla, se parsean en el hilo principal. |
-| `importacion-worker.js` | Web Worker de importación: carga `bookmarks-import.js` con `importScripts` y devuelve `{ arbol, formato }` para textos grandes. La CSP permite `worker-src 'self'`. |
+| `importacion.js` | Bajo demanda: importar de otros navegadores (estado, detección automática y explorador); se pide al usar la sección Other Browsers, la paleta o el importador de Chrome, después de `bookmarks-import.js`. Los textos de más de 512 KB se parsean en `importacion-worker.js`; si no hay Worker o falla, se parsean en el hilo principal. |
+| `importacion-worker.js` | Web Worker de importación: carga `comun.js` y `bookmarks-import.js` con `importScripts` y devuelve `{ arbol, formato }` para textos grandes. La CSP permite `worker-src 'self'`. |
 | `enlaces.js` | Bajo demanda: motor de comprobación de enlaces y su explorador; se pide al pulsar Check links/Clear, tocar la sección Broken Links, abrir Salud o buscar con operadores. |
 | `popup.html` / `popup.js` | Popup del icono («Save this page»): título editable y carpeta destino recordada. |
-| `bookmarks-import.js` | Módulo puro: parsers de marcadores (HTML, JSON de Chromium, JSON de Firefox), detección de perfiles, normalización de URLs y deduplicación. Sin DOM ni API de Chrome. |
-| `link-check.js` | Módulo puro: reúne los enlaces del árbol de Chrome, traduce la respuesta del servidor a una severidad honesta, agrupa los problemas y lanza la cola de comprobación. Sin DOM ni `fetch` (la red se pasa por parámetros). Incluye `esDominioLocal`, `leerTextoConTope` y el cálculo de orígenes de red (`origenDeRed`/`origenesDeRed`) para que el bootstrap pueda pedir el permiso en el gesto del clic. |
-| `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `bookmarks-import.js`). |
+| `bookmarks-import.js` | Bajo demanda, módulo puro: parsers de marcadores (HTML, JSON de Chromium, JSON de Firefox), detección de perfiles, normalización de rutas, descompresión LZ4, topes de árbol y deduplicación. Usa `normalizarUrl`/`limpiarTexto`/`atributo` de `comun.js`; se pide con el ayudante, la importación o el Worker. Sin DOM ni API de Chrome. |
+| `link-check.js` | Bajo demanda, módulo puro: reúne los enlaces del árbol de Chrome, traduce la respuesta del servidor a una severidad honesta, agrupa los problemas y lanza la cola de comprobación. Usa `esDominioLocal`, `leerTextoConTope` y la clave de copia de `comun.js`; se pide antes que `enlaces.js` o desde la salud. Sin DOM ni `fetch` (la red se pasa por parámetros). |
+| `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `comun.js`, no carga los parsers). |
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
 | `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local y smoke real con la extensión cargada. |
-| `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing) y análisis informativo de código/CSS sin uso. |
+| `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing; `--sintetico 2000` siembra un perfil grande por la API de bookmarks) y análisis informativo de código/CSS sin uso. |
 | `scripts/smoke-local.ps1` / `scripts/smoke-extension.js` | Smoke `file://` sin extensión y smoke real con `--load-extension` por CDP (Chrome for Testing). |
 | `scripts/instalar-chrome-for-testing.ps1` | Descarga Chrome for Testing (el Chrome estable bloquea `--load-extension` desde la 137). |
 | `scripts/empaquetar.ps1` | Genera el zip de `dist/` (incluye `importacion-worker.js`; deja fuera tests y herramientas). |
@@ -1167,6 +1169,7 @@ reproducibles viven en `scripts/` pero no entran en el paquete distribuido.
 | P22 | `app.js` (268,2 KB, 7.991 líneas) llevaba en el camino crítico el estado y la UI de tema/apariencia, las cuentas de Google y la gestión de extensiones (~1.850 líneas). | Esos bloques viven en `tema.js` (13,5 KB), `apariencia.js` (18,4 KB), `cuentas.js` (14,4 KB) y `extensiones.js` (21,5 KB). El núcleo conserva los helpers compartidos (permisos, `abrirEnChrome`) y los bootstraps. `tema.js` y `cuentas.js` entran en idle; `apariencia.js` (el panel) y `extensiones.js`, bajo demanda. | `app.js`: **268,2 KB → 208,7 KB** (−59,5 KB, −22,2 %; −1.865 líneas); cabeza: **357,6 → 298,0 KB**; idle: 42,7 → 71,6 KB; bajo demanda: 192,7 → 232,5 KB |
 | P23 | Al diferir tema/panel, el botón de Apariencia, el interruptor de la cabecera, el avatar de Google y los comandos de la paleta podían usarse antes de que su módulo cargara. | Bootstraps por gesto: Apariencia y la paleta encadenan `tema.js` → `apariencia.js`; el interruptor guarda el modo elegido y se aplica al llegar `tema.js`; el avatar reenvía el clic tras `cuentas.js`; Extensiones atiende refrescar, la tienda y `chrome://extensions` en el primer clic; `cargarModuloAjustes` encadena `tema.js`. | Ningún gesto perdido; los módulos siguen sin pedirse en el arranque |
 | P24 | No había forma reproducible de medir la carga real ni de validar la extensión cargada (Chrome estable bloquea `--load-extension`). | `scripts/smoke-extension.js` carga la extensión real en Chrome for Testing por CDP y `scripts/medir.js` publica la mediana de 3 rondas (tiempos, heap, nodos, fin de cada script). Decisión medida: `cuentas.js` (14,8 KB) sigue en idle porque el avatar debe funcionar sin gesto previo y solo suma ~0,8 ms de red; no se parte `cargarTodo`. | Chrome for Testing 159 headless (mediana de 3 rondas): FCP **48 ms** (rango 24–80), DOMContentLoaded **16,3 ms**, load **17,6 ms**, 486 nodos, heap **1,85 MB** tras idle; los 5 ligeros terminan hacia **28 ms** y ningún pesado se carga |
+| P25 | Cada pestaña nueva cargaba `link-check.js` (37,8 KB), `bookmarks-import.js` (22,0 KB) y la exportación de `utilidades.js` aunque no se usaran; cada tarjeta de marcador registraba ~9 listeners propios (hasta 12 en `chrome://`), 900–1.200 por página de 100; y el divisor/pomodoro gastaban frames y ticks de más. | `comun.js` (12,2 KB) reúne los helpers de uso inmediato; `link-check.js`, `bookmarks-import.js` y `herramientas.js` se piden en cadena al primer uso (con reintento si fallan); el service worker y el popup solo cargan `comun.js`. La rejilla usa delegación (8 oyentes una vez; 0 por tarjeta). El divisor va con rAF (flush al soltar), el scroll es pasivo, el Pomodoro alinea el tick al segundo y se pausa oculto, y `cederHilo()` usa `scheduler.yield`/`MessageChannel`. | JS crítico: **306,4 → 262,2 KB (-44,2 KB, -14,4 %)**. Perfil sintético de 2.000 marcadores (Chrome for Testing, 3 rondas): DCL 18,4 ms, load 19,6 ms, FCP 40 ms; abrir carpeta de 100 marcadores 12,7 ms (1.326 nodos DOM); índice local 1,1 ms y búsqueda de 2 tokens 1,6 ms; heap 6,2 MB. Worker/importación y smoke real validan la cadena diferida |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1688,6 +1691,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\verificar.ps1
 # Medición reproducible (requiere Chrome for Testing y Node 22+).
 powershell -ExecutionPolicy Bypass -File .\scripts\instalar-chrome-for-testing.ps1
 node scripts\medir.js --rondas 3
+node scripts\medir.js --sintetico 2000 --rondas 3   # perfil sintético grande
 
 # Paquete para distribuir (dist\bookmarks-dashboard-v<VERSION>.zip).
 powershell -ExecutionPolicy Bypass -File .\scripts\empaquetar.ps1
@@ -1707,7 +1711,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **177 secciones y 2046 comprobaciones**, todas
+Al final imprime el total: hoy son **178 secciones y 2143 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1861,6 +1865,10 @@ reintroducir:
 | Importación grande en Web Worker con caída al hilo principal | Que un fichero de más de 512 KB congele la pestaña, que falte `worker-src 'self'` en la CSP o que el parser se duplique entre hilo y Worker. |
 | El feed RSS recién añadido se refresca una sola vez en el gesto | Que haya que pulsar Refresh tras añadir, que se repita el permiso fuera del gesto o que el refresco pida también los feeds LAN. |
 | Las herramientas de verificación y el paquete no se desincronizan | Que un `.js` nuevo de la raíz quede fuera de `empaquetar.ps1`, que `CHANGELOG.md` no coincida con el manifest o que falten los smokes en `verificar.ps1`. |
+| Los motores se piden en cadena y se reintentan si fallan | Que `enlaces.js` cargue sin `link-check.js`, que `importacion.js`/`ayudante.js` carguen sin `bookmarks-import.js`, que un fallo deje la cadena colgada o que un `<script>` roto no se vuelva a pedir en el siguiente uso. |
+| La rejilla delega sus eventos y las tarjetas no registran listeners | Que vuelvan ~9 listeners por tarjeta de marcador (900–1.200 por página), que un clic sin `target` rompa la delegación o que `M`/`Delete`/arrastrar/copiar dejen de funcionar. |
+| Divisor con rAF, scroll pasivo, Pomodoro alineado y `cederHilo` | Que un arrastre programe un frame por `pointermove`, que se pierda el último tramo al soltar, que el Pomodoro repinte 4 veces por segundo o que la salud/importación encadenen `setTimeout(0)` con el retardo de 4 ms. |
+| El banco sintético de `medir.js` siembra y resume el perfil grande | Que una optimización de render/búsqueda se valide solo con 2 tarjetas o que el perfil sintético no se pueda reproducir con `--sintetico N`. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

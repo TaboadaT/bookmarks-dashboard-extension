@@ -781,13 +781,14 @@
       Carga diferida: paleta.js, enfoque.js, captura.js, tema.js y cuentas.js se
       piden en idle (los ligeros que se usan sin gesto previo; además ajustes.js
       si Sync está activo). apariencia.js (el panel), ajustes.js, papelera.js,
-      salud.js, ayudante.js, importacion.js, enlaces.js y extensiones.js se piden
-      al primer uso real desde app.js (programarCargaDiferida y los bootstrap de
-      cada sección). theme-init va en el <head> porque debe correr antes del
-      primer pintado.
+      salud.js, ayudante.js, importacion.js, enlaces.js, extensiones.js,
+      herramientas.js (exportar), link-check.js (motor de enlaces) y
+      bookmarks-import.js (parsers) se piden al primer uso real desde app.js
+      (programarCargaDiferida y los bootstrap de cada sección). theme-init va en
+      el <head> porque debe correr antes del primer pintado; comun.js reúne los
+      helpers mínimos que necesitan app.js, el popup y el service worker.
     -->
-    <script src="bookmarks-import.js"></script>
-    <script src="link-check.js"></script>
+    <script src="comun.js"></script>
     <script src="deshacer.js"></script>
     <script src="utilidades.js"></script>
     <script src="app.js"></script>

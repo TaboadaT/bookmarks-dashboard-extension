@@ -4,6 +4,48 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.48.0] - 2026-12-28
+
+### Añadido
+- `comun.js` (12,2 KB): helpers mínimos compartidos en cabeza (`normalizarUrl`,
+  `urlImportable`, `limpiarTexto`, `atributo`, `esDominioLocal`,
+  `leerTextoConTope`, `origenDeRed`/`origenesDeRed` y
+  `CLAVE_ALMACEN_COMPROBACION`), usados por app.js, el service worker, el popup,
+  enfoque.js y el Worker.
+- `herramientas.js` (7,9 KB): exportación CSV/Markdown/HTML/JSON e `initExportar`,
+  diferida hasta abrir el menú de exportar o lanzarla desde la paleta.
+- Banco sintético en `scripts/medir.js`: `--sintetico 2000` siembra un perfil
+  real por la API de bookmarks (carpetas de 100 marcadores) y mide carga
+  inicial, apertura de carpeta, árbol, índice, búsqueda, heap y métricas de
+  `Performance`.
+- Prueba 181: motores diferidos y reintentos, delegación de la rejilla, rAF del
+  divisor, scroll pasivo, Pomodoro alineado/oculto, `cederHilo` y banco
+  sintético.
+
+### Cambiado
+- `link-check.js` (30,5 KB) y `bookmarks-import.js` (18,2 KB) salen de
+  `index.html`: se piden en cadena (`link-check.js` antes de `enlaces.js`;
+  `bookmarks-import.js` antes de `ayudante.js`/`importacion.js`) con el mismo
+  reintento ante fallo que el resto de módulos. El service worker y el popup
+  solo cargan `comun.js`.
+- La rejilla principal delega clic, auxclick, teclado y arrastre en
+  `#main-content-grid` (8 oyentes una vez; 0 por tarjeta), en vez de registrar
+  ~9 listeners y closures por tarjeta de marcador (900–1.200 por página de 100).
+- Divisor de paneles con `requestAnimationFrame` (un reparto por frame y flush
+  del último tramo al soltar); oyente de `scroll` pasivo.
+- Pomodoro: tick alineado al cambio de segundo con `setTimeout` (sin
+  `setInterval` de 250 ms), sin ticks con `document.hidden` y puesta al día al
+  volver.
+- `cederHilo()` en utilidades.js: `scheduler.yield()` o `MessageChannel` (con
+  reserva `setTimeout(0)`) para ceder el hilo en importación y salud sin el
+  retardo mínimo de 4 ms.
+- Medido: JS crítico **306,4 → 262,2 KB (-44,2 KB, -14,4 %)**. Perfil sintético
+  de 2.000 marcadores (Chrome for Testing, 3 rondas): DCL 18,4 ms, load 19,6 ms,
+  FCP 40 ms; abrir una carpeta de 100 marcadores 12,7 ms (1.326 nodos DOM);
+  índice local 1,1 ms; búsqueda local de 2 tokens 1,6 ms; heap 6,2 MB.
+- README actualizado con archivos, banco sintético, decisiones y tabla de
+  regresiones.
+
 ## [1.47.0] - 2026-12-28
 
 ### Añadido

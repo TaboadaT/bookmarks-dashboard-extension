@@ -37,8 +37,6 @@ const COMPROBACION_CONCURRENCIA = 6;
 /* Cuánto se espera la respuesta de un enlace concreto. */
 const COMPROBACION_TEMPORIZADOR_MS = 12000;
 
-/* Techo del cuerpo que se lee para la heurística de página de error. */
-const COMPROBACION_TOPE_TEXTO = 200000;
 
 /*
  * Techo de los textos explicativos (`Now at …`, el título de una página de
@@ -50,15 +48,6 @@ const COMPROBACION_TOPE_DETALLE = 200;
 
 /* Cuánto se busca el `<title>` dentro del cuerpo (los títulos reales son cortos). */
 const COMPROBACION_TOPE_BUSQUEDA_TITULO = 4096;
-
-/*
- * Clave de localStorage donde se guardan los problemas detectados. Vive aquí
- * (script en cabeza, siempre cargado) porque la usan dos módulos diferidos
- * por separado —enlaces.js la lee al guardar/restaurar y importacion.js al
- * buscar muertos conocidos— y ninguno puede depender de que el otro haya
- * cargado antes.
- */
-const CLAVE_ALMACEN_COMPROBACION = 'enlacesComprobados';
 
 /* Severidades: lo que la interfaz agrupa y lo que se puede borrar. */
 const SEVERIDAD_SANO = 'sano';
@@ -165,133 +154,6 @@ function esEnlaceComprobable(url) {
   }
 }
 
-/** localhost y direcciones privadas: el servidor puede existir en la LAN. */
-function esDominioLocal(dominio) {
-  /*
-   * Se quitan los puntos finales del nombre: `localhost.` y `nas.local.` son
-   * el mismo host que sin punto (el punto es la raíz DNS) y antes se colaban
-   * como dominios públicos. `new URL('http://localhost./').hostname` devuelve
-   * `localhost.` tal cual.
-   */
-  const host = String(dominio || '')
-    .toLowerCase()
-    .replace(/\.+$/, '');
-  if (!host) return false;
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
-
-  /*
-   * IPv6 tal y como lo devuelve URL.hostname: con corchetes.
-   *   - ::1 y :: son el bucle y el comodín locales;
-   *   - fc00::/7 es ULA (la "red de casa" IPv6);
-   *   - fe80::/10 es link-local;
-   *   - ::ffff:192.168.1.1 (y su forma comprimida ::ffff:c0a8:101) es una
-   *     IPv4 privada mapeada.
-   * Antes sólo se miraba ::1, así que un enlace a [fd00::1] se trataba como
-   * web pública y se le leía el HTML.
-   */
-  if (/^\[.*\]$/.test(host)) {
-    const ip = host.slice(1, -1);
-    if (ip === '::1' || ip === '::') return true;
-    if (/^f[cd][0-9a-f]{2}:/.test(ip)) return true;
-    if (/^fe[89ab][0-9a-f]:/.test(ip)) return true;
-    if (/^::ffff:/.test(ip)) {
-      const v4 = ip.slice('::ffff:'.length);
-      if (/^[0-9.]+$/.test(v4)) return esDominioLocal(v4);
-      const m = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v4);
-      if (m) {
-        const alto = parseInt(m[1], 16);
-        const bajo = parseInt(m[2], 16);
-        const cuad = [(alto >> 8) & 255, alto & 255, (bajo >> 8) & 255, bajo & 255];
-        return esDominioLocal(cuad.join('.'));
-      }
-    }
-    return false;
-  }
-
-  // IPv6 sin corchetes (algunos llamadores pasan el host a pelo).
-  if (host.indexOf(':') !== -1) {
-    if (host === '::1' || host === '::') return true;
-    if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;
-    if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
-    return false;
-  }
-
-  if (/^[0-9.]+$/.test(host)) {
-    /*
-     * 0.0.0.0, 10/8, 127/8, link-local, 192.168/16, CGNAT (100.64/10),
-     * 172.16/12 y el 198.18/15 de los bancos de pruebas.
-     */
-    return /^(0\.|10\.|127\.|169\.254\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|198\.(1[89])\.)/.test(host);
-  }
-
-  /*
-   * Los nombres ".local" son los que usan el mDNS de casa (nas.local,
-   * servidor.local) y los ".internal"/".lan"/".home" de algunas redes. Un
-   * equipo apagado deja el nombre sin resolver, que NO significa que el
-   * marcador esté roto.
-   */
-  if (/\.(local|internal|lan|home)$/.test(host)) return true;
-
-  return /^[a-z0-9-]+$/.test(host); // un nombre sin puntos: red de casa
-}
-
-/**
- * Lee el cuerpo de una respuesta con tope de bytes: una página o un feed
- * desbocado no puede comerse la memoria entera de la pestaña. Con
- * `body.getReader` se corta al llegar al tope (y se cancela el resto); sin
- * él, se recorta el texto completo. Compartida por el comprobador de enlaces
- * y el lector de RSS.
- */
-async function leerTextoConTope(respuesta, topeBytes) {
-  const max = Math.max(1024, Number(topeBytes) || 1024 * 1024);
-  try {
-    if (
-      respuesta &&
-      respuesta.body &&
-      typeof respuesta.body.getReader === 'function' &&
-      typeof TextDecoder === 'function'
-    ) {
-      const lector = respuesta.body.getReader();
-      const decodificador = new TextDecoder();
-      let texto = '';
-      let total = 0;
-      while (total < max) {
-        const paso = await lector.read();
-        if (!paso || paso.done) break;
-        total += paso.value ? paso.value.length : 0;
-        texto += decodificador.decode(paso.value, { stream: true });
-      }
-      try {
-        await lector.cancel();
-      } catch (_) {
-        // Ya terminada o cortada: no pasa nada.
-      }
-      return texto.slice(0, max);
-    }
-  } catch (_) {
-    // Se cae al camino entero recortado.
-  }
-  /*
-   * Sin streams (Chrome 105 ya los tiene): única vía de reserva. Si el
-   * servidor declara un content-length mayor que el tope, ni se pide el
-   * cuerpo; si no lo declara, se lee y se recorta (no hay otra forma sin
-   * getReader).
-   */
-  let declarado = 0;
-  try {
-    const cabeceras = respuesta && respuesta.headers;
-    if (cabeceras && typeof cabeceras.get === 'function') {
-      declarado = Number(cabeceras.get('content-length')) || 0;
-    }
-  } catch (_) {
-    declarado = 0;
-  }
-  if (declarado > max) return '';
-
-  const completo =
-    respuesta && typeof respuesta.text === 'function' ? await respuesta.text() : '';
-  return String(completo || '').slice(0, max);
-}
 
 /** Clave para no pedir la misma URL dos veces al comprobar. */
 function claveDeComprobacion(url) {
@@ -1009,62 +871,3 @@ async function comprobarEnlaces(enlaces, opciones = {}) {
   return { resultados, cancelado, unidades: trabajos.length };
 }
 
-/* ------------------------------------------- Orígenes de red (permiso opcional) */
-
-/*
- * Viven aquí (link-check.js va en cabeza) y no en enlaces.js: el bootstrap de
- * app.js calcula los orígenes dentro del gesto del clic para pedir el permiso
- * de red aunque enlaces.js todavía no haya cargado. Usan en tiempo de
- * ejecución `estado.urlsChromeCrudas` (app.js) y `esDominioLocal` (este mismo
- * fichero).
- */
-
-/** Origen que hace falta para poder pedir una URL cualquiera. */
-function origenDeRed() {
-  const manifiesto = chrome.runtime.getManifest();
-  const opcional = (manifiesto && manifiesto.optional_host_permissions) || [];
-  return opcional.length > 0 ? opcional[0] : '<all_urls>';
-}
-
-/* Más hosts que esto en un solo diálogo es peor que pedir el comodín. */
-const RED_MAX_ORIGENES = 20;
-
-/**
- * Orígenes concretos de los marcadores guardados, para pedir lo justo.
- *
- * El comodín de todos los sitios concede acceso a TODAS las webs. Con una
- * biblioteca normal basta con los hosts que el usuario ya tiene: se pide
- * `https://host/*` (y `http://` si el marcador es http). Si hay demasiados
- * orígenes, o el árbol aún no está cargado, se cae al comodín: un diálogo con
- * 50 hosts es peor que uno solo.
- */
-function origenesDeRed() {
-  const origenes = new Set();
-  const urls = estado.urlsChromeCrudas || [];
-  for (const url of urls) {
-    try {
-      const u = new URL(String(url));
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
-      /*
-       * Un host local no se comprueba (se marca `red-local`), así que tampoco
-       * hay por qué pedir permiso para él: el diálogo no debe nombrar la LAN.
-       */
-      if (typeof esDominioLocal === 'function' && esDominioLocal(u.hostname)) continue;
-      origenes.add(u.protocol + '//' + u.host + '/*');
-      if (origenes.size > RED_MAX_ORIGENES) return [origenDeRed()];
-    } catch (_) {
-      // URL rara: no aporta origen.
-    }
-  }
-  if (origenes.size === 0) {
-    /*
-     * Sin orígenes públicos puede ser que el árbol aún no haya cargado (no
-     * se sabe qué hará falta: comodín) o que la biblioteca ya esté cargada y
-     * no tenga ningún enlace que comprobar por red (solo locales, chrome://,
-     * javascript: o vacía): en ese caso no se pide permiso ninguno.
-     */
-    const arbolCargado = (estado.foldersList || []).length > 0;
-    return arbolCargado ? [] : [origenDeRed()];
-  }
-  return Array.from(origenes);
-}

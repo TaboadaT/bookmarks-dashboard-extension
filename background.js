@@ -14,15 +14,16 @@
 /* ---------------------------------------------------- Guardar desde el SW */
 
 /*
- * El normalizador canónico (normalizarUrl) vive en bookmarks-import.js, el
- * módulo puro que comparten el importador y el popup. El service worker lo
- * carga con importScripts para deduplicar EXACTAMENTE igual que ellos
+ * El normalizador canónico (normalizarUrl) vive en comun.js, el
+ * módulo mínimo que comparten el importador, el popup y la página. El service
+ * worker carga solo ese fichero (no los parsers de bookmarks-import.js) para
+ * deduplicar EXACTAMENTE igual que ellos
  * (incluidos los parámetros de seguimiento utm_*, fbclid…). Si no se puede
  * cargar (contextos de prueba sin importScripts), se usa un respaldo mínimo.
  */
 if (typeof importScripts === 'function') {
   try {
-    importScripts('bookmarks-import.js');
+    importScripts('comun.js');
   } catch (_) {
     // Sin el módulo puro queda el respaldo de abajo (menos estricto).
   }

@@ -34,6 +34,8 @@ const APARIENCIA_JS = path.join(__dirname, '..', 'apariencia.js');
 const CUENTAS_JS = path.join(__dirname, '..', 'cuentas.js');
 const EXTENSIONES_JS = path.join(__dirname, '..', 'extensiones.js');
 const UTILIDADES_JS = path.join(__dirname, '..', 'utilidades.js');
+const COMUN_JS = path.join(__dirname, '..', 'comun.js');
+const HERRAMIENTAS_JS = path.join(__dirname, '..', 'herramientas.js');
 const IMPORT = path.join(__dirname, '..', 'bookmarks-import.js');
 const CHECK = path.join(__dirname, '..', 'link-check.js');
 const INDEX = path.join(__dirname, '..', 'index.html');
@@ -1453,13 +1455,14 @@ async function cargar(opciones = {}) {
   // El orden replica index.html: theme-init, bookmarks-import, link-check,
   // deshacer y por último app.js (los módulos puros no se referencian entre
   // sí al cargarse; app.js los usa en tiempo de ejecución).
-  vm.runInContext(fs.readFileSync(IMPORT, 'utf8'), ctx, { filename: 'bookmarks-import.js' });
-  vm.runInContext(fs.readFileSync(CHECK, 'utf8'), ctx, { filename: 'link-check.js' });
+  vm.runInContext(fs.readFileSync(COMUN_JS, 'utf8'), ctx, { filename: 'comun.js' });
   vm.runInContext(fs.readFileSync(DESHACER, 'utf8'), ctx, { filename: 'deshacer.js' });
   vm.runInContext(fs.readFileSync(UTILIDADES_JS, 'utf8'), ctx, { filename: 'utilidades.js' });
   // Los módulos diferidos se precargan salvo que la prueba quiera ejercitar
   // los bootstrap de carga diferida (sinDiferidos: ni papelera ni paleta…).
   if (!opciones.sinDiferidos) {
+    vm.runInContext(fs.readFileSync(IMPORT, 'utf8'), ctx, { filename: 'bookmarks-import.js' });
+    vm.runInContext(fs.readFileSync(CHECK, 'utf8'), ctx, { filename: 'link-check.js' });
     vm.runInContext(fs.readFileSync(PAPELERA_JS, 'utf8'), ctx, { filename: 'papelera.js' });
     vm.runInContext(fs.readFileSync(AYUDANTE_JS, 'utf8'), ctx, { filename: 'ayudante.js' });
     vm.runInContext(fs.readFileSync(AJUSTES_JS, 'utf8'), ctx, { filename: 'ajustes.js' });
@@ -1469,6 +1472,7 @@ async function cargar(opciones = {}) {
     vm.runInContext(fs.readFileSync(ENLACES_JS, 'utf8'), ctx, { filename: 'enlaces.js' });
     vm.runInContext(fs.readFileSync(ENFOQUE_JS, 'utf8'), ctx, { filename: 'enfoque.js' });
     vm.runInContext(fs.readFileSync(CAPTURA_JS, 'utf8'), ctx, { filename: 'captura.js' });
+    vm.runInContext(fs.readFileSync(HERRAMIENTAS_JS, 'utf8'), ctx, { filename: 'herramientas.js' });
     vm.runInContext(fs.readFileSync(TEMA_JS, 'utf8'), ctx, { filename: 'tema.js' });
     vm.runInContext(fs.readFileSync(APARIENCIA_JS, 'utf8'), ctx, { filename: 'apariencia.js' });
     vm.runInContext(fs.readFileSync(CUENTAS_JS, 'utf8'), ctx, { filename: 'cuentas.js' });
@@ -8672,13 +8676,13 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       .map((m) => m[1]);
     eq(
       scriptsIndex.join(','),
-      'theme-init.js,bookmarks-import.js,link-check.js,deshacer.js,utilidades.js,app.js',
+      'theme-init.js,comun.js,deshacer.js,utilidades.js,app.js',
       'los scripts inmediatos de index.html van en el orden esperado'
     );
 
     // Los diferidos no van como <script> fijo: los nombra el cargador de app.js.
     const fuenteApp139 = fs.readFileSync(APP, 'utf8');
-    for (const diferido of ['papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js', 'paleta.js', 'importacion.js', 'enlaces.js', 'enfoque.js', 'captura.js']) {
+    for (const diferido of ['papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js', 'paleta.js', 'importacion.js', 'enlaces.js', 'enfoque.js', 'captura.js', 'herramientas.js', 'link-check.js', 'bookmarks-import.js']) {
       ok(fuenteApp139.includes("'" + diferido + "'"),
         'app.js sabe cargar ' + diferido + ' en diferido');
       ok(!scriptsIndex.includes(diferido),
@@ -9287,12 +9291,33 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
   {
     // El mock no ejecuta <script src>: la prueba simula al navegador leyendo
     // el fichero en el contexto y disparando onload.
-    const simularCarga143 = (h, nombre, ruta) => {
-      const script = h.doc.querySelectorAll('script').find((s) => s.src === nombre);
-      ok(!!script, 'se inyecta el <script> de ' + nombre);
-      if (!script) return;
-      vm.runInContext(fs.readFileSync(ruta, 'utf8'), h.ctx, { filename: nombre });
-      if (typeof script.onload === 'function') script.onload();
+    const simularCarga143 = async (h, nombre, ruta) => {
+      const cargarUno = (n, r) => {
+        const script = h.doc.querySelectorAll('script').find((s) => s.src === n);
+        ok(!!script, 'se inyecta el <script> de ' + n);
+        if (!script) return false;
+        vm.runInContext(fs.readFileSync(r, 'utf8'), h.ctx, { filename: n });
+        if (typeof script.onload === 'function') script.onload();
+        return true;
+      };
+      // Dependencias que ahora se piden antes: bookmarks-import.js antes de
+      // ayudante/importación y link-check.js antes de enlaces.js.
+      if ((nombre === 'ayudante.js' || nombre === 'importacion.js') &&
+          vm.runInContext('typeof parseBookmarkConFormato', h.ctx) === 'undefined') {
+        if (h.doc.querySelectorAll('script').some((s) => s.src === 'bookmarks-import.js')) {
+          cargarUno('bookmarks-import.js', IMPORT);
+          await esperar(5);
+        }
+      }
+      if (nombre === 'enlaces.js' &&
+          vm.runInContext('typeof comprobarEnlaces', h.ctx) === 'undefined') {
+        if (h.doc.querySelectorAll('script').some((s) => s.src === 'link-check.js')) {
+          cargarUno('link-check.js', CHECK);
+          await esperar(5);
+        }
+      }
+      cargarUno(nombre, ruta);
+      return true;
     };
 
     // A) Ctrl+K sin paleta cargada: pide el módulo y la abre al llegar.
@@ -9306,7 +9331,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(30);
     ok(h143a.doc.getElementById('palette-modal').classList.contains('is-hidden'),
       'aún no abre: el módulo está en camino');
-    simularCarga143(h143a, 'paleta.js', PALETA_JS);
+    await simularCarga143(h143a, 'paleta.js', PALETA_JS);
     await esperar(40);
     ok(!h143a.doc.getElementById('palette-modal').classList.contains('is-hidden'),
       'al llegar paleta.js, la paleta se abre sola');
@@ -9322,9 +9347,9 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     h143b.doc.getElementById('import-scan').click();
     await esperar(30);
-    simularCarga143(h143b, 'ayudante.js', AYUDANTE_JS);
+    await simularCarga143(h143b, 'ayudante.js', AYUDANTE_JS);
     await esperar(30);
-    simularCarga143(h143b, 'importacion.js', IMPORTACION_JS);
+    await simularCarga143(h143b, 'importacion.js', IMPORTACION_JS);
     await esperar(120);
     const aviso143b = await leer(h143b.ctx, 'estadoImportacion.avisoEscaneo');
     ok(typeof aviso143b === 'string' && aviso143b.includes('one-time helper setup'),
@@ -9359,7 +9384,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     tarjeta143.focus();
     tarjeta143.dispatch('keydown', { key: 'Delete' });
     await esperar(30);
-    simularCarga143(h143c, 'papelera.js', PAPELERA_JS);
+    await simularCarga143(h143c, 'papelera.js', PAPELERA_JS);
     await esperar(120);
     ok(h143c.acciones.bookmarksRemovidos.length === 1,
       'el borrado se completa tras cargar la papelera');
@@ -9373,10 +9398,11 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     h143d.doc.getElementById('salud-scan').click();
     await esperar(30);
-    simularCarga143(h143d, 'salud.js', SALUD_JS);
+    await simularCarga143(h143d, 'salud.js', SALUD_JS);
     await esperar(60);
-    // Al abrir, la salud pide el motor de enlaces para contar problemas.
-    simularCarga143(h143d, 'enlaces.js', ENLACES_JS);
+    // Al abrir, la salud pide el motor de enlaces para contar problemas
+    // (primero link-check.js y después enlaces.js).
+    await simularCarga143(h143d, 'enlaces.js', ENLACES_JS);
     await esperar(150);
     ok(!h143d.doc.getElementById('salud-modal').classList.contains('is-hidden'),
       'al llegar salud.js, el panel se abre');
@@ -9384,12 +9410,24 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
 
   console.log('\n== 145. El motor de enlaces también llega al primer uso ==');
   {
-    const simular145 = (h, nombre, ruta) => {
-      const script = h.doc.querySelectorAll('script').find((s) => s.src === nombre);
-      ok(!!script, 'se inyecta el <script> de ' + nombre);
-      if (!script) return;
-      vm.runInContext(fs.readFileSync(ruta, 'utf8'), h.ctx, { filename: nombre });
-      if (typeof script.onload === 'function') script.onload();
+    const simular145 = async (h, nombre, ruta) => {
+      const cargarUno = (n, r) => {
+        const script = h.doc.querySelectorAll('script').find((s) => s.src === n);
+        ok(!!script, 'se inyecta el <script> de ' + n);
+        if (!script) return false;
+        vm.runInContext(fs.readFileSync(r, 'utf8'), h.ctx, { filename: n });
+        if (typeof script.onload === 'function') script.onload();
+        return true;
+      };
+      if (nombre === 'enlaces.js' &&
+          vm.runInContext('typeof comprobarEnlaces', h.ctx) === 'undefined') {
+        if (h.doc.querySelectorAll('script').some((s) => s.src === 'link-check.js')) {
+          cargarUno('link-check.js', CHECK);
+          await esperar(5);
+        }
+      }
+      cargarUno(nombre, ruta);
+      return true;
     };
 
     // A) Sin precargar: el motor no existe al arrancar; el botón lo pide y abre.
@@ -9404,7 +9442,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
 
     h145a.doc.getElementById('link-check-start').click();
     await esperar(30);
-    simular145(h145a, 'enlaces.js', ENLACES_JS);
+    await simular145(h145a, 'enlaces.js', ENLACES_JS);
     await esperar(120);
     eq(typeof (await leer(h145a.ctx, 'typeof initComprobacionEnlaces')), 'string',
       'el motor ya está');
@@ -9422,7 +9460,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await vm.runInContext('versionContenido++', h145b.ctx);
     await vm.runInContext('buscar("site:example.com")', h145b.ctx);
     await esperar(40);
-    simular145(h145b, 'enlaces.js', ENLACES_JS);
+    await simular145(h145b, 'enlaces.js', ENLACES_JS);
     await esperar(200);
     const ids145b = (await leer(h145b.ctx,
       'estado.resultados.map((r) => String(r.id)).join(",")')).split(',').filter(Boolean);
@@ -10057,20 +10095,20 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'y al importar entran también los enlaces de la subcarpeta Hijo');
   }
 
-  console.log('\n== 155. La clave de la copia de comprobación vive en link-check.js ==');
+  console.log('\n== 155. La clave de la copia de comprobación vive en comun.js ==');
   {
     /*
-     * La constante estaba al final de importacion.js (resto de la extracción
-     * del motor a enlaces.js): si enlaces.js cargaba sin importacion.js, la
-     * copia guardada se perdía en silencio (ReferenceError tragado por el
-     * try/catch). link-check.js va en cabeza siempre: ahí es su casa.
+     * La constante vivía en link-check.js (script en cabeza); al pasar el
+     * motor a diferido, se movió a comun.js (también en cabeza) porque la usan
+     * importacion.js y enlaces.js sin que ninguno cargue el otro.
      */
     const contar155 = (rel) => {
       const texto = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
       return (texto.match(/const CLAVE_ALMACEN_COMPROBACION\s*=/g) || []).length;
     };
-    eq(contar155('link-check.js'), 1, 'la constante se define una vez, en link-check.js');
-    eq(contar155('importacion.js'), 0, 'y ya no queda extraviada al final de importacion.js');
+    eq(contar155('comun.js'), 1, 'la constante se define una vez, en comun.js');
+    eq(contar155('link-check.js'), 0, 'y ya no está en link-check.js (ahora diferido)');
+    eq(contar155('importacion.js'), 0, 'ni extraviada en importacion.js');
     eq(contar155('enlaces.js'), 0, 'ni duplicada en enlaces.js');
   }
 
@@ -10667,6 +10705,11 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     eq(await leer(h167a.ctx, 'typeof obtenerArbolDeMarcadores'), 'function',
       'obtenerArbolDeMarcadores está en el núcleo aunque enlaces.js no haya cargado');
+    h167a.doc.getElementById('exportar-btn').click();
+    ok(!!scriptDe167(h167a, 'herramientas.js'),
+      'el menú de exportar pide herramientas.js en diferido (sin enlaces.js)');
+    simularCarga167(h167a, 'herramientas.js', HERRAMIENTAS_JS);
+    await esperar(40);
     const filas167a = await leer(h167a.ctx, 'datosParaExportar()');
     ok(Array.isArray(filas167a) && filas167a.some((f) => f.url === 'https://a.example.com/1'),
       'y exportar desde la raíz obtiene las filas sin ReferenceError');
@@ -10727,8 +10770,12 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(30);
     simularCarga167(h167d, 'salud.js', SALUD_JS);
     await esperar(50);
+    const scriptLink167 = scriptDe167(h167d, 'link-check.js');
+    ok(!!scriptLink167, 'la salud pide primero link-check.js (motor) para contar problemas');
+    if (scriptLink167) simularCarga167(h167d, 'link-check.js', CHECK);
+    await esperar(20);
     const scriptEnlaces167 = scriptDe167(h167d, 'enlaces.js');
-    ok(!!scriptEnlaces167, 'la salud pide enlaces.js para contar problemas');
+    ok(!!scriptEnlaces167, 'al llegar el motor pide enlaces.js');
     if (scriptEnlaces167 && typeof scriptEnlaces167.onerror === 'function') {
       scriptEnlaces167.onerror();
     }
@@ -11516,8 +11563,11 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
        !scriptsDe172(h172a).includes('ayudante.js') &&
        !scriptsDe172(h172a).includes('importacion.js') &&
        !scriptsDe172(h172a).includes('enlaces.js') &&
-       !scriptsDe172(h172a).includes('extensiones.js'),
-      'los módulos pesados (panel de Apariencia, ajustes y secciones) no se piden en idle');
+       !scriptsDe172(h172a).includes('extensiones.js') &&
+       !scriptsDe172(h172a).includes('herramientas.js') &&
+       !scriptsDe172(h172a).includes('link-check.js') &&
+       !scriptsDe172(h172a).includes('bookmarks-import.js'),
+      'los módulos pesados y los motores/parsers/herramientas no se piden en idle');
 
     // B) Con Sync activo (permiso storage concedido) también entra ajustes.js.
     const h172b = await cargar({
@@ -11626,7 +11676,13 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     h172f.doc.getElementById('panel-enlaces').dispatch('pointerdown', {});
     await esperar(20);
-    ok(scriptsDe172(h172f).includes('enlaces.js'), 'tocar Broken Links pide enlaces.js');
+    ok(scriptsDe172(h172f).includes('link-check.js'),
+      'tocar Broken Links pide primero link-check.js');
+    ok(!scriptsDe172(h172f).includes('enlaces.js'), 'y todavía no enlaces.js');
+    simularCarga172(h172f, 'link-check.js', CHECK);
+    await esperar(20);
+    ok(scriptsDe172(h172f).includes('enlaces.js'),
+      'al llegar link-check.js se pide enlaces.js');
     eq(h172f.acciones.permisosRed.length, 0, 'sin pedir permiso de red todavía');
 
     // G) Check links pide el permiso en el gesto, antes de cargar el módulo.
@@ -11635,9 +11691,11 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await vm.runInContext('init()', h172g.ctx);
     await esperar(40);
     eq(await leer(h172g.ctx, 'typeof origenesDeRed'), 'function',
-      'origenesDeRed vive en el núcleo (link-check.js)');
+      'origenesDeRed vive en el núcleo (comun.js) sin cargar link-check.js');
     ok(!fs.readFileSync(ENLACES_JS, 'utf8').includes('function origenesDeRed'),
       'enlaces.js ya no lo duplica');
+    ok(!fs.readFileSync(CHECK, 'utf8').includes('function origenesDeRed'),
+      'link-check.js tampoco: se movió a comun.js para no cargarlo en el gesto');
     h172g.doc.getElementById('link-check-start').click();
     eq(h172g.acciones.permisosRed.length, 1,
       'el permiso de red sale de forma síncrona en el clic, antes de cargar enlaces.js');
@@ -11646,7 +11704,9 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
        h172g.acciones.permisosRed[0].every((o) => /^https?:\/\/[^*]+\/\*$/.test(o)),
       'y pide los orígenes concretos del árbol, no el comodín: ' +
       JSON.stringify(h172g.acciones.permisosRed[0]));
-    ok(simularCarga172(h172g, 'enlaces.js', ENLACES_JS), 'se inyecta enlaces.js');
+    ok(simularCarga172(h172g, 'link-check.js', CHECK), 'se inyecta link-check.js');
+    await esperar(20);
+    ok(simularCarga172(h172g, 'enlaces.js', ENLACES_JS), 'y después enlaces.js');
     await esperar(200);
     eq(h172g.acciones.permisosRed.length, 1,
       'al llegar el módulo no se vuelve a pedir permiso fuera del gesto');
@@ -11662,6 +11722,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     h172h.doc.getElementById('link-check-start').click();
     eq(h172h.acciones.permisosRed.length, 1, 'denegado: la petición también sale en el gesto');
+    simularCarga172(h172h, 'link-check.js', CHECK);
+    await esperar(20);
     simularCarga172(h172h, 'enlaces.js', ENLACES_JS);
     await esperar(120);
     eq(h172h.acciones.permisosRed.length, 1, 'al llegar el módulo no se pide otra vez');
@@ -11675,7 +11737,10 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await vm.runInContext('init()', h172i.ctx);
     await esperar(40);
     h172i.doc.getElementById('link-refresh').click();
-    ok(scriptsDe172(h172i).includes('enlaces.js'), 'Clear results pide enlaces.js');
+    ok(scriptsDe172(h172i).includes('link-check.js'), 'Clear results pide primero link-check.js');
+    simularCarga172(h172i, 'link-check.js', CHECK);
+    await esperar(20);
+    ok(scriptsDe172(h172i).includes('enlaces.js'), 'y después enlaces.js');
     eq(h172i.acciones.permisosRed.length, 0, 'sin pedir permiso de red');
 
     // J) El importador de Chrome se atiende en el primer clic.
@@ -11684,7 +11749,12 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await vm.runInContext('init()', h172j.ctx);
     await esperar(40);
     h172j.doc.getElementById('import-chrome').click();
-    ok(scriptsDe172(h172j).includes('importacion.js'), "Chrome's importer pide importacion.js");
+    ok(scriptsDe172(h172j).includes('bookmarks-import.js'),
+      "Chrome's importer pide primero bookmarks-import.js (parsers)");
+    ok(!scriptsDe172(h172j).includes('importacion.js'), 'y todavía no importacion.js');
+    simularCarga172(h172j, 'bookmarks-import.js', IMPORT);
+    await esperar(20);
+    ok(scriptsDe172(h172j).includes('importacion.js'), 'al llegar el parser pide importacion.js');
     simularCarga172(h172j, 'importacion.js', IMPORTACION_JS);
     await esperar(40);
     ok(h172j.tabsCreadas.some((t) => t.url === 'chrome://settings/importData'),
@@ -11697,8 +11767,14 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     await esperar(40);
     h172k.doc.getElementById('import-deteccion').dispatch('pointerdown', {});
     await esperar(20);
+    ok(scriptsDe172(h172k).includes('bookmarks-import.js'),
+      'el primer gesto en Other Browsers pide primero los parsers (bookmarks-import.js)');
+    ok(!scriptsDe172(h172k).includes('ayudante.js'),
+      'y todavía no ayudante.js');
+    simularCarga172(h172k, 'bookmarks-import.js', IMPORT);
+    await esperar(20);
     ok(scriptsDe172(h172k).includes('ayudante.js'),
-      'el primer gesto en Other Browsers pide ayudante.js');
+      'al llegar el parser se pide ayudante.js');
     ok(!scriptsDe172(h172k).includes('importacion.js'), 'primero el ayudante; importación va detrás');
     simularCarga172(h172k, 'ayudante.js', AYUDANTE_JS);
     await esperar(20);
@@ -13008,6 +13084,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const smokeExt179 = leer179(path.join('scripts', 'smoke-extension.js'));
     ok(smokeExt179.includes("'--load-extension='") && smokeExt179.includes('service_worker'),
       'smoke-extension.js carga la extensión de verdad en Chrome for Testing');
+    ok(smokeExt179.includes('herramientas.js') && smokeExt179.includes('link-check.js'),
+      'y prueba la carga en diferido real de herramientas y del motor de enlaces');
     ok(smokeExt179.includes("manif.content_security_policy") &&
        /worker-src 'self'/.test(smokeExt179),
       'y comprueba la CSP real del manifest (sin copiar la cadena entera)');
@@ -13086,6 +13164,288 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const html180 = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     ok(/id="copiar-live"[^>]*role="status"[^>]*aria-live="polite"|id="copiar-live"[^>]*aria-live="polite"/.test(html180),
       '#copiar-live anuncia por lector de pantalla (role=status, aria-live=polite)');
+  }
+
+  console.log('\n== 181. Rendimiento: JS crítico, motores diferidos, delegación y microoptimizaciones ==');
+  {
+    const raiz181 = path.join(__dirname, '..');
+    const leerArchivo181 = (rel) => fs.readFileSync(path.join(raiz181, rel), 'utf8');
+
+    // A) Reparto de ficheros: helpers mínimos en comun.js y motores fuera de cabeza.
+    const comunSrc181 = leerArchivo181('comun.js');
+    for (const fn of ['normalizarUrl', 'urlImportable', 'limpiarTexto', 'atributo',
+      'esDominioLocal', 'leerTextoConTope', 'origenDeRed', 'origenesDeRed']) {
+      ok(new RegExp('function ' + fn + '\\s*\\(').test(comunSrc181),
+        'comun.js define ' + fn);
+    }
+    ok(!/function\s+(parseBookmarkConFormato|parseCromiumBookmarks|parseFirefoxBackup)\b/.test(comunSrc181),
+      'comun.js no arrastra los parsers de bookmarks-import.js');
+    ok(!/function\s+(comprobarEnlaces|clasificarRespuesta|puntoDeVerificacion)\b/.test(comunSrc181),
+      'comun.js no arrastra el motor de link-check.js');
+    ok(!/function\s+(normalizarUrl|urlImportable|limpiarTexto|atributo)\s*\(/.test(leerArchivo181('bookmarks-import.js')),
+      'bookmarks-import.js ya no duplica los helpers de comun.js');
+    ok(!/function\s+(esDominioLocal|leerTextoConTope|origenDeRed|origenesDeRed)\s*\(/.test(leerArchivo181('link-check.js')),
+      'link-check.js ya no duplica los helpers de comun.js');
+    ok(/function\s+datosParaExportar\s*\(/.test(leerArchivo181('herramientas.js')) &&
+       !/function\s+datosParaExportar\s*\(/.test(leerArchivo181('utilidades.js')),
+      'la exportación (herramientas.js) sale de utilidades.js');
+    ok(/function\s+cederHilo\s*\(/.test(leerArchivo181('utilidades.js')),
+      'cederHilo vive en el núcleo (utilidades.js)');
+    const htmlIndex181 = leerArchivo181('index.html');
+    ok(/<script src="comun\.js"><\/script>/.test(htmlIndex181) &&
+       !/<script src="(bookmarks-import|link-check|herramientas)\.js"><\/script>/.test(htmlIndex181),
+      'index.html solo carga comun.js en cabeza (ni parsers, ni motor, ni herramientas)');
+    ok(/<script src="comun\.js"><\/script>/.test(leerArchivo181('popup.html')) &&
+       !/<script src="bookmarks-import\.js"><\/script>/.test(leerArchivo181('popup.html')),
+      'popup.html carga comun.js (no el parser completo)');
+    ok(/importScripts\('comun\.js'\)/.test(leerArchivo181('background.js')) &&
+       !/importScripts\('bookmarks-import\.js'\)/.test(leerArchivo181('background.js')),
+      'el service worker solo importa comun.js (no los parsers)');
+    const worker181 = leerArchivo181('importacion-worker.js');
+    ok(worker181.indexOf("importScripts('comun.js')") !== -1 &&
+       worker181.indexOf("importScripts('bookmarks-import.js')") > worker181.indexOf("importScripts('comun.js')"),
+      'el Worker importa comun.js antes que bookmarks-import.js');
+    const archivosCriticos181 = ['theme-init.js', 'comun.js', 'deshacer.js', 'utilidades.js', 'app.js'];
+    const bytesCriticos181 = archivosCriticos181.reduce(
+      (suma, f) => suma + fs.statSync(path.join(raiz181, f)).size, 0);
+    ok(bytesCriticos181 < 270 * 1024,
+      'el JS estático baja de 270 KB (' + (bytesCriticos181 / 1024).toFixed(1) + ' KB; antes ~306 KB)');
+
+    const script181 = (h, nombre) =>
+      h.doc.querySelectorAll('script').find((s) => s.src === nombre) || null;
+    const cargarScript181 = (h, nombre, ruta) => {
+      const s = script181(h, nombre);
+      if (!s) return false;
+      vm.runInContext(fs.readFileSync(ruta, 'utf8'), h.ctx, { filename: nombre });
+      if (typeof s.onload === 'function') s.onload();
+      return true;
+    };
+
+    // B) Si link-check.js falla, enlaces.js no se pide; el siguiente clic reintenta.
+    const h181a = await cargar({ sinDiferidos: true });
+    h181a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h181a.ctx);
+    await esperar(40);
+    h181a.doc.getElementById('link-refresh').click();
+    await esperar(10);
+    const primerLink181 = script181(h181a, 'link-check.js');
+    ok(!!primerLink181, 'el primer uso del motor pide link-check.js');
+    ok(!script181(h181a, 'enlaces.js'), 'y no enlaces.js hasta que el motor cargue');
+    primerLink181.onerror();
+    await esperar(20);
+    ok(!script181(h181a, 'link-check.js'), 'al fallar se retira el <script> roto');
+    ok(!script181(h181a, 'enlaces.js'), 'si link-check.js falla, enlaces.js ni se pide');
+    h181a.doc.getElementById('link-refresh').click();
+    await esperar(10);
+    ok(!!script181(h181a, 'link-check.js') && script181(h181a, 'link-check.js') !== primerLink181,
+      'el siguiente uso reintenta link-check.js con un <script> nuevo');
+    ok(cargarScript181(h181a, 'link-check.js', CHECK), 'carga link-check.js');
+    await esperar(20);
+    ok(!!script181(h181a, 'enlaces.js'), 'al cargar link-check.js se pide enlaces.js');
+    ok(cargarScript181(h181a, 'enlaces.js', ENLACES_JS), 'carga enlaces.js');
+    await esperar(30);
+    eq(await leer(h181a.ctx, 'typeof initComprobacionEnlaces'), 'function',
+      'y enlaces queda inicializado');
+
+    // C) Si bookmarks-import.js falla, importacion.js no se pide; se reintenta.
+    const h181b = await cargar({ sinDiferidos: true });
+    h181b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h181b.ctx);
+    await esperar(40);
+    h181b.doc.getElementById('import-chrome').click();
+    await esperar(10);
+    const primerParser181 = script181(h181b, 'bookmarks-import.js');
+    ok(!!primerParser181 && !script181(h181b, 'importacion.js'),
+      "Chrome's importer pide primero bookmarks-import.js y espera");
+    primerParser181.onerror();
+    await esperar(20);
+    ok(!script181(h181b, 'bookmarks-import.js'), 'al fallar se retira el <script> del parser');
+    ok(!script181(h181b, 'importacion.js'), 'si el parser falla, importacion.js no se pide');
+    h181b.doc.getElementById('import-chrome').click();
+    await esperar(10);
+    ok(!!script181(h181b, 'bookmarks-import.js') &&
+       script181(h181b, 'bookmarks-import.js') !== primerParser181,
+      'el siguiente intento reintenta bookmarks-import.js con un <script> nuevo');
+    cargarScript181(h181b, 'bookmarks-import.js', IMPORT);
+    await esperar(20);
+    ok(!!script181(h181b, 'importacion.js'), 'al cargar el parser se pide importacion.js');
+    cargarScript181(h181b, 'importacion.js', IMPORTACION_JS);
+    await esperar(40);
+    ok(h181b.tabsCreadas.some((t) => t.url === 'chrome://settings/importData'),
+      'y se abre el importador nativo de Chrome');
+
+    // D) Exportar (herramientas.js) se pide al abrir el menú y reenvía el clic.
+    const h181c = await cargar({ sinDiferidos: true });
+    h181c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h181c.ctx);
+    await esperar(40);
+    const menu181 = h181c.doc.getElementById('exportar-menu');
+    h181c.doc.getElementById('exportar-btn').click();
+    await esperar(10);
+    ok(!!script181(h181c, 'herramientas.js'), 'Exportar pide herramientas.js en diferido');
+    ok(menu181.classList.contains('is-hidden'), 'el menú espera a que cargue el módulo');
+    cargarScript181(h181c, 'herramientas.js', HERRAMIENTAS_JS);
+    await esperar(40);
+    ok(!menu181.classList.contains('is-hidden'),
+      'al llegar herramientas.js se reenvía el clic y el menú se abre');
+    eq(await leer(h181c.ctx, 'typeof datosParaExportar'), 'function',
+      'y sus funciones de exportación ya están disponibles');
+
+    // E) Delegación: las tarjetas no registran listeners propios; la rejilla sí.
+    const h181d = await cargar();
+    h181d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h181d.ctx);
+    await esperar(40);
+    const grid181 = h181d.doc.getElementById('main-content-grid');
+    const rootCards181 = tarjetas(h181d.doc);
+    ok(rootCards181.length > 0 && rootCards181.every((c) => Object.keys(c.listeners || {}).length === 0),
+      'las tarjetas de carpeta no tienen listeners propios');
+    for (const tipo of ['click', 'auxclick', 'keydown', 'dragstart', 'dragend', 'dragover', 'dragleave', 'drop']) {
+      ok((grid181.listeners && grid181.listeners[tipo] || []).length === 1,
+        'la rejilla escucha ' + tipo + ' una sola vez');
+    }
+    const bar181d = h181d.arbol.children[0];
+    const work181d = bar181d.children[0];
+    bar181d.children.forEach((c, i) => { c.parentId = bar181d.id; c.index = i; });
+    work181d.children.forEach((b, i) => { b.parentId = work181d.id; b.index = i; });
+    grid181.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar181d.id)).click();
+    await esperar(50);
+    grid181.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work181d.id)).click();
+    await esperar(50);
+    const cards181d = bmcards(h181d.doc);
+    ok(cards181d.length > 0 &&
+       cards181d.every((a) => Object.keys(a.listeners || {}).length === 0),
+      'las tarjetas de marcador no registran listeners propios (delegación)');
+    ok(cards181d.every((a) => a.getAttribute('data-marcador-id')),
+      'y llevan data-marcador-id para resolverse en la delegación');
+    const copias181d = grid181.querySelectorAll('.bookmark-copy');
+    ok(copias181d.every((b) => Object.keys(b.listeners || {}).length === 0),
+      'los botones de copiar tampoco');
+    let lanzo181d = null;
+    try { grid181.dispatch('click', { target: null }); } catch (e) { lanzo181d = e; }
+    eq(lanzo181d, null, 'un clic sin target en la rejilla no lanza nada con la delegación');
+
+    // F) Divisor de paneles: un solo rAF por tanda y el último tramo se aplica al soltar.
+    const h181e = await cargar({
+      antesDeThemeInit: (sandbox) => {
+        sandbox.__rafs181 = [];
+        sandbox.__winListeners181 = [];
+        sandbox.requestAnimationFrame = (cb) => {
+          sandbox.__rafs181.push(cb);
+          return sandbox.__rafs181.length;
+        };
+        sandbox.cancelAnimationFrame = () => {};
+        sandbox.window.addEventListener = (tipo, fn, opts) => {
+          sandbox.__winListeners181.push([tipo, opts]);
+        };
+      },
+    });
+    h181e.doc.readyState = 'loading';
+    await vm.runInContext('init()', h181e.ctx);
+    await esperar(40);
+    ok(await leer(h181e.ctx,
+      "__winListeners181.some(([t, o]) => t === 'scroll' && o && o.passive === true)"),
+      'el oyente de scroll se registra como pasivo');
+    // Las animaciones de totales del arranque también usan rAF: se limpian para
+    // medir solo los frames que programa el divisor.
+    await leer(h181e.ctx, '__rafs181.length = 0');
+    const divisor181 = h181e.doc.getElementById('divisor-carpetas');
+    const panel181 = h181e.doc.getElementById('panel-carpetas');
+    const antes181 = Number(panel181.style.flexGrow);
+    divisor181.dispatch('pointerdown', { clientY: 100, button: 0 });
+    h181e.doc.dispatch('pointermove', { clientY: 120 });
+    h181e.doc.dispatch('pointermove', { clientY: 140 });
+    h181e.doc.dispatch('pointermove', { clientY: 160 });
+    eq(await leer(h181e.ctx, '__rafs181.length'), 1,
+      'varios pointermove seguidos programan un único rAF');
+    eq(Number(panel181.style.flexGrow), antes181,
+      'el reparto no se aplica hasta el frame');
+    await leer(h181e.ctx, '__rafs181.shift()()');
+    const trasFrame181 = Number(panel181.style.flexGrow);
+    ok(trasFrame181 > antes181, 'al pintar el frame se aplica el último movimiento');
+    h181e.doc.dispatch('pointermove', { clientY: 200 });
+    h181e.doc.dispatch('pointerup', { clientY: 200 });
+    ok(Number(panel181.style.flexGrow) > trasFrame181,
+      'soltar con un frame pendiente aplica el último tramo antes de guardar');
+    eq(JSON.parse(h181e.almacen.sidebarPaneles).pesos.length, 4,
+      'y los pesos quedan guardados');
+
+    // G) cederHilo: scheduler.yield si existe, MessageChannel y reserva setTimeout.
+    const h181f = await cargar();
+    vm.runInContext(
+      'globalThis.__cedido181 = 0;' +
+      'globalThis.scheduler = { yield: () => { __cedido181++; return Promise.resolve("yield"); } };',
+      h181f.ctx
+    );
+    eq(await leer(h181f.ctx, 'cederHilo()'), 'yield',
+      'cederHilo usa scheduler.yield cuando existe');
+    eq(await leer(h181f.ctx, '__cedido181'), 1, 'y lo llama una sola vez');
+    vm.runInContext(
+      'delete globalThis.scheduler;' +
+      'globalThis.__cerrado181 = false;' +
+      'globalThis.MessageChannel = class {' +
+      '  constructor() {' +
+      '    this.port1 = { close: () => { __cerrado181 = true; }, onmessage: null };' +
+      '    this.port2 = { postMessage: () => { setTimeout(() => { if (this.port1.onmessage) this.port1.onmessage(); }, 0); } };' +
+      '  }' +
+      '};',
+      h181f.ctx
+    );
+    ok(await leer(h181f.ctx, 'cederHilo().then(() => true)'),
+      'sin scheduler usa MessageChannel y resuelve');
+    eq(await leer(h181f.ctx, '__cerrado181'), true, 'y cierra el puerto al ceder');
+    vm.runInContext('globalThis.MessageChannel = undefined;', h181f.ctx);
+    ok(await leer(h181f.ctx, 'cederHilo().then(() => true)'),
+      'sin MessageChannel cae a setTimeout(0) y resuelve');
+
+    // H) Pomodoro: tick alineado al segundo, sin ticks oculto y ponerse al día al volver.
+    const h181g = await cargar();
+    h181g.doc.readyState = 'loading';
+    await vm.runInContext('init()', h181g.ctx);
+    await esperar(40);
+    h181g.doc.getElementById('pomodoro-iniciar').click();
+    ok(await leer(h181g.ctx, 'estadoPomodoro.corriendo === true && !!estadoPomodoro.intervalo'),
+      'el Pomodoro corre con un único timeout alineado al segundo');
+    ok(!/setInterval\(tickPomodoro/.test(leerArchivo181('enfoque.js')),
+      'ya no usa setInterval de 250 ms');
+    h181g.doc.hidden = true;
+    h181g.doc.dispatch('visibilitychange', {});
+    eq(await leer(h181g.ctx, 'estadoPomodoro.intervalo === null'), true,
+      'con la pestaña oculta no deja ticks programados');
+    eq(await leer(h181g.ctx, 'estadoPomodoro.corriendo'), true,
+      'pero el tiempo sigue corriendo');
+    h181g.doc.hidden = false;
+    h181g.doc.dispatch('visibilitychange', {});
+    ok(await leer(h181g.ctx, 'estadoPomodoro.corriendo === true && !!estadoPomodoro.intervalo'),
+      'al volver se pone al día y reprograma');
+    vm.runInContext('estadoPomodoro.finEn = Date.now() - 50; estadoPomodoro.restante = 1;', h181g.ctx);
+    h181g.doc.hidden = true;
+    h181g.doc.dispatch('visibilitychange', {});
+    h181g.doc.hidden = false;
+    h181g.doc.dispatch('visibilitychange', {});
+    eq(await leer(h181g.ctx, 'estadoPomodoro.fase'), 'descanso',
+      'si el tiempo se agotó mientras estaba oculta, al volver pasa a descanso');
+    eq(await leer(h181g.ctx, 'estadoPomodoro.restante'), 300, 'con los 5:00 de descanso');
+
+    // I) El banco sintético de medir.js está exportado y resume medianas.
+    const medir181 = require(path.join(raiz181, 'scripts', 'medir.js'));
+    ok(typeof medir181.sembrarBibliotecaSintetica === 'function' &&
+       typeof medir181.medirRondaSintetica === 'function' &&
+       typeof medir181.resumirRondasSinteticas === 'function',
+      'medir.js exporta el banco sintético');
+    ok(leerArchivo181(path.join('scripts', 'medir.js')).includes('--sintetico'),
+      'medir.js acepta --sintetico N');
+    const res181i = medir181.resumirRondasSinteticas([{
+      dclMs: 10, loadMs: 20, fcpMs: 15, msBench: 3, msCarpeta: 12, msArbol: 0.5,
+      msIndice: 1, msBusquedaLocal: 0.2, nodosIniciales: 500, nodosCarpeta: 1200,
+      heapMB: 2.5, tarjetasBench: 4, tarjetasCarpeta: 100, resultadosLocales: 15,
+      errores: [], metricas: { layoutMs: 4, recalcStyleMs: 1, scriptMs: 2, tareaMs: 6 },
+    }]);
+    eq(res181i.msCarpeta.mediana, 12, 'resumirRondasSinteticas conserva la mediana de la ronda');
+    eq(res181i.layoutMs.mediana, 4, 'y recoge las métricas de Performance');
+    eq(res181i.resultadosLocales, 15, 'más los resultados locales');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

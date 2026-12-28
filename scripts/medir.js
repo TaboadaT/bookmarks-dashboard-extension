@@ -38,6 +38,7 @@ const LIGEROS = ['paleta.js', 'enfoque.js', 'captura.js', 'tema.js', 'cuentas.js
 const PESADOS = [
   'apariencia.js', 'ajustes.js', 'papelera.js', 'salud.js', 'ayudante.js',
   'importacion.js', 'enlaces.js', 'extensiones.js', 'importacion-worker.js',
+  'herramientas.js', 'link-check.js', 'bookmarks-import.js',
 ];
 
 function kb(n) {
@@ -92,6 +93,233 @@ function tamanos() {
     pesados: suma(PESADOS),
     zip,
   };
+}
+
+/**
+ * Siembra la biblioteca real de Chrome con un perfil sintético reproducible:
+ * una carpeta Bench con carpetas de 100 marcadores (hasta `total` marcadores).
+ * Se hace por la API de bookmarks desde popup.html para no depender del
+ * formato interno del fichero Bookmarks del perfil.
+ */
+async function sembrarBibliotecaSintetica(puerto, id, total) {
+  const target = await abrirPagina(puerto, 'chrome-extension://' + id + '/popup.html');
+  const cdp = await new Cdp(target.webSocketDebuggerUrl).abrir();
+  try {
+    await cdp.enviar('Runtime.enable');
+    await esperarA(async () => (await cdp.evaluar('document.readyState')) === 'complete', 10000);
+    const datos = await cdp.evaluar(`(async () => {
+      const total = ${Number(total)};
+      const porCarpeta = 100;
+      const nCarpetas = Math.max(1, Math.ceil(total / porCarpeta));
+      const crear = (obj) => new Promise((resolver, rechazar) => {
+        chrome.bookmarks.create(obj, (r) => {
+          if (chrome.runtime.lastError) rechazar(new Error(chrome.runtime.lastError.message));
+          else resolver(r);
+        });
+      });
+      const arbol = await new Promise((resolver) => chrome.bookmarks.getTree(resolver));
+      const raiz = arbol && arbol[0];
+      const bar = raiz && raiz.children && (raiz.children[0] || raiz);
+      if (!bar) return { error: 'sin raiz' };
+      const bench = await crear({ parentId: bar.id, title: 'Bench' });
+      const carpetaIds = [];
+      for (let i = 0; i < nCarpetas; i++) {
+        const c = await crear({ parentId: bench.id, title: 'Bench folder ' + (i + 1) });
+        carpetaIds.push(c.id);
+      }
+      let creados = 0;
+      for (let c = 0; c < carpetaIds.length; c++) {
+        const cuantos = Math.min(porCarpeta, total - c * porCarpeta);
+        for (let base = 0; base < cuantos; base += 40) {
+          const tanda = [];
+          const fin = Math.min(cuantos, base + 40);
+          for (let i = base; i < fin; i++) {
+            const n = c * porCarpeta + i;
+            tanda.push(crear({
+              parentId: carpetaIds[c],
+              title: 'Benchmark ' + n + ' doc ',
+              url: 'https://bench.example.com/' + n + '/pagina',
+            }));
+          }
+          await Promise.all(tanda);
+          creados += tanda.length;
+        }
+      }
+      try { localStorage.removeItem('ultimaNavegacion'); } catch (_) {}
+      return { benchId: bench.id, carpetaIds, total: creados };
+    })()`);
+    if (datos && datos.error) throw new Error('No se pudo sembrar el perfil: ' + datos.error);
+    return datos;
+  } finally {
+    cdp.cerrar();
+    try {
+      await fetch('http://127.0.0.1:' + puerto + '/json/close/' + encodeURIComponent(target.id));
+    } catch (_) { /* el target se cierra al matar Chrome */ }
+  }
+}
+
+/**
+ * Ronda sobre la biblioteca sintética: carga inicial con todos los marcadores,
+ * abrir la carpeta Bench, abrir una carpeta de 100 marcadores, pintar el árbol
+ * lateral, construir el índice de búsqueda local y buscar.
+ */
+async function medirRondaSintetica(puerto, id, datos) {
+  const target = await abrirPagina(puerto, 'chrome-extension://' + id + '/index.html');
+  const cdp = await new Cdp(target.webSocketDebuggerUrl).abrir();
+  try {
+    await cdp.enviar('Runtime.enable');
+    await cdp.enviar('Page.enable');
+    await cdp.enviar('Network.enable');
+    await cdp.enviar('Log.enable');
+    try { await cdp.enviar('Performance.enable'); } catch (_) { /* opcional */ }
+    try { await cdp.enviar('Page.bringToFront'); } catch (_) { /* opcional */ }
+    const completa = await esperarA(async () => (await cdp.evaluar('document.readyState')) === 'complete', 20000);
+    if (!completa) throw new Error('index.html no terminó de cargar (sintético)');
+    const listo = await esperarA(async () => {
+      return await cdp.evaluar(
+        "typeof abrirCarpeta === 'function' && document.querySelectorAll('#main-content-grid .folder-card').length > 0"
+      );
+    }, 20000, 100);
+    if (!listo) {
+      let diagnostico = '';
+      try {
+        diagnostico = await cdp.evaluar(
+          "JSON.stringify({ready:document.readyState,url:location.href,cards:document.querySelectorAll('#main-content-grid .folder-card').length,html:document.getElementById('main-content-grid') ? document.getElementById('main-content-grid').textContent.slice(0,80) : 'sin grid'})"
+        );
+      } catch (_) { /* sin diagnóstico */ }
+      throw new Error('La rejilla raíz no pintó tarjetas (sintético): ' + diagnostico +
+        ' | ' + erroresDe(cdp).slice(0, 3).join(' ; '));
+    }
+    await esperar(300);
+
+    const datosRonda = await cdp.evaluar(`(async () => {
+      const info = ${JSON.stringify(datos)};
+      const ahora = () => performance.now();
+      const hasta = async (desde, fn, ms = 15000) => {
+        while (ahora() - desde < ms) {
+          try { if (fn()) return ahora() - desde; } catch (_) {}
+          await new Promise((r) => setTimeout(r, 1));
+        }
+        return null;
+      };
+      const nav = performance.getEntriesByType('navigation')[0] || {};
+      const paints = {};
+      performance.getEntriesByType('paint').forEach((p) => { paints[p.name] = Math.round(p.startTime * 10) / 10; });
+      const base = {
+        dclMs: Math.round((nav.domContentLoadedEventEnd || 0) * 10) / 10,
+        loadMs: Math.round((nav.loadEventEnd || 0) * 10) / 10,
+        fcpMs: paints['first-contentful-paint'] ?? null,
+        nodosIniciales: document.getElementsByTagName('*').length,
+        tarjetasRaiz: document.querySelectorAll('#main-content-grid .folder-card').length,
+      };
+
+      // 1) Abrir Bench (carpetas de 100 marcadores).
+      const tBench = ahora();
+      abrirCarpeta(info.benchId, 'Bench');
+      const esperadas = Math.min(info.carpetaIds.length, 60);
+      const msBench = await hasta(tBench, () =>
+        document.querySelectorAll('#main-content-grid .folder-card').length >= esperadas);
+      const tarjetasBench = document.querySelectorAll('#main-content-grid .folder-card').length;
+
+      // 2) Abrir la primera carpeta (100 marcadores).
+      const primera = document.querySelector('#main-content-grid .folder-card');
+      const tCarpeta = ahora();
+      if (primera) primera.click();
+      const msCarpeta = await hasta(tCarpeta, () =>
+        document.querySelectorAll('#main-content-grid .bookmark-card').length >= 100);
+      const tarjetasCarpeta = document.querySelectorAll('#main-content-grid .bookmark-card').length;
+      const nodosCarpeta = document.getElementsByTagName('*').length;
+
+      // 3) Árbol lateral.
+      const tArbol = ahora();
+      pintarArbolCarpetas();
+      const msArbol = ahora() - tArbol;
+
+      // 4) Índice local y búsqueda por dos tokens (usa el índice normalizado).
+      let msIndice = null;
+      let msBusquedaLocal = null;
+      let resultadosLocales = 0;
+      try {
+        indiceMarcadoresCache = null;
+        indiceMarcadoresVersion = -1;
+        const tIndice = ahora();
+        const indice = indiceMarcadores();
+        msIndice = ahora() - tIndice;
+        const tBusqueda = ahora();
+        const res = await buscarTokensLocales('benchmark pagina', { texto: 'benchmark pagina' }, new Set());
+        msBusquedaLocal = ahora() - tBusqueda;
+        resultadosLocales = Array.isArray(res) ? res.length : 0;
+      } catch (_) { /* si el índice no está disponible se reporta n/d */ }
+
+      let heapMB = null;
+      try {
+        if (performance.memory && typeof performance.memory.usedJSHeapSize === 'number') {
+          heapMB = performance.memory.usedJSHeapSize / (1024 * 1024);
+        }
+      } catch (_) { /* sin performance.memory */ }
+
+      const redondear = (n) => (n === null || n === undefined ? null : Math.round(n * 10) / 10);
+      return {
+        ...base,
+        msBench: redondear(msBench),
+        tarjetasBench,
+        msCarpeta: redondear(msCarpeta),
+        tarjetasCarpeta,
+        nodosCarpeta,
+        msArbol: redondear(msArbol),
+        msIndice: redondear(msIndice),
+        msBusquedaLocal: redondear(msBusquedaLocal),
+        resultadosLocales,
+        heapMB: redondear(heapMB),
+      };
+    })()`);
+
+    let metricas = null;
+    try {
+      const m = await cdp.enviar('Performance.getMetrics');
+      const mapa = Object.fromEntries((m.metrics || []).map((x) => [x.name, x.value]));
+      metricas = {
+        layoutMs: redondear((mapa.LayoutDuration || 0) * 1000, 1),
+        recalcStyleMs: redondear((mapa.RecalcStyleDuration || 0) * 1000, 1),
+        scriptMs: redondear((mapa.ScriptDuration || 0) * 1000, 1),
+        tareaMs: redondear((mapa.TaskDuration || 0) * 1000, 1),
+        recalcStyleCount: mapa.RecalcStyleCount ?? null,
+        layoutCount: mapa.LayoutCount ?? null,
+      };
+    } catch (_) { /* sin Performance.getMetrics */ }
+    const errores = erroresDe(cdp);
+    return { ...datosRonda, metricas, errores };
+  } finally {
+    // La ronda deja navegación recordada: se borra para que la siguiente
+    // empiece en la raíz (si no, la página restaura la última carpeta abierta).
+    try {
+      await cdp.evaluar("try { localStorage.removeItem('ultimaNavegacion'); } catch (_) {}");
+    } catch (_) { /* página ya cerrada */ }
+    cdp.cerrar();
+    try {
+      await fetch('http://127.0.0.1:' + puerto + '/json/close/' + encodeURIComponent(target.id));
+    } catch (_) { /* el target se cierra al matar Chrome */ }
+  }
+}
+
+function resumirRondasSinteticas(rondas) {
+  const claves = ['dclMs', 'loadMs', 'fcpMs', 'msBench', 'msCarpeta', 'msArbol', 'msIndice',
+    'msBusquedaLocal', 'nodosIniciales', 'nodosCarpeta', 'heapMB',
+    'layoutMs', 'recalcStyleMs', 'scriptMs', 'tareaMs'];
+  const resumen = {};
+  for (const k of claves) {
+    const vals = rondas.map((r) => {
+      if (k in r) return r[k];
+      if (r.metricas && k in r.metricas) return r.metricas[k];
+      return null;
+    }).filter((v) => typeof v === 'number');
+    resumen[k] = { mediana: redondear(mediana(vals), 2), valores: vals };
+  }
+  resumen.errores = Array.from(new Set(rondas.flatMap((r) => r.errores || [])));
+  resumen.tarjetasBench = rondas[0].tarjetasBench;
+  resumen.tarjetasCarpeta = rondas[0].tarjetasCarpeta;
+  resumen.resultadosLocales = rondas[0].resultadosLocales;
+  return resumen;
 }
 
 async function crearPaginaMedida(puerto) {
@@ -239,6 +467,19 @@ async function main() {
     const n = parseInt(argv[iRondas + 1], 10);
     if (Number.isFinite(n) && n >= 1 && n <= 20) nRondas = n;
   }
+  let sintetico = 0;
+  const iSint = argv.findIndex((a) => a === '--sintetico' || a.startsWith('--sintetico='));
+  if (iSint !== -1) {
+    const arg = argv[iSint];
+    if (arg.includes('=')) {
+      sintetico = parseInt(arg.split('=')[1], 10) || 2000;
+    } else {
+      const sig = argv[iSint + 1];
+      sintetico = sig && /^\d+$/.test(sig) ? parseInt(sig, 10) : 2000;
+    }
+    if (!Number.isFinite(sintetico) || sintetico < 100) sintetico = 100;
+    if (sintetico > 50000) sintetico = 50000;
+  }
   const comoJson = argv.includes('--json');
 
   const t = tamanos();
@@ -252,23 +493,32 @@ async function main() {
 
   const rondas = [];
   let sesion = null;
+  let datosSinteticos = null;
   try {
     sesion = await lanzarChromeForTesting(exe);
     const sw = await esperarServiceWorker(sesion.puerto);
     if (!sw) throw new Error('No apareció el service worker de Bookmarks Dashboard.');
-    for (let i = 0; i < nRondas; i++) {
-      rondas.push(await medirRonda(sesion.puerto, sw.id));
+    if (sintetico > 0) {
+      datosSinteticos = await sembrarBibliotecaSintetica(sesion.puerto, sw.id, sintetico);
+      for (let i = 0; i < nRondas; i++) {
+        rondas.push(await medirRondaSintetica(sesion.puerto, sw.id, datosSinteticos));
+      }
+    } else {
+      for (let i = 0; i < nRondas; i++) {
+        rondas.push(await medirRonda(sesion.puerto, sw.id));
+      }
     }
   } finally {
     if (sesion) await cerrarSesion(sesion);
   }
-  const resumen = resumirRondas(rondas);
+  const resumen = sintetico > 0 ? resumirRondasSinteticas(rondas) : resumirRondas(rondas);
 
   if (comoJson) {
     console.log(JSON.stringify({
       version: manifiesto.version,
       chromeForTesting: exe,
       rondas: nRondas,
+      sintetico: sintetico > 0 ? { marcadores: sintetico, datos: datosSinteticos } : null,
       tamanos: {
         totalBytes: t.totalBytes,
         totalJs: t.totalJs,
@@ -299,9 +549,40 @@ async function main() {
   console.log('  Módulos pesados (bajo demanda): ' + kb(t.pesados));
   if (t.zip) console.log('  Último paquete: ' + t.zip.nombre + ' (' + kb(t.zip.bytes) + ')');
 
-  console.log('\n== Chrome for Testing real — ' + nRondas + (nRondas === 1 ? ' ronda' : ' rondas') +
-    ' (mediana; ' + path.basename(exe) + ') ==');
   const fmt = (x) => (x === null || x === undefined ? 'n/d' : String(x));
+  if (sintetico > 0) {
+    console.log('\n== Chrome for Testing real - perfil sintético de ' + sintetico +
+      ' marcadores (' + nRondas + (nRondas === 1 ? ' ronda' : ' rondas') + '; ' +
+      path.basename(exe) + ') ==');
+    console.log('  Carpetas de 100 marcadores: ' + (datosSinteticos.carpetaIds.length));
+    console.log('  Carga inicial:        DCL ' + fmt(resumen.dclMs.mediana) + ' ms | load ' +
+      fmt(resumen.loadMs.mediana) + ' ms | FCP ' + fmt(resumen.fcpMs.mediana) + ' ms');
+    console.log('  Nodos DOM inicial:    ' + fmt(resumen.nodosIniciales.mediana) +
+      ' (tarjetas raíz: ' + resumen.tarjetasBench + ')');
+    console.log('  Abrir Bench:          ' + fmt(resumen.msBench.mediana) + ' ms (' +
+      resumen.tarjetasBench + ' carpetas)');
+    console.log('  Abrir carpeta 100:    ' + fmt(resumen.msCarpeta.mediana) + ' ms (' +
+      resumen.tarjetasCarpeta + ' marcadores; nodos DOM ' +
+      fmt(resumen.nodosCarpeta.mediana) + ')');
+    console.log('  Repintar árbol:       ' + fmt(resumen.msArbol.mediana) + ' ms');
+    console.log('  Índice local:         ' + fmt(resumen.msIndice.mediana) + ' ms');
+    console.log('  Búsqueda local 2 tok: ' + fmt(resumen.msBusquedaLocal.mediana) + ' ms (' +
+      resumen.resultadosLocales + ' resultados)');
+    console.log('  Heap tras la ronda:   ' + fmt(resumen.heapMB.mediana) + ' MB');
+    console.log('  Layout:               ' + fmt(resumen.layoutMs.mediana) +
+      ' ms | RecalcStyle ' + fmt(resumen.recalcStyleMs.mediana) +
+      ' ms | Script ' + fmt(resumen.scriptMs.mediana) +
+      ' ms | Tarea ' + fmt(resumen.tareaMs.mediana) + ' ms');
+    if (resumen.errores.length) {
+      console.log('\n  Errores de consola: ' + resumen.errores.join(' | '));
+    } else {
+      console.log('\n  Sin errores de consola.');
+    }
+    return;
+  }
+
+  console.log('\n== Chrome for Testing real - ' + nRondas + (nRondas === 1 ? ' ronda' : ' rondas') +
+    ' (mediana; ' + path.basename(exe) + ') ==');
   console.log('  first-paint:          ' + fmt(resumen.fpMs.mediana) + ' ms   [' + resumen.fpMs.valores.join(', ') + ']');
   console.log('  FCP:                  ' + fmt(resumen.fcpMs.mediana) + ' ms   [' + resumen.fcpMs.valores.join(', ') + ']');
   console.log('  DOMContentLoaded:     ' + fmt(resumen.dclMs.mediana) + ' ms   [' + resumen.dclMs.valores.join(', ') + ']');
@@ -314,7 +595,7 @@ async function main() {
   const okLigeros = LIGEROS.every((s) => cargados.includes(s));
   const okPesados = !PESADOS.some((s) => cargados.includes(s));
   console.log('  Ligeros en idle: ' + (okLigeros ? 'sí (5/5)' : 'NO') +
-    ' — pesados cargados en idle: ' + (okPesados ? 'ninguno' : 'SÍ'));
+    ' - pesados cargados en idle: ' + (okPesados ? 'ninguno' : 'SÍ'));
   console.log('\n  Scripts (fin desde el inicio de la navegación, mediana de ' + nRondas + '):');
   for (const s of resumen.scripts) {
     console.log('    ' + s.nombre.padEnd(22) + String(fmt(s.finMs)).padStart(7) + ' ms   (carga ' +
@@ -334,4 +615,12 @@ if (require.main === module) {
   });
 }
 
-module.exports = { tamanos, medirRonda, resumirRondas, mediana };
+module.exports = {
+  tamanos,
+  medirRonda,
+  resumirRondas,
+  resumirRondasSinteticas,
+  sembrarBibliotecaSintetica,
+  medirRondaSintetica,
+  mediana,
+};

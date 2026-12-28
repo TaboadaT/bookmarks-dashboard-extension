@@ -952,7 +952,7 @@ async function alElegirArchivo(files) {
 
     // Cede el hilo entre fichero y fichero: si se sueltan varios a la vez, la
     // interfaz puede repintar en lugar de quedarse congelada hasta el final.
-    await new Promise((resolver) => setTimeout(resolver, 0));
+    await cederHilo();
   }
 
   if (total > hasta) {

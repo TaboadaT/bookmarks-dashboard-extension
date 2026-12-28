@@ -733,12 +733,37 @@ function cargarModuloAjustes() {
   });
 }
 
+function cargarModuloLinkCheck() {
+  if (typeof comprobarEnlaces === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('link-check.js');
+}
+
 function cargarModuloSalud() {
   if (typeof abrirSalud === 'function') return Promise.resolve(true);
   return cargarScriptUnaVez('salud.js').then((ok) => {
     if (ok) alCargarSalud(true);
     return ok;
   });
+}
+
+function cargarModuloHerramientas() {
+  if (typeof exportarVistaActual === 'function' && typeof initExportar === 'function') {
+    return Promise.resolve(true);
+  }
+  return cargarScriptUnaVez('herramientas.js').then((ok) => {
+    if (ok) alCargarHerramientas(true);
+    return ok;
+  });
+}
+
+/*
+ * Los parsers de marcadores (bookmarks-import.js) ya no van en cabeza: solo
+ * se piden cuando se usan el ayudante, la importación o el Worker. El
+ * normalizador y el resto de helpers mínimos viven en comun.js.
+ */
+function cargarModuloParser() {
+  if (typeof parseBookmarkConFormato === 'function') return Promise.resolve(true);
+  return cargarScriptUnaVez('bookmarks-import.js');
 }
 
 function cargarModuloPapelera() {
@@ -750,16 +775,21 @@ function cargarModuloPapelera() {
 }
 
 function cargarModuloAyudante() {
-  return typeof detectarConAyudante === 'function'
-    ? Promise.resolve(true)
-    : cargarScriptUnaVez('ayudante.js');
+  if (typeof detectarConAyudante === 'function') return cargarModuloParser();
+  return cargarModuloParser().then((okParser) => {
+    if (!okParser) return false;
+    return cargarScriptUnaVez('ayudante.js');
+  });
 }
 
 function cargarModuloImportacion() {
-  if (typeof initImportacion === 'function') return Promise.resolve(true);
-  return cargarScriptUnaVez('importacion.js').then((ok) => {
-    if (ok) void alCargarImportacion(true);
-    return ok;
+  if (typeof initImportacion === 'function') return cargarModuloParser();
+  return cargarModuloParser().then((okParser) => {
+    if (!okParser) return false;
+    return cargarScriptUnaVez('importacion.js').then((ok) => {
+      if (ok) void alCargarImportacion(true);
+      return ok;
+    });
   });
 }
 
@@ -897,6 +927,34 @@ function esCampoEditable(el) {
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
   if (el.isContentEditable) return true;
   return !!(el.getAttribute && el.getAttribute('contenteditable') === 'true');
+}
+
+/* --- Bootstrap de herramientas (exportar): se pide al abrir el menú. */
+function alCargarHerramientas(ok) {
+  if (ok === false || typeof initExportar !== 'function') return;
+  quitarOyentesBootstrap('herramientas');
+  iniciarModuloUnaVez('herramientas', initExportar);
+}
+
+function initHerramientasBootstrap() {
+  if (typeof initExportar === 'function') {
+    alCargarHerramientas();
+    return;
+  }
+  const boton = document.getElementById('exportar-btn');
+  escucharBootstrap('herramientas', boton, 'click', () => {
+    void cargarModuloHerramientas().then((ok) => {
+      if (ok && boton) boton.click();
+    });
+  });
+}
+
+/** Exportación pedida desde la paleta o desde el menú: carga el módulo si hace falta. */
+function exportarConModulo(formato) {
+  return cargarModuloHerramientas().then((ok) => {
+    if (!ok || typeof exportarVistaActual !== 'function') return false;
+    return exportarVistaActual(formato);
+  });
 }
 
 /* --- Bootstrap de la paleta: Ctrl+K y / hasta que paleta.js esté cargado. */
@@ -1130,10 +1188,13 @@ function initSaludBootstrap() {
 }
 
 function cargarModuloEnlaces() {
-  if (typeof initComprobacionEnlaces === 'function') return Promise.resolve(true);
-  return cargarScriptUnaVez('enlaces.js').then((ok) => {
-    if (ok) alCargarEnlaces(true);
-    return ok;
+  if (typeof initComprobacionEnlaces === 'function') return cargarModuloLinkCheck();
+  return cargarModuloLinkCheck().then((okMotor) => {
+    if (!okMotor) return false;
+    return cargarScriptUnaVez('enlaces.js').then((ok) => {
+      if (ok) alCargarEnlaces(true);
+      return ok;
+    });
   });
 }
 
@@ -1367,9 +1428,10 @@ function init() {
     ['tema (diferido)', initTemaBootstrap],
     ['apariencia (diferida)', initAparienciaBootstrap],
     ['botones del ratón', initBotonesRaton],
+    ['delegación de la rejilla', initDelegacionRejilla],
     ['buscador', initSearch],
     ['búsquedas guardadas', initBuscadorGuardado],
-    ['exportar', initExportar],
+    ['exportar (diferido)', initHerramientasBootstrap],
     ['captura (diferida)', initCapturaBootstrap],
     ['enfoque (diferido)', initEnfoqueBootstrap],
     ['orden y filtros', initVista],
@@ -2765,28 +2827,16 @@ function crearTarjetaCarpeta(carpeta) {
 
   card.appendChild(nombre);
   card.appendChild(crearElemento('span', 'folder-count', tieneConteo ? carpeta.count : '?'));
-
   const meta = tieneConteo
     ? describirContenido({ count: carpeta.count, subfolders: subcarpetas })
     : 'open to view contents';
   card.appendChild(crearElemento('span', 'folder-meta', meta));
 
-  card.addEventListener('click', () => abrirCarpeta(carpeta.id, titulo));
-  prepararDestinoDeArrastre(card, String(carpeta.id));
-  prepararArrastreDeCarpeta(card, carpeta.id, titulo);
-  card.addEventListener('keydown', (e) => {
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
-    if (estadoSeleccion.activo) return;
-    if (e.key === 'Delete') {
-      e.preventDefault();
-      void borrarCarpetaConUndo(carpeta.id);
-      return;
-    }
-    if (String(e.key || '').toLowerCase() === 'm') {
-      e.preventDefault();
-      iniciarTrasladoDeCarpeta(carpeta);
-    }
-  });
+  // Los clics, teclas y el arrastre los atiende la delegación de la rejilla
+  // (initDelegacionRejilla): una tarjeta no registra listeners propios.
+  // Las carpetas permanentes de primer nivel no se arrastran.
+  const conocida = estado.foldersMap.get(String(carpeta.id));
+  if (!(conocida && conocida.padreId === null)) card.setAttribute('draggable', 'true');
   return card;
 }
 
@@ -2956,17 +3006,6 @@ function crearTarjetaBookmark(item) {
   a.setAttribute('data-nodo-id', 'marcador:' + url);
   a.setAttribute('data-nodo-rol', 'marcador');
   a.setAttribute('data-marcador-id', String(item.id));
-  a.addEventListener('click', (e) => {
-    if (estadoSeleccion.activo) {
-      e.preventDefault();
-      alternarSeleccionDeMarcador(item);
-      return;
-    }
-    abrirMarcadorConPreferencia(e, url, item.title);
-  });
-  a.addEventListener('auxclick', (e) => {
-    if (e.button === 1 && !estadoSeleccion.activo) registrarUso(url, item.title);
-  });
   if (estadoSeleccion.activo) {
     a.classList.add('is-seleccionable');
     a.setAttribute('role', 'button');
@@ -2974,7 +3013,6 @@ function crearTarjetaBookmark(item) {
     a.classList.toggle('is-seleccionado', marcada);
     a.setAttribute('aria-pressed', marcada ? 'true' : 'false');
   }
-  reforzarApertura(a, url);
 
   a.appendChild(crearIcono(url, 32, 'bookmark-card-icon'));
 
@@ -2994,22 +3032,12 @@ function crearTarjetaBookmark(item) {
   copiar.type = 'button';
   copiar.setAttribute('aria-label', 'Copy link');
   copiar.title = 'Copy link';
-  copiar.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    void copiarAlPortapapeles(url, 'Link');
-    copiar.textContent = '✓';
-    copiar.classList.add('is-copiado');
-    setTimeout(() => {
-      copiar.textContent = '⧉';
-      copiar.classList.remove('is-copiado');
-    }, 1200);
-  });
   wrap.appendChild(copiar);
 
   /*
    * Arrastrar la tarjeta a una carpeta la mueve. En modo selección no se
-   * arrastra: el clic ya sirve para marcar.
+   * arrastra: el clic ya sirve para marcar. Los listeners viven en la rejilla
+   * (delegación): así 100 tarjetas no crean 600+ closures por navegación.
    */
   a.setAttribute(
     'draggable',
@@ -3018,92 +3046,340 @@ function crearTarjetaBookmark(item) {
       : 'true'
   );
 
-  a.addEventListener('dragstart', (e) => {
-    if (estadoSeleccion.activo && !estadoSeleccion.marcadores.has(String(item.id))) {
+  return wrap;
+}
+
+/* -------------------------------------------- Delegación de eventos de la rejilla */
+
+let delegacionRejillaIniciada = false;
+
+/** Item de marcador de una tarjeta de la rejilla actual (o uno mínimo de reserva). */
+function itemDeMarcadorEnRejilla(a) {
+  const id = a && a.getAttribute ? String(a.getAttribute('data-marcador-id') || '') : '';
+  if (id && nivel && Array.isArray(nivel.bookmarks)) {
+    const encontrado = nivel.bookmarks.find((b) => b && String(b.id) === id);
+    if (encontrado) return encontrado;
+  }
+  const href = a ? a.href || (a.getAttribute ? a.getAttribute('href') : '') || '' : '';
+  const url = urlSegura(href);
+  if (!url) return null;
+  const tituloEl = a.querySelector ? a.querySelector('.bookmark-card-title') : null;
+  return {
+    id: id || url,
+    url,
+    title: (tituloEl && tituloEl.textContent) || '',
+    parentId: nivel && nivel.folderId ? nivel.folderId : null,
+  };
+}
+
+/** Carpeta (con conteo si se conoce) de una tarjeta de la rejilla. */
+function carpetaDeTarjetaEnRejilla(card) {
+  const id = card && card.getAttribute ? String(card.getAttribute('data-carpeta-id') || '') : '';
+  if (!id) return null;
+  const conocida = estado && estado.foldersMap ? estado.foldersMap.get(id) : null;
+  if (conocida) return conocida;
+  const listas = [];
+  if (nivel) {
+    if (Array.isArray(nivel.carpetas)) listas.push(...nivel.carpetas);
+    if (Array.isArray(nivel.subcarpetas)) listas.push(...nivel.subcarpetas);
+  }
+  for (const c of listas) if (c && String(c.id) === id) return c;
+  return { id, title: '', count: null, subfolders: null };
+}
+
+/**
+ * Un solo juego de oyentes en #main-content-grid para clics, teclado y
+ * arrastre de tarjetas de carpeta y marcador. Sustituye a los ~6 listeners y
+ * closures por tarjeta de marcador (más los de arrastre de carpeta).
+ */
+function initDelegacionRejilla() {
+  const grid = document.getElementById('main-content-grid');
+  if (!grid || delegacionRejillaIniciada) return;
+  delegacionRejillaIniciada = true;
+
+  const objetivoDe = (e) =>
+    e && e.target && typeof e.target.closest === 'function' ? e.target : null;
+
+  grid.addEventListener('click', (e) => {
+    const t = objetivoDe(e);
+    if (!t) return;
+
+    const copiar = t.closest('.bookmark-copy');
+    if (copiar) {
+      const wrap = copiar.closest('.bookmark-card-wrap') || copiar.parentNode;
+      const a = wrap && wrap.querySelector ? wrap.querySelector('.bookmark-card') : null;
+      const url = a ? urlSegura(a.href || (a.getAttribute && a.getAttribute('href')) || '') : '';
+      if (!url) return;
       if (e.preventDefault) e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+      void copiarAlPortapapeles(url, 'Link');
+      copiar.textContent = '✓';
+      copiar.classList.add('is-copiado');
+      setTimeout(() => {
+        copiar.textContent = '⧉';
+        copiar.classList.remove('is-copiado');
+      }, 1200);
       return;
     }
 
-    const seleccionados = estadoSeleccion.activo
-      ? Array.from(estadoSeleccion.marcadores.keys())
-      : [];
-    const ids = seleccionados.length > 0 && estadoSeleccion.marcadores.has(String(item.id))
-      ? seleccionados
-      : [String(item.id)];
+    const carpetaCard = t.closest('.folder-card');
+    if (carpetaCard) {
+      const carpeta = carpetaDeTarjetaEnRejilla(carpetaCard);
+      if (carpeta) abrirCarpeta(carpeta.id, tituloMostrable(carpeta.title));
+      return;
+    }
 
-    arrastreMarcador = {
-      ids,
-      titulo: item.title || '',
-      parentId: ids.length === 1 ? item.parentId || null : null,
+    const a = t.closest('.bookmark-card');
+    if (!a) return;
+    const item = itemDeMarcadorEnRejilla(a);
+    if (!item) return;
+    if (estadoSeleccion.activo) {
+      if (e.preventDefault) e.preventDefault();
+      alternarSeleccionDeMarcador(item);
+      return;
+    }
+    const url = urlSegura(item.url);
+    if (!url) return;
+    const abierto = abrirMarcadorConPreferencia(e, url, item.title);
+    if (!abierto && !/^https?:/i.test(url)) {
+      if (e.preventDefault) e.preventDefault();
+      abrirUrl(url, !(e.ctrlKey || e.metaKey));
+    }
+  });
+
+  grid.addEventListener('auxclick', (e) => {
+    if (!e || e.button !== 1 || estadoSeleccion.activo) return;
+    const t = objetivoDe(e);
+    if (!t) return;
+    const a = t.closest('.bookmark-card');
+    if (!a) return;
+    const item = itemDeMarcadorEnRejilla(a);
+    if (!item) return;
+    const url = urlSegura(item.url);
+    if (!url) return;
+    registrarUso(url, item.title);
+    if (!/^https?:/i.test(url)) {
+      if (e.preventDefault) e.preventDefault();
+      abrirUrl(url, !(e.ctrlKey || e.metaKey));
+    }
+  });
+
+  grid.addEventListener('keydown', (e) => {
+    const t = objetivoDe(e);
+    if (!t) return;
+
+    const a = t.closest('.bookmark-card');
+    if (a) {
+      const item = itemDeMarcadorEnRejilla(a);
+      if (!item) return;
+      const url = urlSegura(item.url);
+      if (!url) return;
+      // Chrome bloquea href chrome:// y chrome-extension://: Enter los abre.
+      if (e.key === 'Enter' && !/^https?:/i.test(url)) {
+        if (e.preventDefault) e.preventDefault();
+        abrirUrl(url);
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey &&
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        if (estadoSeleccion.activo) return;
+        if (e.preventDefault) e.preventDefault();
+        void moverMarcadorConFlechas(item, e.key === 'ArrowUp' ? -1 : 1);
+        return;
+      }
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (estadoSeleccion.activo) {
+        if (e.key === ' ') {
+          if (e.preventDefault) e.preventDefault();
+          alternarSeleccionDeMarcador(item);
+        }
+        return;
+      }
+      const tecla = String(e.key || '').toLowerCase();
+      if (tecla === 'm') {
+        if (e.preventDefault) e.preventDefault();
+        entrarEnSeleccion();
+        estadoSeleccion.marcadores.set(String(item.id), {
+          url,
+          titulo: item.title || '',
+        });
+        sincronizarBarraDeSeleccion();
+        const select = document.getElementById('seleccion-destino');
+        if (select && typeof select.focus === 'function') select.focus();
+        return;
+      }
+      if (e.key === 'Delete') {
+        if (e.preventDefault) e.preventDefault();
+        void borrarMarcadoresConUndo([String(item.id)]);
+      }
+      return;
+    }
+
+    const carpetaCard = t.closest('.folder-card');
+    if (!carpetaCard) return;
+    const carpeta = carpetaDeTarjetaEnRejilla(carpetaCard);
+    if (!carpeta) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (estadoSeleccion.activo) return;
+    if (e.key === 'Delete') {
+      if (e.preventDefault) e.preventDefault();
+      void borrarCarpetaConUndo(carpeta.id);
+      return;
+    }
+    if (String(e.key || '').toLowerCase() === 'm') {
+      if (e.preventDefault) e.preventDefault();
+      iniciarTrasladoDeCarpeta(carpeta);
+    }
+  });
+
+  grid.addEventListener('dragstart', (e) => {
+    const t = objetivoDe(e);
+    if (!t) return;
+    const a = t.closest('.bookmark-card');
+    if (a) {
+      const item = itemDeMarcadorEnRejilla(a);
+      if (!item) return;
+      const url = urlSegura(item.url);
+      if (!url) return;
+      if (estadoSeleccion.activo && !estadoSeleccion.marcadores.has(String(item.id))) {
+        if (e.preventDefault) e.preventDefault();
+        return;
+      }
+      const seleccionados = estadoSeleccion.activo
+        ? Array.from(estadoSeleccion.marcadores.keys())
+        : [];
+      const ids = seleccionados.length > 0 && estadoSeleccion.marcadores.has(String(item.id))
+        ? seleccionados
+        : [String(item.id)];
+      arrastreMarcador = {
+        ids,
+        titulo: item.title || '',
+        parentId: ids.length === 1 ? item.parentId || null : null,
+      };
+      a.classList.add('is-arrastrando');
+      limpiarResaltadosDeArrastre();
+      if (e.dataTransfer) {
+        try {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', url);
+        } catch (_) {
+          // Sin dataTransfer real (pruebas o navegadores raros).
+        }
+      }
+      return;
+    }
+    const card = t.closest('.folder-card');
+    if (!card || card.getAttribute('draggable') !== 'true') return;
+    const carpeta = carpetaDeTarjetaEnRejilla(card);
+    if (!carpeta) return;
+    const titulo = tituloMostrable(carpeta.title);
+    arrastreCarpeta = {
+      id: String(carpeta.id),
+      parentId: carpeta.padreId === undefined ? null : carpeta.padreId,
+      titulo,
     };
-    a.classList.add('is-arrastrando');
+    card.classList.add('is-arrastrando');
     limpiarResaltadosDeArrastre();
-
     if (e.dataTransfer) {
       try {
         e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', url);
+        e.dataTransfer.setData('text/plain', titulo);
       } catch (_) {
-        // Sin dataTransfer real (pruebas o navegadores raros).
+        // Sin dataTransfer real.
       }
     }
   });
 
-  a.addEventListener('dragend', () => {
-    a.classList.remove('is-arrastrando');
-    arrastreMarcador = null;
-    limpiarResaltadosDeArrastre();
-  });
-
-  // Soltar OTRA tarjeta encima reordena dentro de la carpeta abierta.
-  prepararDestinoDeReorden(a, item);
-
-  /*
-   * Atajos de la tarjeta enfocada: M mover (abre el desplegable de la
-   * barra de selección), Delete borrar con Undo y Alt+↑/↓ reordenar en su
-   * carpeta. En modo selección, Espacio marca/desmarca; el resto manda la barra.
-   */
-  a.addEventListener('keydown', (e) => {
-    if (e.altKey && !e.ctrlKey && !e.metaKey &&
-        (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
-      if (estadoSeleccion.activo) return;
-      e.preventDefault();
-      void moverMarcadorConFlechas(item, e.key === 'ArrowUp' ? -1 : 1);
+  grid.addEventListener('dragend', (e) => {
+    const t = objetivoDe(e);
+    if (!t) return;
+    const a = t.closest('.bookmark-card');
+    if (a) {
+      a.classList.remove('is-arrastrando');
+      arrastreMarcador = null;
+      limpiarResaltadosDeArrastre();
       return;
     }
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
-    if (estadoSeleccion.activo) {
-      // Espacio marca/desmarca como un botón (en un <a> el Enter ya dispara
-      // el clic; el espacio, sin esto, solo haría scroll de página).
-      if (e.key === ' ') {
-        e.preventDefault();
-        alternarSeleccionDeMarcador(item);
+    const card = t.closest('.folder-card');
+    if (card) {
+      card.classList.remove('is-arrastrando');
+      arrastreCarpeta = null;
+      limpiarResaltadosDeArrastre();
+    }
+  });
+
+  grid.addEventListener('dragover', (e) => {
+    const t = objetivoDe(e);
+    if (!t) return;
+    const a = t.closest('.bookmark-card');
+    if (a) {
+      const item = itemDeMarcadorEnRejilla(a);
+      if (!item || !puedeReordenarEn(item)) return;
+      if (e.preventDefault) e.preventDefault();
+      if (e.dataTransfer) {
+        try { e.dataTransfer.dropEffect = 'move'; } catch (_) { /* sin dataTransfer */ }
       }
+      const despues = ladoDeCaidaEnTarjeta(e, a);
+      a.classList.toggle('is-reorden-despues', despues);
+      a.classList.toggle('is-reorden-antes', !despues);
       return;
     }
-
-    const tecla = String(e.key || '').toLowerCase();
-
-    if (tecla === 'm') {
-      e.preventDefault();
-      entrarEnSeleccion();
-      estadoSeleccion.marcadores.set(String(item.id), {
-        url,
-        titulo: item.title || '',
-      });
-      sincronizarBarraDeSeleccion();
-      const select = document.getElementById('seleccion-destino');
-      if (select && typeof select.focus === 'function') select.focus();
-      return;
+    const card = t.closest('.folder-card');
+    if (!card) return;
+    const parentId = String(card.getAttribute('data-carpeta-id') || '');
+    if (!parentId || !puedeSoltarEn(parentId)) return;
+    if (e.preventDefault) e.preventDefault();
+    if (e.dataTransfer) {
+      try { e.dataTransfer.dropEffect = 'move'; } catch (_) { /* sin dataTransfer */ }
     }
-
-    if (e.key === 'Delete') {
-      e.preventDefault();
-      void borrarMarcadoresConUndo([String(item.id)]);
-    }
+    card.classList.add('is-drop');
   });
 
-  return wrap;
+  grid.addEventListener('dragleave', (e) => {
+    const t = objetivoDe(e);
+    if (!t) return;
+    const a = t.closest('.bookmark-card');
+    if (a) {
+      limpiarReordenDe(a);
+      return;
+    }
+    const card = t.closest('.folder-card');
+    if (card) card.classList.remove('is-drop');
+  });
+
+  grid.addEventListener('drop', async (e) => {
+    const t = objetivoDe(e);
+    if (!t) return;
+    const a = t.closest('.bookmark-card');
+    if (a) {
+      const item = itemDeMarcadorEnRejilla(a);
+      if (!item || !puedeReordenarEn(item)) return;
+      if (e.preventDefault) e.preventDefault();
+      const despues = ladoDeCaidaEnTarjeta(e, a);
+      limpiarReordenDe(a);
+      const idOrigen = String(arrastreMarcador.ids[0]);
+      arrastreMarcador = null;
+      await reordenarMarcador(idOrigen, String(nivel.folderId), String(item.id), despues);
+      return;
+    }
+    const card = t.closest('.folder-card');
+    if (!card) return;
+    const parentId = String(card.getAttribute('data-carpeta-id') || '');
+    if (!parentId || !puedeSoltarEn(parentId)) return;
+    if (e.preventDefault) e.preventDefault();
+    card.classList.remove('is-drop');
+    if (arrastreMarcador) {
+      const ids = arrastreMarcador.ids.slice();
+      arrastreMarcador = null;
+      void moverMarcadores(ids, parentId, { limpiarSeleccion: true });
+      return;
+    }
+    if (arrastreCarpeta) {
+      const id = arrastreCarpeta.id;
+      arrastreCarpeta = null;
+      void moverCarpeta(id, parentId);
+    }
+  });
 }
 
 // ----------------------------------------------------------------- Búsqueda
@@ -4403,9 +4679,28 @@ function initPanelesDeLaColumna() {
     let arrastrando = false;
     let ultimoY = 0;
     let altoDeArrastre = 0;
+    // Un movimiento por frame: los pointermove de alta frecuencia se acumulan
+    // en yPendiente y solo se aplican al pintar (o al soltar, para no perder
+    // el último tramo).
+    let yPendiente = null;
+    let rafPendiente = null;
+    const puedeRaf = typeof requestAnimationFrame === 'function';
+
+    const aplicarPendiente = () => {
+      if (!arrastrando || yPendiente === null) return;
+      const y = yPendiente;
+      yPendiente = null;
+      mover(indice, y - ultimoY, altoDeArrastre);
+      ultimoY = y;
+    };
 
     const soltar = () => {
       if (!arrastrando) return;
+      if (rafPendiente !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafPendiente);
+      }
+      rafPendiente = null;
+      aplicarPendiente();
       arrastrando = false;
       altoDeArrastre = 0;
       divisor.classList.remove('is-arrastrando');
@@ -4417,15 +4712,24 @@ function initPanelesDeLaColumna() {
 
     const alMover = (e) => {
       if (!arrastrando) return;
-      const y = Number(e && e.clientY) || 0;
-      mover(indice, y - ultimoY, altoDeArrastre);
-      ultimoY = y;
+      yPendiente = Number(e && e.clientY) || 0;
       if (e && e.preventDefault) e.preventDefault();
+      if (!puedeRaf) {
+        aplicarPendiente();
+        return;
+      }
+      if (rafPendiente !== null) return;
+      rafPendiente = requestAnimationFrame(() => {
+        rafPendiente = null;
+        aplicarPendiente();
+      });
     };
 
     divisor.addEventListener('pointerdown', (e) => {
       if (e && e.button !== undefined && e.button !== 0) return;
       arrastrando = true;
+      yPendiente = null;
+      rafPendiente = null;
       ultimoY = Number(e && e.clientY) || 0;
       // El alto útil de la columna se mide UNA vez por arrastre: es lo que
       // permite mover las zonas sin medir el layout en cada movimiento.
@@ -4855,35 +5159,6 @@ async function reordenarMarcador(id, parentId, idDestino, despues) {
   refrescarVistaActual();
   ofrecerDeshacer('Reordered 1 bookmark.', () => restaurarMovimientos([previo]));
   return true;
-}
-
-/** Convierte una tarjeta de marcador en destino de reordenación. */
-function prepararDestinoDeReorden(elemento, item) {
-  if (!elemento || typeof elemento.addEventListener !== 'function') return;
-
-  elemento.addEventListener('dragover', (e) => {
-    if (!puedeReordenarEn(item)) return;
-    if (e.preventDefault) e.preventDefault();
-    if (e.dataTransfer) {
-      try { e.dataTransfer.dropEffect = 'move'; } catch (_) { /* sin dataTransfer real */ }
-    }
-    const despues = ladoDeCaidaEnTarjeta(e, elemento);
-    elemento.classList.toggle('is-reorden-despues', despues);
-    elemento.classList.toggle('is-reorden-antes', !despues);
-  });
-
-  elemento.addEventListener('dragleave', () => limpiarReordenDe(elemento));
-
-  elemento.addEventListener('drop', async (e) => {
-    if (!puedeReordenarEn(item)) return;
-    if (e.preventDefault) e.preventDefault();
-    const despues = ladoDeCaidaEnTarjeta(e, elemento);
-    limpiarReordenDe(elemento);
-
-    const idOrigen = String(arrastreMarcador.ids[0]);
-    arrastreMarcador = null;
-    await reordenarMarcador(idOrigen, String(nivel.folderId), String(item.id), despues);
-  });
 }
 
 /** Convierte una carpeta (tarjeta o nodo del árbol) en destino de arrastre. */
@@ -5661,7 +5936,7 @@ function initNavegacion() {
   window.addEventListener('scroll', () => {
     clearTimeout(temporizadorNavegacion);
     temporizadorNavegacion = setTimeout(guardarNavegacion, 200);
-  });
+  }, { passive: true });
 }
 
 /* ------------------------------------------------------ Multiselección */
