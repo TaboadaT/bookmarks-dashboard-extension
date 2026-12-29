@@ -4,6 +4,38 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.54.0] - 2026-12-29
+
+### Añadido
+- Firma del árbol en la caché (`firmaDeArbol`, FNV-1a de 32 bits + nº de nodos
+  sobre id/parentId/index/title/url/dateAdded): si el árbol fresco tiene la
+  misma firma que lo cacheado no se reescribe IndexedDB; si cambia, se guarda la
+  firma nueva. La lectura inicial recupera la firma para saltarse escrituras
+  redundantes en pestañas nuevas.
+- Actualización de la caché tras eventos de bookmarks:
+  `programarCacheTrasEvento()` (debounce 700 ms) pide un árbol fresco y actualiza
+  la caché cuando el cambio se resuelve de forma dirigida; si el evento acaba
+  en refresco completo, `programarRefresco()` cancela ese temporizador porque el
+  refresco ya lee árbol fresco y lo guarda.
+- `scripts/medir.js --cache-arbol`: mide la primera pestaña sin caché, espera a
+  que se escriba la caché y publica rondas con caché (tarjetas desde caché,
+  árbol fresco aplicado, `desdeCache`); `--cache-arbol` implica 20.000
+  marcadores si no se pasa `--sintetico`.
+- `msArbolFrescoAplicado` junto a `msPrimerasTarjetas` para separar el primer
+  pintado cacheado del momento en que se aplica el árbol fresco.
+- Prueba 186 ampliada: firma guardada/leída, no reescritura si no cambia,
+  reescritura si cambia, lectura fresca y actualización de caché tras evento, y
+  `medir.js --cache-arbol`.
+
+### Cambiado
+- Medido con `node scripts/medir.js --cache-arbol --rondas 3` (20.000
+  marcadores): primera pestaña sin caché **160 ms** hasta las tarjetas; con
+  caché **50,6 ms** de mediana (~3,2× más rápido), con el árbol fresco aplicado
+  a los 140,3 ms y `desdeCache: sí` en todas las rondas; DCL 23,2 ms, load
+  25,8 ms.
+- README actualizado (caché con firma/eventos, comando `--cache-arbol` y
+  regresiones).
+
 ## [1.53.0] - 2026-12-29
 
 ### Añadido

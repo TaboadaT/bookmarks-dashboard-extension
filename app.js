@@ -604,6 +604,8 @@ const marcasRendimientoInit = [];
 const marcasRendimientoCarga = [];
 /* performance.now() cuando la primera rejilla de carpetas quedó pintada. */
 let msPrimerasTarjetas = null;
+/* performance.now() cuando el árbol fresco de Chrome quedó aplicado. */
+let msArbolFrescoAplicado = null;
 let perfActivo = false;
 
 /*
@@ -623,6 +625,10 @@ const ARBOL_CACHE_MAX_NODOS = 60000;
 const ARBOL_CACHE_MAX_PROFUNDIDAD = 100;
 let temporizadorCacheArbol = null;
 let arbolParaCachear = null;
+let temporizadorCacheEvento = null;
+// Firma del último árbol que sabemos que está en la caché (leído o escrito):
+// si el árbol fresco tiene la misma, no se reescribe IndexedDB.
+let firmaArbolEnCache = null;
 
 function abrirBdArbol() {
   return new Promise((resolver, rechazar) => {
@@ -665,13 +671,60 @@ function validarArbolDeCache(arbol) {
   return nodos > 0;
 }
 
+/**
+ * Firma barata y determinista del árbol (FNV-1a de 32 bits + nº de nodos) para
+ * no reescribir la caché cuando el árbol fresco es el mismo. Valida también
+ * forma, tamaño y profundidad; devuelve '' si el árbol no es cacheable.
+ */
+function firmaDeArbol(raiz) {
+  if (!raiz || typeof raiz !== 'object' || !Array.isArray(raiz.children)) return '';
+  let h = 2166136261;
+  const mezclar = (valor) => {
+    const s = valor === null || valor === undefined ? '' : String(valor);
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    h ^= 0x1f;
+    h = Math.imul(h, 16777619);
+  };
+  let nodos = 0;
+  const pila = [[raiz, 0]];
+  while (pila.length > 0) {
+    const [nodo, profundidad] = pila.pop();
+    if (!nodo || typeof nodo !== 'object') continue;
+    nodos++;
+    if (nodos > ARBOL_CACHE_MAX_NODOS || profundidad > ARBOL_CACHE_MAX_PROFUNDIDAD) return '';
+    mezclar(nodo.id);
+    mezclar(nodo.parentId);
+    mezclar(nodo.index);
+    mezclar(nodo.title);
+    mezclar(nodo.url);
+    mezclar(nodo.dateAdded);
+    if (!Array.isArray(nodo.children)) continue;
+    for (const hijo of nodo.children) pila.push([hijo, profundidad + 1]);
+  }
+  if (nodos === 0) return '';
+  return (h >>> 0).toString(16) + ':' + nodos;
+}
+
 function validarRegistroCache(registro) {
   if (!registro || typeof registro !== 'object') return null;
   const guardadoEn = Number(registro.guardadoEn) || 0;
   const edad = Date.now() - guardadoEn;
   if (edad < 0 || edad > ARBOL_CACHE_TTL_MS) return null;
   if (!validarArbolDeCache(registro.arbol)) return null;
-  return { arbol: registro.arbol, guardadoEn };
+  return {
+    arbol: registro.arbol,
+    guardadoEn,
+    firma: typeof registro.firma === 'string' && registro.firma ? registro.firma : null,
+  };
+}
+
+function consumirRegistroCache(registro) {
+  const valido = validarRegistroCache(registro);
+  firmaArbolEnCache = valido && valido.firma ? valido.firma : null;
+  return valido;
 }
 
 function leerArbolDeCache() {
@@ -684,7 +737,7 @@ function leerArbolDeCache() {
         pre.consumido = true;
         const registro = pre.registro;
         pre.registro = null;
-        resolver(validarRegistroCache(registro));
+        resolver(consumirRegistroCache(registro));
       };
       if (pre.listo) entregar();
       else pre.oyentes.push(entregar);
@@ -703,7 +756,7 @@ function leerArbolDeCache() {
       const peticion = tx.objectStore(ARBOL_CACHE_ALMACEN).get(ARBOL_CACHE_CLAVE);
       peticion.onsuccess = () => {
         cerrar();
-        try { resolver(validarRegistroCache(peticion.result)); } catch (_) { resolver(null); }
+        try { resolver(consumirRegistroCache(peticion.result)); } catch (_) { resolver(null); }
       };
       peticion.onerror = () => { cerrar(); resolver(null); };
     } catch (_) {
@@ -713,10 +766,10 @@ function leerArbolDeCache() {
   })).catch(() => null);
 }
 
-function guardarArbolDeCache(raiz) {
-  if (typeof indexedDB === 'undefined' || !raiz || !validarArbolDeCache(raiz)) {
-    return Promise.resolve(false);
-  }
+function guardarArbolDeCache(raiz, firma) {
+  if (typeof indexedDB === 'undefined' || !raiz) return Promise.resolve(false);
+  const firmaFinal = typeof firma === 'string' && firma ? firma : firmaDeArbol(raiz);
+  if (!firmaFinal) return Promise.resolve(false);
   return abrirBdArbol().then((bd) => new Promise((resolver) => {
     let cerrada = false;
     const cerrar = () => {
@@ -726,8 +779,15 @@ function guardarArbolDeCache(raiz) {
     };
     try {
       const tx = bd.transaction(ARBOL_CACHE_ALMACEN, 'readwrite');
-      tx.objectStore(ARBOL_CACHE_ALMACEN).put({ guardadoEn: Date.now(), arbol: raiz }, ARBOL_CACHE_CLAVE);
-      tx.oncomplete = () => { cerrar(); resolver(true); };
+      tx.objectStore(ARBOL_CACHE_ALMACEN).put(
+        { guardadoEn: Date.now(), arbol: raiz, firma: firmaFinal },
+        ARBOL_CACHE_CLAVE
+      );
+      tx.oncomplete = () => {
+        cerrar();
+        firmaArbolEnCache = firmaFinal;
+        resolver(true);
+      };
       tx.onerror = () => { cerrar(); resolver(false); };
       tx.onabort = () => { cerrar(); resolver(false); };
     } catch (_) {
@@ -739,7 +799,8 @@ function guardarArbolDeCache(raiz) {
 
 /**
  * Programa el guardado del árbol en la caché tras un margen (para no competir
- * con el primer pintado). Varias cargas seguidas escriben solo el último árbol.
+ * con el primer pintado). Varias cargas seguidas escriben solo el último árbol;
+ * si la firma coincide con lo ya cacheado, no se toca IndexedDB.
  */
 function programarGuardadoArbolEnCache(raiz, esperaMs = 1200) {
   if (typeof indexedDB === 'undefined' || !raiz) return;
@@ -750,11 +811,36 @@ function programarGuardadoArbolEnCache(raiz, esperaMs = 1200) {
     const arbol = arbolParaCachear;
     arbolParaCachear = null;
     if (!arbol) return;
-    guardarArbolDeCache(arbol);
+    const firma = firmaDeArbol(arbol);
+    if (!firma || firma === firmaArbolEnCache) return;
+    guardarArbolDeCache(arbol, firma);
   };
   const espera = Number(esperaMs);
   temporizadorCacheArbol = setTimeout(guardar, Number.isFinite(espera) && espera >= 0 ? espera : 1200);
   if (temporizadorCacheArbol && temporizadorCacheArbol.unref) temporizadorCacheArbol.unref();
+}
+
+/**
+ * Tras un evento de bookmarks (que puede llegar por cambios en otra ventana) se
+ * actualiza la caché con un árbol fresco, con debounce. Si el evento acaba en
+ * refresco completo, programarRefresco() cancela este temporizador y la caché se
+ * guarda desde refrescarVistaActual().
+ */
+function programarCacheTrasEvento(esperaMs = 700) {
+  if (typeof indexedDB === 'undefined') return;
+  if (temporizadorCacheEvento !== null) clearTimeout(temporizadorCacheEvento);
+  const ejecutar = () => {
+    temporizadorCacheEvento = null;
+    if (!apiDisponible() || importando || importandoPropio) return;
+    chrome.bookmarks.getTree((tree) => {
+      const err = ultimoError();
+      if (err || !Array.isArray(tree) || tree.length === 0) return;
+      programarGuardadoArbolEnCache(tree[0], 0);
+    });
+  };
+  const espera = Number(esperaMs);
+  temporizadorCacheEvento = setTimeout(ejecutar, Number.isFinite(espera) && espera >= 0 ? espera : 700);
+  if (temporizadorCacheEvento && temporizadorCacheEvento.unref) temporizadorCacheEvento.unref();
 }
 
 function ahoraPerf() {
@@ -1888,9 +1974,11 @@ function loadBookmarks() {
       limpiezaInicialDeColores();
       updateStats();
       pintarNivelActual({ silencioso: true });
+      const tFinCache = ahoraPerf();
+      if (msArbolFrescoAplicado === null) msArbolFrescoAplicado = Math.round(tFinCache * 10) / 10;
       programarGuardadoArbolEnCache(tree[0]);
       cargaFrescaAplicada = true;
-      if (inicioCarga) registrarMarcaCache('actualizacion tras cache', ahoraPerf() - tRecibido);
+      if (inicioCarga) registrarMarcaCache('actualizacion tras cache', tFinCache - tRecibido);
       return;
     }
 
@@ -1906,6 +1994,7 @@ function loadBookmarks() {
     pintarNivelActual();
     const tFin = ahoraPerf();
     if (msPrimerasTarjetas === null) msPrimerasTarjetas = Math.round(tFin * 10) / 10;
+    if (msArbolFrescoAplicado === null) msArbolFrescoAplicado = Math.round(tFin * 10) / 10;
     programarGuardadoArbolEnCache(tree[0]);
     cargaFrescaAplicada = true;
     if (inicioCarga) {
@@ -2018,6 +2107,12 @@ function refrescarVistaActual() {
 
 /** Colapsa en una sola recarga una ráfaga de eventos de bookmarks. */
 function programarRefresco() {
+  // El refresco completo ya lee un árbol fresco y guarda la caché: no hace
+  // falta además la lectura específica de la caché tras evento.
+  if (temporizadorCacheEvento !== null) {
+    clearTimeout(temporizadorCacheEvento);
+    temporizadorCacheEvento = null;
+  }
   clearTimeout(temporizadorActualizacion);
   temporizadorActualizacion = setTimeout(refrescarVistaActual, ACTUALIZACION_DEBOUNCE_MS);
 }
@@ -2357,6 +2452,9 @@ function alCambiar(evento, ...args) {
   if (importando || importandoPropio) return;
 
   versionContenido++;
+  // La caché especulativa también se mantiene al día con cambios externos;
+  // si el evento acaba en refresco completo, programarRefresco() lo cancela.
+  programarCacheTrasEvento();
 
   switch (evento) {
     case 'onCreated':

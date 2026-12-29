@@ -61,7 +61,7 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
 | `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local y smoke real con la extensión cargada. |
-| `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing; `--sintetico 2000` siembra un perfil grande por la API de bookmarks y `--fondo` un fondo pesado con preview) y análisis informativo de código/CSS sin uso. |
+| `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing; `--sintetico 2000` siembra un perfil grande por la API de bookmarks, `--cache-arbol` compara primera pestaña sin caché con rondas cacheadas y `--fondo` mide un fondo pesado con preview) y análisis informativo de código/CSS sin uso. |
 | `scripts/smoke-local.ps1` / `scripts/smoke-extension.js` | Smoke `file://` sin extensión y smoke real con `--load-extension` por CDP (Chrome for Testing). |
 | `scripts/instalar-chrome-for-testing.ps1` | Descarga Chrome for Testing (el Chrome estable bloquea `--load-extension` desde la 137). |
 | `scripts/empaquetar.ps1` | Genera el zip de `dist/` (incluye `importacion-worker.js`; deja fuera tests y herramientas). |
@@ -1195,6 +1195,7 @@ reproducibles viven en `scripts/` pero no entran en el paquete distribuido.
 | P29 | La foto completa del fondo (hasta 1,5 MB) seguía en `localStorage`, con su cuota de ~5 MB y lectura síncrona en `tema.js` al arrancar. ¿Merece la pena diferir pasos de `init()` con 20.000 marcadores? | La foto completa pasa a IndexedDB; `localStorage` guarda solo el preview y las fotos antiguas se migran en segundo plano. `?perf=1` añade las fases de `loadBookmarks`. Decisión medida: **ningún paso de `init()` merece diferirse**. | Perfil de 20.000 marcadores: todos los pasos de `init()` ≤1 ms (solo `columna lateral` 1 ms); `loadBookmarks` ~103 ms = espera de `getTree` 95,4 ms + `procesarArbol` 3,1 ms + `pintarNivelActual` 4,6 ms + resto 0,2 ms. Fondo con preview: DCL 17,5 ms, load 19 ms, FCP 40 ms; CRUD real de IndexedDB validado en el smoke |
 | P30 | Con 20.000 marcadores la espera de `chrome.bookmarks.getTree` (~90 ms) empezaba cuando `app.js` ya había arrancado: la API se solapaba con nada y las primeras tarjetas tardaban ~111 ms. | `precarga-arbol.js` lanza `getTree` desde el `<head>`; `loadBookmarks` consume la precarga una vez (o espera su callback) y los refrescos siguen pidiendo árbol fresco. `msPrimerasTarjetas` se publica en `medir.js --sintetico`. | `medir.js --sintetico 20000 --rondas 3`: **119,2 ms** hasta las primeras tarjetas (DCL 25,6 / load 27,9 ms; mediana de esa corrida). Medición puntual del mismo perfil: en caliente ~111 → 105–107 ms; la mayor parte de los ~90 ms es la propia API de Chrome. Siguiente margen: caché especulativa del árbol en IndexedDB (con riesgo de obsolescencia breve) |
 | P31 | Cada pestaña nueva esperaba ~90 ms a `chrome.bookmarks.getTree` aunque el árbol apenas hubiera cambiado; leer 3,2 MB de IndexedDB tarda ~10 ms, pero lanzado tarde (a la vez que `getTree`) se demoraba ~120 ms. | Caché especulativa del árbol en IndexedDB (`bookmarks-dashboard-arbol-cache`): `precarga-arbol.js` la lee en el `<head>` antes de lanzar `getTree`; el primer pintado sale del árbol cacheado (sin guardarlo como snapshot) y el fresco, al llegar, reprocesa y repinta la vista actual en silencio. TTL 24 h, máx. 60.000 nodos/100 niveles, validación de forma; si el fresco llega antes, la caché se ignora; si falla, se conserva lo cacheado. Escritura diferida 1200 ms tras cargas/refrescos. | 20.000 marcadores: primera pestaña sin caché ~108–119 ms hasta las tarjetas; con caché **~40,5–41 ms** (~65–75 ms menos, ~60 % más rápido). `marcasRendimientoCarga` muestra `lectura cache` ~1–14 ms, `primer pintado desde cache` ~7–9 ms y `actualizacion tras cache` ~5–9 ms. Riesgo asumido: obsolescencia breve (normalmente la espera de `getTree`, ~90 ms) si los marcadores cambian fuera de esta pestaña; no se usa para borrar/mover ni como snapshot |
+| P32 | La caché se reescribía entera aunque el árbol fresco no hubiera cambiado, y no se enteraba de cambios externos resueltos de forma dirigida (onCreated/onChanged/onMoved...). | Firma FNV-1a + nº de nodos guardada en el registro: si el árbol fresco coincide con la firma cacheada no se escribe IndexedDB. `programarCacheTrasEvento()` (debounce 700 ms) pide un árbol fresco y actualiza la caché tras cambios; `programarRefresco()` cancela ese temporizador si el evento acaba en refresco completo. `medir.js --cache-arbol` hace la comparación reproducible. | `node scripts/medir.js --cache-arbol --rondas 3` (20.000 marcadores): primera pestaña sin caché **160 ms** hasta las tarjetas; con caché **50,6 ms** de mediana (~3,2× más rápido), árbol fresco aplicado a los 140,3 ms, `desdeCache: sí` en las 3 rondas; DCL 23,2 ms, load 25,8 ms |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1727,6 +1728,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\instalar-chrome-for-testing.p
 node scripts\medir.js --rondas 3
 node scripts\medir.js --sintetico 2000 --rondas 3   # perfil sintético grande
 node scripts\medir.js --sintetico 20000 --rondas 1  # 20.000 marcadores
+node scripts\medir.js --cache-arbol --rondas 3      # sin caché vs caché (20.000)
 node scripts\medir.js --fondo --rondas 3            # fondo pesado con preview
 
 # Paquete para distribuir (dist\bookmarks-dashboard-v<VERSION>.zip).
@@ -1747,7 +1749,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **183 secciones y 2246 comprobaciones**, todas
+Al final imprime el total: hoy son **183 secciones y 2255 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1914,6 +1916,7 @@ reintroducir:
 | `?perf=1` perfila también `loadBookmarks` | Que el coste de 20.000 marcadores se atribuya a `init()` cuando los pasos marcan ≤1 ms y la espera está en `getTree`/`procesarArbol`/pintado. |
 | `precarga-arbol.js` lanza `getTree` desde el `<head>` una sola vez | Que la precarga se ignore, que `loadBookmarks` repita `getTree` tras consumirla, que un callback pendiente se pierda, que un refresco use el árbol viejo o que el script haga algo fuera de `chrome-extension://`. |
 | La caché especulativa del árbol pinta antes que `getTree` y se reemplaza por el fresco | Que el árbol cacheado se use como snapshot para operaciones que necesitan frescura, que el fresco pise una vista ya navegada, que una caché caducada/corrupta o demasiado grande se cuele, que el fresco llegue antes y se pinte igualmente el viejo, o que un fallo de la caché rompa la carga normal. |
+| La caché no se reescribe si la firma no cambia y se actualiza tras eventos | Que cada pestaña nueva reescriba 3 MB en IndexedDB sin cambios, que un evento dirigido deje la caché vieja, que el refresco completo duplique la lectura de `getTree`, o que `medir.js --cache-arbol` no reproduzca la comparación sin/con caché. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

@@ -14060,8 +14060,12 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const guardado186 = almacenCache186(idb186a).get('ultimo');
     ok(guardado186 && typeof guardado186.guardadoEn === 'number' && guardado186.arbol === h186a.arbol,
       'la caché guarda el árbol y la marca de tiempo');
+    ok(typeof guardado186.firma === 'string' && guardado186.firma.length > 0,
+      'y una firma para detectar si el árbol cambió');
     eq(await leer(h186a.ctx, 'leerArbolDeCache().then((c) => c && c.arbol.children.length)'),
       h186a.arbol.children.length, 'leerArbolDeCache devuelve el árbol guardado');
+    eq(await leer(h186a.ctx, 'leerArbolDeCache().then((c) => c && c.firma)'), guardado186.firma,
+      'y también su firma');
     guardado186.guardadoEn = Date.now() - 25 * 60 * 60 * 1000;
     eq(await leer(h186a.ctx, 'leerArbolDeCache().then((c) => c === null)'), true,
       'una caché de más de 24 h se descarta');
@@ -14069,12 +14073,45 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(await leer(h186a.ctx, 'leerArbolDeCache().then((c) => c === null)'), true,
       'una caché con forma inválida se descarta');
     almacenCache186(idb186a).clear();
-    vm.runInContext('programarGuardadoArbolEnCache(ultimoArbolRaiz || null, 10);', h186a.ctx);
     h186a.sandbox.__arbol186 = h186a.arbol;
+    vm.runInContext('firmaArbolEnCache = null; programarGuardadoArbolEnCache(__arbol186, 10);', h186a.ctx);
+    await esperar(60);
+    const reg186a = almacenCache186(idb186a).get('ultimo');
+    ok(!!reg186a, 'programarGuardadoArbolEnCache guarda en diferido (con espera configurable en la prueba)');
+    const fechaVieja186 = 123;
+    reg186a.guardadoEn = fechaVieja186;
     vm.runInContext('programarGuardadoArbolEnCache(__arbol186, 10);', h186a.ctx);
     await esperar(60);
-    ok(!!almacenCache186(idb186a).get('ultimo'),
-      'programarGuardadoArbolEnCache guarda en diferido (con espera configurable en la prueba)');
+    eq(almacenCache186(idb186a).get('ultimo').guardadoEn, fechaVieja186,
+      'si la firma no cambió, no se reescribe IndexedDB');
+    const copiaCambiada186 = JSON.parse(JSON.stringify(h186a.arbol));
+    copiaCambiada186.children[0].title = 'Cambiado 186';
+    h186a.sandbox.__arbolCambiado186 = copiaCambiada186;
+    vm.runInContext('programarGuardadoArbolEnCache(__arbolCambiado186, 10);', h186a.ctx);
+    await esperar(80);
+    const regCambiado186 = almacenCache186(idb186a).get('ultimo');
+    ok(regCambiado186.guardadoEn !== fechaVieja186 &&
+       regCambiado186.arbol.children[0].title === 'Cambiado 186' &&
+       regCambiado186.firma !== reg186a.firma,
+      'si el árbol cambia, se reescribe la caché con la firma nueva');
+    // Evento externo: se pide un árbol fresco y se actualiza la caché.
+    const copiaEvento186 = JSON.parse(JSON.stringify(h186a.arbol));
+    copiaEvento186.children[0].title = 'Evento 186';
+    h186a.sandbox.__arbolEvento186 = copiaEvento186;
+    h186a.sandbox.__getTreeEvento186 = 0;
+    h186a.sandbox.chrome.bookmarks.getTree = (cb) => {
+      h186a.sandbox.__getTreeEvento186++;
+      cb(JSON.parse(JSON.stringify([h186a.sandbox.__arbolEvento186])));
+    };
+    vm.runInContext('programarCacheTrasEvento(10);', h186a.ctx);
+    await esperar(140);
+    eq(await leer(h186a.ctx, '__getTreeEvento186'), 1,
+      'un evento programa una lectura fresca de getTree para la caché');
+    eq(almacenCache186(idb186a).get('ultimo').arbol.children[0].title, 'Evento 186',
+      'y la caché se actualiza con ese árbol fresco');
+    ok(fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8')
+      .includes('programarCacheTrasEvento();'),
+      'alCambiar() programa la actualización de la caché tras evento');
 
     // B) Flujo especulativo: la caché pinta primero (sin ser snapshot) y el
     //    árbol fresco la reemplaza cuando llega.
@@ -14110,6 +14147,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'al llegar el árbol fresco desaparece lo que solo estaba en la caché');
     ok(await leer(h186b.ctx, 'snapshotArbolVigente() !== null'),
       'y el árbol fresco sí queda como snapshot');
+    ok(typeof (await leer(h186b.ctx, 'msArbolFrescoAplicado')) === 'number',
+      'y msArbolFrescoAplicado queda medido');
     vm.runInContext(
       'clearTimeout(temporizadorCacheArbol); temporizadorCacheArbol = null;' +
       'programarGuardadoArbolEnCache(ultimoArbolRaiz, 10);',
@@ -14175,6 +14214,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'cuando llega el árbol fresco se reemplaza el cacheado');
     ok(await leer(h186d.ctx, 'snapshotArbolVigente() !== null'),
       'y queda como snapshot el árbol fresco');
+    ok(fs.readFileSync(path.join(__dirname, '..', 'scripts', 'medir.js'), 'utf8')
+      .includes('--cache-arbol'), 'medir.js acepta --cache-arbol para medir la caché');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

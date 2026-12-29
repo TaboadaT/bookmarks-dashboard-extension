@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bookmarks Dashboard",
-  "version": "1.53.0",
+  "version": "1.54.0",
   "description": "A Grafana-inspired dashboard for your Chrome Bookmarks.",
   "minimum_chrome_version": "105",
   "permissions": [

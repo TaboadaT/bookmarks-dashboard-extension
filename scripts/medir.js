@@ -211,6 +211,9 @@ async function medirRondaSintetica(puerto, id, datos) {
         loadMs: Math.round((nav.loadEventEnd || 0) * 10) / 10,
         fcpMs: paints['first-contentful-paint'] ?? null,
         msTarjetas: (typeof msPrimerasTarjetas === 'number' ? Math.round(msPrimerasTarjetas * 10) / 10 : null),
+        msFrescoAplicado: (typeof msArbolFrescoAplicado === 'number' ? Math.round(msArbolFrescoAplicado * 10) / 10 : null),
+        desdeCache: Array.isArray(marcasRendimientoCarga) &&
+          marcasRendimientoCarga.some((marca) => marca && marca[0] === 'primer pintado desde cache'),
         nodosIniciales: document.getElementsByTagName('*').length,
         tarjetasRaiz: document.querySelectorAll('#main-content-grid .folder-card').length,
       };
@@ -316,7 +319,7 @@ async function medirRondaSintetica(puerto, id, datos) {
 }
 
 function resumirRondasSinteticas(rondas) {
-  const claves = ['dclMs', 'loadMs', 'fcpMs', 'msTarjetas', 'msBench', 'msCarpeta', 'msArbol', 'msIndice',
+  const claves = ['dclMs', 'loadMs', 'fcpMs', 'msTarjetas', 'msFrescoAplicado', 'msBench', 'msCarpeta', 'msArbol', 'msIndice',
     'msBusquedaLocal', 'msBusquedaPrecalentada', 'nodosIniciales', 'nodosCarpeta', 'heapMB',
     'layoutMs', 'recalcStyleMs', 'scriptMs', 'tareaMs'];
   const resumen = {};
@@ -333,6 +336,7 @@ function resumirRondasSinteticas(rondas) {
   resumen.tarjetasCarpeta = rondas[0].tarjetasCarpeta;
   resumen.resultadosLocales = rondas[0].resultadosLocales;
   resumen.precalentado = rondas[0].precalentado;
+  resumen.desdeCache = rondas.every((r) => r.desdeCache === true);
   return resumen;
 }
 
@@ -378,6 +382,54 @@ async function sembrarFondoSintetico(puerto, id) {
       return { full: full.length, preview: preview.length };
     })()`);
     return datos;
+  } finally {
+    cdp.cerrar();
+    try {
+      await fetch('http://127.0.0.1:' + puerto + '/json/close/' + encodeURIComponent(target.id));
+    } catch (_) { /* el target se cierra al matar Chrome */ }
+  }
+}
+
+/**
+ * Primera pestaña sobre un perfil recién sembrado: mide la carga sin caché y
+ * espera a que se escriba la caché del árbol para lanzar después las rondas
+ * con caché (--cache-arbol).
+ */
+async function medirPrimeraCargaSinCache(puerto, id) {
+  const target = await abrirPagina(puerto, 'chrome-extension://' + id + '/index.html');
+  const cdp = await new Cdp(target.webSocketDebuggerUrl).abrir();
+  try {
+    await cdp.enviar('Runtime.enable');
+    await cdp.enviar('Page.enable');
+    await cdp.enviar('Log.enable');
+    const completa = await esperarA(async () => (await cdp.evaluar('document.readyState')) === 'complete', 20000);
+    if (!completa) throw new Error('La primera página no terminó de cargar');
+    const listo = await esperarA(async () =>
+      await cdp.evaluar("document.querySelectorAll('#main-content-grid .folder-card').length > 0"), 20000, 50);
+    if (!listo) throw new Error('La primera página no pintó tarjetas');
+    await esperar(150);
+    const datos = await cdp.evaluar(`(() => {
+      const nav = performance.getEntriesByType('navigation')[0] || {};
+      const paints = {};
+      performance.getEntriesByType('paint').forEach((p) => { paints[p.name] = Math.round(p.startTime * 10) / 10; });
+      return {
+        dclMs: Math.round((nav.domContentLoadedEventEnd || 0) * 10) / 10,
+        loadMs: Math.round((nav.loadEventEnd || 0) * 10) / 10,
+        fcpMs: paints['first-contentful-paint'] ?? null,
+        msTarjetas: (typeof msPrimerasTarjetas === 'number' ? Math.round(msPrimerasTarjetas * 10) / 10 : null),
+        msFrescoAplicado: (typeof msArbolFrescoAplicado === 'number' ? Math.round(msArbolFrescoAplicado * 10) / 10 : null),
+        desdeCache: Array.isArray(marcasRendimientoCarga) &&
+          marcasRendimientoCarga.some((marca) => marca && marca[0] === 'primer pintado desde cache'),
+      };
+    })()`);
+    let cacheOk = false;
+    const limite = Date.now() + 4000;
+    while (Date.now() < limite) {
+      cacheOk = await cdp.evaluar('leerArbolDeCache().then((c) => !!(c && c.arbol))');
+      if (cacheOk) break;
+      await esperar(150);
+    }
+    return { ...datos, cacheOk };
   } finally {
     cdp.cerrar();
     try {
@@ -547,6 +599,8 @@ async function main() {
     if (sintetico > 50000) sintetico = 50000;
   }
   const conFondo = argv.includes('--fondo');
+  const conCacheArbol = argv.includes('--cache-arbol');
+  if (conCacheArbol && sintetico === 0) sintetico = 20000;
   const comoJson = argv.includes('--json');
 
   const t = tamanos();
@@ -562,12 +616,19 @@ async function main() {
   let sesion = null;
   let datosSinteticos = null;
   let datosFondo = null;
+  let datosCacheArbol = null;
   try {
     sesion = await lanzarChromeForTesting(exe);
     const sw = await esperarServiceWorker(sesion.puerto);
     if (!sw) throw new Error('No apareció el service worker de Bookmarks Dashboard.');
     if (sintetico > 0) {
       datosSinteticos = await sembrarBibliotecaSintetica(sesion.puerto, sw.id, sintetico);
+      if (conCacheArbol) {
+        datosCacheArbol = await medirPrimeraCargaSinCache(sesion.puerto, sw.id);
+        if (!datosCacheArbol.cacheOk) {
+          throw new Error('La caché del árbol no se escribió en IndexedDB (--cache-arbol)');
+        }
+      }
       for (let i = 0; i < nRondas; i++) {
         rondas.push(await medirRondaSintetica(sesion.puerto, sw.id, datosSinteticos));
       }
@@ -588,6 +649,7 @@ async function main() {
       chromeForTesting: exe,
       rondas: nRondas,
       sintetico: sintetico > 0 ? { marcadores: sintetico, datos: datosSinteticos } : null,
+      cacheArbol: datosCacheArbol ? { primeraSinCache: datosCacheArbol, resumen: { desdeCache: resumen.desdeCache } } : null,
       fondo: datosFondo,
       tamanos: {
         totalBytes: t.totalBytes,
@@ -628,7 +690,14 @@ async function main() {
     console.log('  Carga inicial:        DCL ' + fmt(resumen.dclMs.mediana) + ' ms | load ' +
       fmt(resumen.loadMs.mediana) + ' ms | FCP ' + fmt(resumen.fcpMs.mediana) + ' ms');
     console.log('  Tarjetas raíz:        ' + fmt(resumen.msTarjetas.mediana) +
-      ' ms desde el inicio de la navegación');
+      ' ms desde el inicio de la navegación' +
+      (datosCacheArbol ? ' (desde caché: ' + (resumen.desdeCache ? 'sí' : 'NO') + ')' : ''));
+    if (datosCacheArbol) {
+      console.log('  Primera pestaña sin caché: DCL ' + fmt(datosCacheArbol.dclMs) + ' ms | load ' +
+        fmt(datosCacheArbol.loadMs) + ' ms | FCP ' + fmt(datosCacheArbol.fcpMs) + ' ms | tarjetas ' +
+        fmt(datosCacheArbol.msTarjetas) + ' ms');
+      console.log('  Con caché: árbol fresco aplicado a los ' + fmt(resumen.msFrescoAplicado.mediana) + ' ms');
+    }
     console.log('  Nodos DOM inicial:    ' + fmt(resumen.nodosIniciales.mediana) +
       ' (tarjetas raíz: ' + resumen.tarjetasBench + ')');
     console.log('  Abrir Bench:          ' + fmt(resumen.msBench.mediana) + ' ms (' +
@@ -701,6 +770,7 @@ module.exports = {
   resumirRondasSinteticas,
   sembrarBibliotecaSintetica,
   medirRondaSintetica,
+  medirPrimeraCargaSinCache,
   sembrarFondoSintetico,
   mediana,
 };
