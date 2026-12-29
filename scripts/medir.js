@@ -190,7 +190,8 @@ async function medirRondaSintetica(puerto, id, datos) {
       throw new Error('La rejilla raíz no pintó tarjetas (sintético): ' + diagnostico +
         ' | ' + erroresDe(cdp).slice(0, 3).join(' ; '));
     }
-    await esperar(300);
+    // Da tiempo al precalentamiento del índice (350 ms tras el callback idle).
+    await esperar(500);
 
     const datosRonda = await cdp.evaluar(`(async () => {
       const info = ${JSON.stringify(datos)};
@@ -212,6 +213,15 @@ async function medirRondaSintetica(puerto, id, datos) {
         nodosIniciales: document.getElementsByTagName('*').length,
         tarjetasRaiz: document.querySelectorAll('#main-content-grid .folder-card').length,
       };
+
+      // 0) Índice precalentado en segundo plano tras el arranque.
+      const precalentado = !!(indiceMarcadoresCache && indiceMarcadoresVersion === versionContenido);
+      let msBusquedaPrecalentada = null;
+      if (precalentado) {
+        const tp = ahora();
+        await buscarTokensLocales('benchmark pagina', { texto: 'benchmark pagina' }, new Set());
+        msBusquedaPrecalentada = ahora() - tp;
+      }
 
       // 1) Abrir Bench (carpetas de 100 marcadores).
       const tBench = ahora();
@@ -267,6 +277,8 @@ async function medirRondaSintetica(puerto, id, datos) {
         tarjetasCarpeta,
         nodosCarpeta,
         msArbol: redondear(msArbol),
+        precalentado,
+        msBusquedaPrecalentada: redondear(msBusquedaPrecalentada),
         msIndice: redondear(msIndice),
         msBusquedaLocal: redondear(msBusquedaLocal),
         resultadosLocales,
@@ -304,7 +316,7 @@ async function medirRondaSintetica(puerto, id, datos) {
 
 function resumirRondasSinteticas(rondas) {
   const claves = ['dclMs', 'loadMs', 'fcpMs', 'msBench', 'msCarpeta', 'msArbol', 'msIndice',
-    'msBusquedaLocal', 'nodosIniciales', 'nodosCarpeta', 'heapMB',
+    'msBusquedaLocal', 'msBusquedaPrecalentada', 'nodosIniciales', 'nodosCarpeta', 'heapMB',
     'layoutMs', 'recalcStyleMs', 'scriptMs', 'tareaMs'];
   const resumen = {};
   for (const k of claves) {
@@ -319,6 +331,7 @@ function resumirRondasSinteticas(rondas) {
   resumen.tarjetasBench = rondas[0].tarjetasBench;
   resumen.tarjetasCarpeta = rondas[0].tarjetasCarpeta;
   resumen.resultadosLocales = rondas[0].resultadosLocales;
+  resumen.precalentado = rondas[0].precalentado;
   return resumen;
 }
 
@@ -621,7 +634,9 @@ async function main() {
       resumen.tarjetasCarpeta + ' marcadores; nodos DOM ' +
       fmt(resumen.nodosCarpeta.mediana) + ')');
     console.log('  Repintar árbol:       ' + fmt(resumen.msArbol.mediana) + ' ms');
-    console.log('  Índice local:         ' + fmt(resumen.msIndice.mediana) + ' ms');
+    console.log('  Índice precalentado:  ' + (resumen.precalentado ? 'sí' : 'no') +
+      ' | 1ª búsqueda sobre él: ' + fmt(resumen.msBusquedaPrecalentada.mediana) + ' ms');
+    console.log('  Índice local (frío):  ' + fmt(resumen.msIndice.mediana) + ' ms');
     console.log('  Búsqueda local 2 tok: ' + fmt(resumen.msBusquedaLocal.mediana) + ' ms (' +
       resumen.resultadosLocales + ' resultados)');
     console.log('  Heap tras la ronda:   ' + fmt(resumen.heapMB.mediana) + ' MB');

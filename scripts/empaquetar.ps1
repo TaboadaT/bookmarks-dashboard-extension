@@ -43,7 +43,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 try {
     $archivos = @(
         'manifest.json', 'index.html', 'styles.css', 'background.js',
-        'theme-init.js', 'comun.js', 'bookmarks-import.js', 'link-check.js', 'deshacer.js',
+        'theme-init.js', 'urls.js', 'comun.js', 'bookmarks-import.js', 'link-check.js', 'deshacer.js',
         'utilidades.js', 'herramientas.js', 'tema.js', 'apariencia.js', 'cuentas.js',
         'papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js',
         'paleta.js', 'importacion.js', 'importacion-worker.js', 'enlaces.js', 'extensiones.js',

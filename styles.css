@@ -1659,6 +1659,10 @@ button:focus-visible {
     font-family: inherit;
     text-align: left;
     cursor: pointer;
+    /* Filas de enlaces/otros navegadores: pueden ser cientos; las lejanas al
+       viewport no se maquetan hasta acercarse. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 48px;
 }
 
 .imp-fila:hover {
@@ -1996,6 +2000,9 @@ button:focus-visible {
     gap: 5px;
     padding: 2px 3px;
     border-radius: 4px;
+    /* El explorador de importación admite hasta ~2.000 filas de árbol. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 28px;
 }
 
 .imp-nodo:hover {

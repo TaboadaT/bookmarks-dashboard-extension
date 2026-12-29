@@ -785,9 +785,10 @@
       herramientas.js (exportar), link-check.js (motor de enlaces) y
       bookmarks-import.js (parsers) se piden al primer uso real desde app.js
       (programarCargaDiferida y los bootstrap de cada sección). theme-init va en
-      el <head> porque debe correr antes del primer pintado; comun.js reúne los
-      helpers mínimos que necesitan app.js, el popup y el service worker.
+      el <head> porque debe correr antes del primer pintado; urls.js reúne la
+      normalización de URLs para el SW/popup y comun.js el resto de helpers.
     -->
+    <script src="urls.js"></script>
     <script src="comun.js"></script>
     <script src="deshacer.js"></script>
     <script src="utilidades.js"></script>

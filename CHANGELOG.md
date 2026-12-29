@@ -4,6 +4,37 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.50.0] - 2026-12-29
+
+### Añadido
+- `urls.js` (2,4 KB): `normalizarUrl`, `urlImportable` y sus constantes, separados
+  de `comun.js`. El service worker y el popup cargan solo `urls.js` (antes 12,2 KB
+  de `comun.js`); la página lo carga antes que `comun.js` y el Worker importa
+  `urls.js` → `comun.js` → `bookmarks-import.js`.
+- Delegación de eventos en `#folder-tree`: 7 oyentes una vez en el contenedor
+  (click, keydown, dragstart, dragend, dragover, dragleave, drop) en vez de
+  ~5–7 listeners por fila (hasta ~3.000–4.200 en el árbol de 600 nodos).
+  Conserva twisty, navegación, M, Delete, arrastre y soltado.
+- Índice de búsqueda compacto (enriquece el mismo objeto en vez de copiarlo con
+  spread), precalentado en segundo plano 350 ms después del arranque y camino
+  rápido para búsquedas solo de texto (sin mapa de puntos ni filtro extra).
+- `content-visibility: auto` + `contain-intrinsic-size` en `.imp-fila` (enlaces y
+  otros navegadores, 48 px) y `.imp-nodo` (árbol de importación, 28 px).
+- `ampliarNivel` monta el tramo en un `DocumentFragment` y lo inserta en la
+  rejilla de una sola vez (con caída a inserción directa si no existe el API).
+- Prueba 183: delegación del árbol, índice compacto, precalentamiento sin cargar
+  enlaces, tamaño/reparto de `urls.js`, `DocumentFragment` y listas de paneles.
+
+### Cambiado
+- Medido con 20.000 marcadores (Chrome for Testing): la primera búsqueda local ya
+  no paga la construcción del índice (precalentado en idle; ~7 ms de búsqueda) y
+  la búsqueda local de 2 tokens baja de 10,7 ms a ~4,9 ms; el índice en frío se
+  mantiene en ~10 ms. Con 2.000 marcadores: primera búsqueda 1,1 ms y local
+  0,6 ms.
+- `medir.js --sintetico` espera al precalentamiento e informa del índice
+  precalentado y de la primera búsqueda sobre él.
+- README actualizado (archivos, rendimiento P28, comandos y regresiones).
+
 ## [1.49.0] - 2026-12-29
 
 ### Añadido

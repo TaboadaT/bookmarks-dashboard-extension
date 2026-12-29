@@ -3,10 +3,11 @@
  *
  * El parseo de un Bookmarks o de un HTML exportado grande es síncrono y
  * bloquearía el hilo de la página; aquí se hace fuera y se devuelve
- * { ok, leido } con `leido = { arbol, formato }` (o null). Reutiliza comun.js
- * y bookmarks-import.js con importScripts: los parsers son exactamente los
- * mismos que en el hilo principal. La CSP permite `worker-src 'self'`.
+ * { ok, leido } con `leido = { arbol, formato }` (o null). Reutiliza urls.js,
+ * comun.js y bookmarks-import.js con importScripts: los parsers son exactamente
+ * los mismos que en el hilo principal. La CSP permite `worker-src 'self'`.
  */
+importScripts('urls.js');
 importScripts('comun.js');
 importScripts('bookmarks-import.js');
 

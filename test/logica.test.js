@@ -34,6 +34,7 @@ const APARIENCIA_JS = path.join(__dirname, '..', 'apariencia.js');
 const CUENTAS_JS = path.join(__dirname, '..', 'cuentas.js');
 const EXTENSIONES_JS = path.join(__dirname, '..', 'extensiones.js');
 const UTILIDADES_JS = path.join(__dirname, '..', 'utilidades.js');
+const URLS_JS = path.join(__dirname, '..', 'urls.js');
 const COMUN_JS = path.join(__dirname, '..', 'comun.js');
 const HERRAMIENTAS_JS = path.join(__dirname, '..', 'herramientas.js');
 const IMPORT = path.join(__dirname, '..', 'bookmarks-import.js');
@@ -115,12 +116,20 @@ class El {
   }
   set textContent(v) { this._text = String(v); this.children = []; }
   appendChild(n) {
+    if (n && n.tagName === '#FRAGMENT') {
+      n.children.slice().forEach((hijo) => this.appendChild(hijo));
+      return n;
+    }
     if (n.parentNode) n.parentNode.removeChild(n);
     n.parentNode = this;
     this.children.push(n);
     return n;
   }
   insertBefore(n, ref) {
+    if (n && n.tagName === '#FRAGMENT') {
+      n.children.slice().forEach((hijo) => this.insertBefore(hijo, ref));
+      return n;
+    }
     if (n.parentNode) n.parentNode.removeChild(n);
     n.parentNode = this;
     if (ref === null || ref === undefined) { this.children.push(n); return n; }
@@ -294,6 +303,7 @@ function makeDocument() {
   doc.removeEventListener = El.prototype.removeEventListener.bind(doc);
   doc.dispatch = El.prototype.dispatch.bind(doc);
   doc.createTextNode = (t) => { const e = new El('#text'); e.textContent = t; return e; };
+  doc.createDocumentFragment = () => new El('#fragment');
   return doc;
 }
 
@@ -1455,6 +1465,7 @@ async function cargar(opciones = {}) {
   // El orden replica index.html: theme-init, bookmarks-import, link-check,
   // deshacer y por último app.js (los módulos puros no se referencian entre
   // sí al cargarse; app.js los usa en tiempo de ejecución).
+  vm.runInContext(fs.readFileSync(URLS_JS, 'utf8'), ctx, { filename: 'urls.js' });
   vm.runInContext(fs.readFileSync(COMUN_JS, 'utf8'), ctx, { filename: 'comun.js' });
   vm.runInContext(fs.readFileSync(DESHACER, 'utf8'), ctx, { filename: 'deshacer.js' });
   vm.runInContext(fs.readFileSync(UTILIDADES_JS, 'utf8'), ctx, { filename: 'utilidades.js' });
@@ -8676,7 +8687,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       .map((m) => m[1]);
     eq(
       scriptsIndex.join(','),
-      'theme-init.js,comun.js,deshacer.js,utilidades.js,app.js',
+      'theme-init.js,urls.js,comun.js,deshacer.js,utilidades.js,app.js',
       'los scripts inmediatos de index.html van en el orden esperado'
     );
 
@@ -13171,19 +13182,27 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const raiz181 = path.join(__dirname, '..');
     const leerArchivo181 = (rel) => fs.readFileSync(path.join(raiz181, rel), 'utf8');
 
-    // A) Reparto de ficheros: helpers mínimos en comun.js y motores fuera de cabeza.
+    // A) Reparto de ficheros: urls.js para SW/popup, comun.js para la página y motores fuera de cabeza.
+    const urlsSrc181 = leerArchivo181('urls.js');
+    for (const fn of ['normalizarUrl', 'urlImportable']) {
+      ok(new RegExp('function ' + fn + '\\s*\\(').test(urlsSrc181),
+        'urls.js define ' + fn);
+    }
     const comunSrc181 = leerArchivo181('comun.js');
-    for (const fn of ['normalizarUrl', 'urlImportable', 'limpiarTexto', 'atributo',
+    for (const fn of ['limpiarTexto', 'atributo',
       'esDominioLocal', 'leerTextoConTope', 'origenDeRed', 'origenesDeRed']) {
       ok(new RegExp('function ' + fn + '\\s*\\(').test(comunSrc181),
         'comun.js define ' + fn);
     }
-    ok(!/function\s+(parseBookmarkConFormato|parseCromiumBookmarks|parseFirefoxBackup)\b/.test(comunSrc181),
-      'comun.js no arrastra los parsers de bookmarks-import.js');
+    ok(!/function\s+(normalizarUrl|urlImportable)\s*\(/.test(comunSrc181),
+      'comun.js ya no duplica urls.js (el SW y el popup no lo cargan)');
+    ok(!/function\s+(parseBookmarkConFormato|parseCromiumBookmarks|parseFirefoxBackup)\b/.test(urlsSrc181) &&
+       !/function\s+(parseBookmarkConFormato|parseCromiumBookmarks|parseFirefoxBackup)\b/.test(comunSrc181),
+      'ni urls.js ni comun.js arrastran los parsers de bookmarks-import.js');
     ok(!/function\s+(comprobarEnlaces|clasificarRespuesta|puntoDeVerificacion)\b/.test(comunSrc181),
       'comun.js no arrastra el motor de link-check.js');
     ok(!/function\s+(normalizarUrl|urlImportable|limpiarTexto|atributo)\s*\(/.test(leerArchivo181('bookmarks-import.js')),
-      'bookmarks-import.js ya no duplica los helpers de comun.js');
+      'bookmarks-import.js ya no duplica los helpers de urls/comun');
     ok(!/function\s+(esDominioLocal|leerTextoConTope|origenDeRed|origenesDeRed)\s*\(/.test(leerArchivo181('link-check.js')),
       'link-check.js ya no duplica los helpers de comun.js');
     ok(/function\s+datosParaExportar\s*\(/.test(leerArchivo181('herramientas.js')) &&
@@ -13192,20 +13211,21 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     ok(/function\s+cederHilo\s*\(/.test(leerArchivo181('utilidades.js')),
       'cederHilo vive en el núcleo (utilidades.js)');
     const htmlIndex181 = leerArchivo181('index.html');
-    ok(/<script src="comun\.js"><\/script>/.test(htmlIndex181) &&
+    ok(/<script src="urls\.js"><\/script>\s*<script src="comun\.js"><\/script>/.test(htmlIndex181) &&
        !/<script src="(bookmarks-import|link-check|herramientas)\.js"><\/script>/.test(htmlIndex181),
-      'index.html solo carga comun.js en cabeza (ni parsers, ni motor, ni herramientas)');
-    ok(/<script src="comun\.js"><\/script>/.test(leerArchivo181('popup.html')) &&
-       !/<script src="bookmarks-import\.js"><\/script>/.test(leerArchivo181('popup.html')),
-      'popup.html carga comun.js (no el parser completo)');
-    ok(/importScripts\('comun\.js'\)/.test(leerArchivo181('background.js')) &&
-       !/importScripts\('bookmarks-import\.js'\)/.test(leerArchivo181('background.js')),
-      'el service worker solo importa comun.js (no los parsers)');
+      'index.html carga urls.js y comun.js en cabeza (ni parsers, ni motor, ni herramientas)');
+    ok(/<script src="urls\.js"><\/script>/.test(leerArchivo181('popup.html')) &&
+       !/<script src="(comun|bookmarks-import)\.js"><\/script>/.test(leerArchivo181('popup.html')),
+      'popup.html carga solo urls.js (ni comun ni el parser completo)');
+    ok(/importScripts\('urls\.js'\)/.test(leerArchivo181('background.js')) &&
+       !/importScripts\('(comun|bookmarks-import)\.js'\)/.test(leerArchivo181('background.js')),
+      'el service worker solo importa urls.js (~2 KB), no comun ni los parsers');
     const worker181 = leerArchivo181('importacion-worker.js');
-    ok(worker181.indexOf("importScripts('comun.js')") !== -1 &&
+    ok(worker181.indexOf("importScripts('urls.js')") !== -1 &&
+       worker181.indexOf("importScripts('comun.js')") > worker181.indexOf("importScripts('urls.js')") &&
        worker181.indexOf("importScripts('bookmarks-import.js')") > worker181.indexOf("importScripts('comun.js')"),
-      'el Worker importa comun.js antes que bookmarks-import.js');
-    const archivosCriticos181 = ['theme-init.js', 'comun.js', 'deshacer.js', 'utilidades.js', 'app.js'];
+      'el Worker importa urls.js, comun.js y bookmarks-import.js en orden');
+    const archivosCriticos181 = ['theme-init.js', 'urls.js', 'comun.js', 'deshacer.js', 'utilidades.js', 'app.js'];
     const bytesCriticos181 = archivosCriticos181.reduce(
       (suma, f) => suma + fs.statSync(path.join(raiz181, f)).size, 0);
     ok(bytesCriticos181 < 270 * 1024,
@@ -13586,6 +13606,101 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'medir.js exporta el banco de fondo sintético');
     ok(fs.readFileSync(path.join(raiz182, 'scripts', 'medir.js'), 'utf8').includes('--fondo'),
       'y acepta --fondo para medir el arranque con una foto pesada y su preview');
+  }
+
+  console.log('\n== 183. Rendimiento: delegación del árbol, índice compacto/precalentado, urls.js y fragmentos ==');
+  {
+    const raiz183 = path.join(__dirname, '..');
+    const leer183 = (rel) => fs.readFileSync(path.join(raiz183, rel), 'utf8');
+
+    // A) El árbol lateral delega: ninguna fila registra listeners propios.
+    const h183a = await cargar();
+    h183a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h183a.ctx);
+    await esperar(40);
+    const arbol183 = h183a.doc.getElementById('folder-tree');
+    const nombres183 = arbol183.querySelectorAll('.tree-name');
+    const twistys183 = arbol183.querySelectorAll('.tree-twisty');
+    ok(nombres183.length > 0 && twistys183.length > 0,
+      'el árbol lateral pinta nombres y twistys');
+    ok(nombres183.every((n) => Object.keys(n.listeners || {}).length === 0),
+      'las filas .tree-name no registran listeners propios (delegación)');
+    ok(twistys183.every((t) => Object.keys(t.listeners || {}).length === 0),
+      'los twistys tampoco');
+    for (const tipo of ['click', 'keydown', 'dragstart', 'dragend', 'dragover', 'dragleave', 'drop']) {
+      ok(((arbol183.listeners && arbol183.listeners[tipo]) || []).length === 1,
+        '#folder-tree escucha ' + tipo + ' una sola vez');
+    }
+    // El comportamiento delegado sigue vivo: clic en nombre navega a la carpeta.
+    const primerNombre183 = nombres183[0];
+    const idEsperado183 = String(primerNombre183.getAttribute('data-nodo-id'));
+    primerNombre183.click();
+    await esperar(50);
+    eq(await leer(h183a.ctx, 'String(estado.pila[estado.pila.length - 1].id)'), idEsperado183,
+      'un clic en .tree-name navega por la delegación');
+    eq(await leer(h183a.ctx, 'typeof prepararDestinoDeArrastre'), 'undefined',
+      'los antiguos helpers por-nodo se retiraron');
+
+    // B) Índice compacto: no duplica objetos ni campos.
+    const h183b = await cargar();
+    h183b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h183b.ctx);
+    await esperar(40);
+    const indice183 = await leer(h183b.ctx, 'indiceMarcadores()');
+    ok(Array.isArray(indice183) && indice183.length > 0, 'el índice tiene marcadores');
+    eq(Object.keys(indice183[0]).sort().join(','),
+      'id,parentId,title,tituloNorm,url,urlNorm',
+      'cada entrada del índice es un solo objeto con seis campos (sin spread duplicado)');
+    const filtradas183 = await leer(h183b.ctx,
+      'buscarTokensLocales("a", { texto: "a", site: "", folder: "", sinTitulo: false, rotos: false }, new Set())');
+    ok(Array.isArray(filtradas183) && filtradas183.length <= 15,
+      'la búsqueda local por texto sigue devolviendo como mucho 15 resultados');
+    eq(await leer(h183b.ctx, 'indiceMarcadoresCache === indiceMarcadores()'), true,
+      'y el índice se reutiliza mientras no cambie la versión');
+
+    // C) Precalentamiento en segundo plano sin cargar enlaces ni link-check.
+    const h183c = await cargar({ sinDiferidos: true });
+    h183c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h183c.ctx);
+    await esperar(40);
+    vm.runInContext('indiceMarcadoresCache = null; indiceMarcadoresVersion = -1; programarPrecalentamientoDeIndice();', h183c.ctx);
+    eq(await leer(h183c.ctx, 'indiceMarcadoresCache === null'), true,
+      'el índice aún no se ha construido al programar el precalentamiento');
+    await esperar(420);
+    ok(await leer(h183c.ctx,
+      '!!indiceMarcadoresCache && indiceMarcadoresVersion === versionContenido'),
+      'a los ~350 ms el índice queda precalentado sin haber buscado');
+    ok(!h183c.doc.querySelectorAll('script').some((s) => s.src === 'enlaces.js' || s.src === 'link-check.js'),
+      'y el precalentamiento no carga enlaces.js ni link-check.js');
+
+    // D) urls.js es pequeño y el SW/popup solo lo necesitan a él; el Worker
+    //    también carga comun/bookmarks y el fragmento se usa al ampliar.
+    const urlsSrc183 = leer183('urls.js');
+    ok(fs.statSync(path.join(raiz183, 'urls.js')).size < 3500,
+      'urls.js pesa menos de 3,5 KB (' + (fs.statSync(path.join(raiz183, 'urls.js')).size / 1024).toFixed(1) + ' KB)');
+    ok(/function\s+normalizarUrl\s*\(/.test(urlsSrc183) &&
+       /function\s+urlImportable\s*\(/.test(urlsSrc183) &&
+       !/function\s+limpiarTexto\s*\(/.test(urlsSrc183),
+      'urls.js solo lleva normalización/validación de URLs');
+    const appSrc183 = leer183('app.js');
+    ok(appSrc183.includes('document.createDocumentFragment') &&
+       appSrc183.includes('insertar(crearTarjetaCarpeta'),
+      'ampliarNivel monta el tramo en un DocumentFragment');
+    ok(typeof h183a.doc.createDocumentFragment === 'function',
+      'el arnés soporta DocumentFragment para probar el camino real');
+
+    const css183 = leer183('styles.css');
+    const regla183 = (selector) => {
+      const escapado = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = new RegExp('(?:^|\\n)' + escapado + '\\s*\\{([^}]*)\\}').exec(css183);
+      return m ? m[1] : '';
+    };
+    ok(/content-visibility:\s*auto/.test(regla183('.imp-fila')) &&
+       /contain-intrinsic-size:\s*auto\s+48px/.test(regla183('.imp-fila')),
+      '.imp-fila (enlaces/otros navegadores) usa content-visibility con alto intrínseco');
+    ok(/content-visibility:\s*auto/.test(regla183('.imp-nodo')) &&
+       /contain-intrinsic-size:\s*auto\s+28px/.test(regla183('.imp-nodo')),
+      '.imp-nodo (árbol de importación) usa content-visibility con alto intrínseco');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

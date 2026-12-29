@@ -1375,6 +1375,32 @@ function initImportacionBootstrap() {
  * activó Sync settings), se carga también ajustes.js (16,0 KB) para aplicar
  * los ajustes remotos y pintar el estado de Sync como antes.
  */
+let temporizadorPrecalentamientoIndice = null;
+
+/**
+ * Calienta el índice normalizado unos cientos de ms después del arranque:
+ * la primera búsqueda local (varios tokens u operadores) ya no paga su
+ * construcción síncrona. Si el árbol cambia antes, se construye la versión
+ * vigente; si no hay snapshot, no hace nada y la búsqueda lo pedirá al usarse.
+ */
+function programarPrecalentamientoDeIndice() {
+  if (temporizadorPrecalentamientoIndice !== null) return;
+  const construir = () => {
+    temporizadorPrecalentamientoIndice = null;
+    if (!apiDisponible()) return;
+    if (indiceMarcadoresCache && indiceMarcadoresVersion === versionContenido) return;
+    try {
+      indiceMarcadores();
+    } catch (_) {
+      // Se reconstruirá cuando haga falta buscar.
+    }
+  };
+  temporizadorPrecalentamientoIndice = setTimeout(construir, 350);
+  if (temporizadorPrecalentamientoIndice && temporizadorPrecalentamientoIndice.unref) {
+    temporizadorPrecalentamientoIndice.unref();
+  }
+}
+
 function programarCargaDiferida() {
   const cargarTodo = () => {
     // Los cargadores encadenan la inicialización del módulo (alCargarX).
@@ -1383,6 +1409,8 @@ function programarCargaDiferida() {
     void cargarModuloCaptura();
     void cargarModuloTema();
     void cargarModuloCuentas();
+    // El índice de búsqueda se calienta fuera del primer pintado.
+    programarPrecalentamientoDeIndice();
 
     // Sync activo: comprobar el permiso no pide nada al usuario (contains).
     try {
@@ -1429,6 +1457,7 @@ function init() {
     ['apariencia (diferida)', initAparienciaBootstrap],
     ['botones del ratón', initBotonesRaton],
     ['delegación de la rejilla', initDelegacionRejilla],
+    ['delegación del árbol', initDelegacionArbol],
     ['buscador', initSearch],
     ['búsquedas guardadas', initBuscadorGuardado],
     ['exportar (diferido)', initHerramientasBootstrap],
@@ -2214,11 +2243,14 @@ function indiceMarcadores() {
   if (indiceMarcadoresCache && indiceMarcadoresVersion === versionContenido) {
     return indiceMarcadoresCache;
   }
-  indiceMarcadoresCache = marcadoresDelArbol(raiz).map((bm) => ({
-    ...bm,
-    tituloNorm: sinAcentos(bm.title || ''),
-    urlNorm: sinAcentos(bm.url || ''),
-  }));
+  // Se enriquece el mismo objeto que devuelve marcadoresDelArbol en vez de
+  // copiarlo con spread: con 20.000 marcadores se ahorra un objeto y dos
+  // propiedades duplicadas por entrada (memoria y GC). Solo entran URLs seguras.
+  indiceMarcadoresCache = marcadoresDelArbol(raiz).filter((bm) => urlSegura(bm.url));
+  for (const bm of indiceMarcadoresCache) {
+    bm.tituloNorm = sinAcentos(bm.title || '');
+    bm.urlNorm = sinAcentos(bm.url || '');
+  }
   indiceMarcadoresVersion = versionContenido;
   return indiceMarcadoresCache;
 }
@@ -2588,11 +2620,27 @@ function ampliarNivel(grid) {
   let total;
   let mostrados;
 
+  /*
+   * El tramo se monta en un DocumentFragment y entra en la rejilla de una sola
+   * inserción: antes se hacía un insertBefore por tarjeta (100+ mutaciones
+   * sobre el DOM vivo). Si el entorno no trae fragment (algún mock mínimo), se
+   * cae a la inserción directa de siempre.
+   */
+  const fragmento = typeof document.createDocumentFragment === 'function'
+    ? document.createDocumentFragment()
+    : null;
+  const contenedor = fragmento || grid;
+  const insertar = (nodo) => {
+    if (!nodo) return;
+    if (fragmento) contenedor.appendChild(nodo);
+    else grid.insertBefore(nodo, nivel.aviso);
+  };
+
   if (nivel.tipo === 'raiz') {
     const desde = nivel.carpetasPintadas;
     const hasta = Math.min(desde + PAGINA_CARPETAS, nivel.carpetas.length);
     for (let i = desde; i < hasta; i++) {
-      grid.insertBefore(crearTarjetaCarpeta(nivel.carpetas[i]), nivel.aviso);
+      insertar(crearTarjetaCarpeta(nivel.carpetas[i]));
     }
     nivel.carpetasPintadas = hasta;
     total = nivel.carpetas.length;
@@ -2601,15 +2649,14 @@ function ampliarNivel(grid) {
     const desdeSub = nivel.subcarpetasPintadas;
     const hastaSub = Math.min(desdeSub + PAGINA_SUBCARPETAS, nivel.subcarpetas.length);
     for (let i = desdeSub; i < hastaSub; i++) {
-      grid.insertBefore(crearTarjetaSubcarpeta(nivel.subcarpetas[i]), nivel.aviso);
+      insertar(crearTarjetaSubcarpeta(nivel.subcarpetas[i]));
     }
     nivel.subcarpetasPintadas = hastaSub;
 
     const desdeBm = nivel.bookmarksPintados;
     const hastaBm = Math.min(desdeBm + PAGINA_BOOKMARKS, nivel.bookmarks.length);
     for (let i = desdeBm; i < hastaBm; i++) {
-      const card = crearTarjetaBookmark(nivel.bookmarks[i]);
-      if (card) grid.insertBefore(card, nivel.aviso);
+      insertar(crearTarjetaBookmark(nivel.bookmarks[i]));
     }
     nivel.bookmarksPintados = hastaBm;
 
@@ -2617,6 +2664,7 @@ function ampliarNivel(grid) {
     mostrados = hastaSub + hastaBm;
   }
 
+  if (fragmento) grid.insertBefore(fragmento, nivel.aviso);
   actualizarAviso(mostrados, total, siguienteTramo());
 }
 
@@ -3382,6 +3430,136 @@ function initDelegacionRejilla() {
   });
 }
 
+let delegacionArbolIniciada = false;
+
+/**
+ * Delegación de eventos de #folder-tree: un solo juego de oyentes para todas
+ * las filas visibles (hasta 600), en vez de ~5–7 por fila. Conserva el
+ * comportamiento del antiguo registro por nodo: twisty despliega, nombre
+ * navega, M inicia traslado, Delete borra y el arrastre mueve/suelta.
+ */
+function initDelegacionArbol() {
+  const arbol = document.getElementById('folder-tree');
+  if (!arbol || delegacionArbolIniciada) return;
+  delegacionArbolIniciada = true;
+
+  const objetivoDe = (e) =>
+    e && e.target && typeof e.target.closest === 'function' ? e.target : null;
+  const nombreDe = (e) => {
+    const t = objetivoDe(e);
+    return t ? t.closest('.tree-name') : null;
+  };
+  const idDe = (elemento) => String(elemento.getAttribute('data-nodo-id') || '');
+  const carpetaDe = (id, nombre) =>
+    estado.foldersMap.get(String(id)) || { id, title: (nombre && nombre.textContent) || '' };
+
+  arbol.addEventListener('click', (e) => {
+    const t = objetivoDe(e);
+    if (!t) return;
+    const twisty = t.closest('.tree-twisty');
+    if (twisty) {
+      if (twisty.disabled) return;
+      if (e.stopPropagation) e.stopPropagation();
+      const id = idDe(twisty);
+      if (id) alternarExpandido(id);
+      return;
+    }
+    const nombre = t.closest('.tree-name');
+    if (!nombre) return;
+    const id = idDe(nombre);
+    if (!id) return;
+    const carpeta = carpetaDe(id, nombre);
+    irACarpeta(id, carpeta.title || '');
+  });
+
+  arbol.addEventListener('keydown', (e) => {
+    const nombre = nombreDe(e);
+    if (!nombre) return;
+    const id = idDe(nombre);
+    if (!id) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (estadoSeleccion.activo) return;
+    if (e.key === 'Delete') {
+      if (e.preventDefault) e.preventDefault();
+      void borrarCarpetaConUndo(id);
+      return;
+    }
+    if (String(e.key || '').toLowerCase() === 'm') {
+      if (e.preventDefault) e.preventDefault();
+      iniciarTrasladoDeCarpeta(carpetaDe(id, nombre));
+    }
+  });
+
+  arbol.addEventListener('dragstart', (e) => {
+    const nombre = nombreDe(e);
+    if (!nombre || nombre.getAttribute('draggable') !== 'true') return;
+    const id = idDe(nombre);
+    if (!id) return;
+    const conocida = estado.foldersMap.get(String(id)) || null;
+    const titulo = (conocida ? conocida.title : nombre.textContent) || '';
+    arrastreCarpeta = {
+      id: String(id),
+      parentId: conocida ? conocida.padreId : null,
+      titulo,
+    };
+    nombre.classList.add('is-arrastrando');
+    limpiarResaltadosDeArrastre();
+    if (e.dataTransfer) {
+      try {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', titulo);
+      } catch (_) {
+        // Sin dataTransfer real.
+      }
+    }
+  });
+
+  arbol.addEventListener('dragend', (e) => {
+    const nombre = nombreDe(e);
+    if (!nombre) return;
+    nombre.classList.remove('is-arrastrando');
+    arrastreCarpeta = null;
+    limpiarResaltadosDeArrastre();
+  });
+
+  arbol.addEventListener('dragover', (e) => {
+    const nombre = nombreDe(e);
+    if (!nombre) return;
+    const parentId = idDe(nombre);
+    if (!parentId || !puedeSoltarEn(parentId)) return;
+    if (e.preventDefault) e.preventDefault();
+    if (e.dataTransfer) {
+      try { e.dataTransfer.dropEffect = 'move'; } catch (_) { /* sin dataTransfer */ }
+    }
+    nombre.classList.add('is-drop');
+  });
+
+  arbol.addEventListener('dragleave', (e) => {
+    const nombre = nombreDe(e);
+    if (nombre) nombre.classList.remove('is-drop');
+  });
+
+  arbol.addEventListener('drop', (e) => {
+    const nombre = nombreDe(e);
+    if (!nombre) return;
+    const parentId = idDe(nombre);
+    if (!parentId || !puedeSoltarEn(parentId)) return;
+    if (e.preventDefault) e.preventDefault();
+    nombre.classList.remove('is-drop');
+    if (arrastreMarcador) {
+      const ids = arrastreMarcador.ids.slice();
+      arrastreMarcador = null;
+      void moverMarcadores(ids, parentId, { limpiarSeleccion: true });
+      return;
+    }
+    if (arrastreCarpeta) {
+      const id = arrastreCarpeta.id;
+      arrastreCarpeta = null;
+      void moverCarpeta(id, parentId);
+    }
+  });
+}
+
 // ----------------------------------------------------------------- Búsqueda
 
 function initSearch() {
@@ -3721,18 +3899,29 @@ async function buscarTokensLocales(texto, filtros, excluirIds) {
     if (completo) coincidencias.push({ bm, puntos });
   }
 
-  const filtradas = aplicarFiltrosDeBusqueda(
-    coincidencias.map((c) => c.bm),
-    filtros
-  );
-  const puntosPorId = new Map(coincidencias.map((c) => [String(c.bm.id), c.puntos]));
+  const f = filtros || {};
+  const soloTexto = !f.site && !f.folder && !f.sinTitulo && !f.rotos;
+  let seleccion;
+  if (soloTexto) {
+    // Camino común (solo texto): el bucle ya comprobó todos los tokens y el
+    // índice solo contiene URLs seguras; no hace falta otro filtro ni un Map
+    // de puntos para miles de coincidencias.
+    seleccion = coincidencias;
+  } else {
+    const filtradas = aplicarFiltrosDeBusqueda(
+      coincidencias.map((c) => c.bm),
+      f
+    );
+    const puntosPorId = new Map();
+    for (const c of coincidencias) puntosPorId.set(String(c.bm.id), c.puntos);
+    seleccion = filtradas.map((bm) => ({ bm, puntos: puntosPorId.get(String(bm.id)) || 0 }));
+  }
 
-  return filtradas
-    .map((bm) => ({ bm, puntos: puntosPorId.get(String(bm.id)) || 0 }))
-    .sort((a, b) => {
-      if (b.puntos !== a.puntos) return b.puntos - a.puntos;
-      return compararTexto(a.bm.title || a.bm.url || '', b.bm.title || b.bm.url || '');
-    })
+  seleccion.sort((a, b) => {
+    if (b.puntos !== a.puntos) return b.puntos - a.puntos;
+    return compararTexto(a.bm.title || a.bm.url || '', b.bm.title || b.bm.url || '');
+  });
+  return seleccion
     .slice(0, BUSQUEDA_MAX_RESULTADOS)
     .map((c) => c.bm);
 }
@@ -4330,10 +4519,6 @@ function construirListaArbol(hijos, ancestros, presupuesto, actualId) {
     twisty.setAttribute('data-nodo-rol', 'twisty');
     twisty.setAttribute('aria-expanded', expandido ? 'true' : 'false');
     twisty.setAttribute('aria-label', `${expandido ? 'Collapse' : 'Expand'} ${hijo.title || 'folder'}`);
-    twisty.addEventListener('click', (e) => {
-      e.stopPropagation();
-      alternarExpandido(hijo.id);
-    });
     fila.appendChild(twisty);
 
     const colorCarpeta = colorDeCarpeta(hijo.id);
@@ -4351,22 +4536,11 @@ function construirListaArbol(hijos, ancestros, presupuesto, actualId) {
     nombre.title = hijo.title || '(untitled)';
     nombre.setAttribute('data-nodo-id', hijo.id);
     nombre.setAttribute('data-nodo-rol', 'nombre');
-    nombre.addEventListener('click', () => irACarpeta(hijo.id, hijo.title));
-    nombre.addEventListener('keydown', (e) => {
-      if (e.altKey || e.ctrlKey || e.metaKey) return;
-      if (estadoSeleccion.activo) return;
-      if (e.key === 'Delete') {
-        e.preventDefault();
-        void borrarCarpetaConUndo(hijo.id);
-        return;
-      }
-      if (String(e.key || '').toLowerCase() === 'm') {
-        e.preventDefault();
-        iniciarTrasladoDeCarpeta(hijo);
-      }
-    });
-    prepararDestinoDeArrastre(nombre, String(hijo.id));
-    prepararArrastreDeCarpeta(nombre, hijo.id, hijo.title || '');
+    // Los clics, teclas y el arrastre los atiende la delegación de #folder-tree
+    // (initDelegacionArbol): una fila no registra listeners propios. Sólo se
+    // marca `draggable` en las carpetas que no son permanentes de primer nivel.
+    const conocida = estado.foldersMap.get(String(hijo.id));
+    if (!(conocida && conocida.padreId === null)) nombre.setAttribute('draggable', 'true');
     fila.appendChild(nombre);
 
     if (hijo.count) fila.appendChild(crearElemento('span', 'tree-count', String(hijo.count)));
@@ -5161,44 +5335,6 @@ async function reordenarMarcador(id, parentId, idDestino, despues) {
   return true;
 }
 
-/** Convierte una carpeta (tarjeta o nodo del árbol) en destino de arrastre. */
-function prepararDestinoDeArrastre(elemento, parentId) {
-  if (!elemento || typeof elemento.addEventListener !== 'function') return;
-
-  elemento.addEventListener('dragover', (e) => {
-    if (!puedeSoltarEn(parentId)) return;
-
-    if (e.preventDefault) e.preventDefault();
-    if (e.dataTransfer) {
-      try { e.dataTransfer.dropEffect = 'move'; } catch (_) { /* sin dataTransfer real */ }
-    }
-    elemento.classList.add('is-drop');
-  });
-
-  elemento.addEventListener('dragleave', () => {
-    elemento.classList.remove('is-drop');
-  });
-
-  elemento.addEventListener('drop', (e) => {
-    if (!puedeSoltarEn(parentId)) return;
-    if (e.preventDefault) e.preventDefault();
-    elemento.classList.remove('is-drop');
-
-    if (arrastreMarcador) {
-      const ids = arrastreMarcador.ids.slice();
-      arrastreMarcador = null;
-      void moverMarcadores(ids, parentId, { limpiarSeleccion: true });
-      return;
-    }
-
-    if (arrastreCarpeta) {
-      const id = arrastreCarpeta.id;
-      arrastreCarpeta = null;
-      void moverCarpeta(id, parentId);
-    }
-  });
-}
-
 function limpiarResaltadosDeArrastre() {
   ['main-content-grid', 'folder-tree'].forEach((id) => {
     const cont = document.getElementById(id);
@@ -5213,48 +5349,6 @@ function limpiarResaltadosDeArrastre() {
 
   const papelera = document.getElementById('papelera');
   if (papelera) papelera.classList.remove('is-drop');
-}
-
-/** Hace arrastrable una carpeta (tarjeta o nodo del árbol). */
-function prepararArrastreDeCarpeta(elemento, id, titulo) {
-  if (!elemento || typeof elemento.addEventListener !== 'function') return;
-
-  /*
-   * Las carpetas de primer nivel son las permanentes de Chrome (Bookmarks
-   * bar, Other bookmarks): no se pueden mover, así que ni siquiera arrastran.
-   * Si el arrastre empezase, soltar acabaría en el rechazo de bookmarks.move.
-   */
-  const conocida = estado.foldersMap.get(String(id));
-  if (conocida && conocida.padreId === null) return;
-
-  elemento.setAttribute('draggable', 'true');
-
-  elemento.addEventListener('dragstart', (e) => {
-    const carpeta = estado.foldersMap.get(String(id));
-    arrastreCarpeta = {
-      id: String(id),
-      parentId: carpeta ? carpeta.padreId : null,
-      titulo: titulo || '',
-    };
-
-    elemento.classList.add('is-arrastrando');
-    limpiarResaltadosDeArrastre();
-
-    if (e.dataTransfer) {
-      try {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', titulo || '');
-      } catch (_) {
-        // Sin dataTransfer real.
-      }
-    }
-  });
-
-  elemento.addEventListener('dragend', () => {
-    elemento.classList.remove('is-arrastrando');
-    arrastreCarpeta = null;
-    limpiarResaltadosDeArrastre();
-  });
 }
 
 /** Posiciones originales de los ids que se pueden deshacer. */

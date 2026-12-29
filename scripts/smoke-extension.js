@@ -293,7 +293,7 @@ async function main() {
     const norm = await swCdp.evaluar(
       "typeof normalizarUrl === 'function' ? normalizarUrl('https://x.test/a/?utm_source=b') : 'sin-normalizador'"
     );
-    comprobar(norm === 'https://x.test/a', 'el SW carga comun.js y normaliza (obtuvo: ' + norm + ')');
+    comprobar(norm === 'https://x.test/a', 'el SW carga urls.js y normaliza (obtuvo: ' + norm + ')');
     const swVersion = await swCdp.evaluar('chrome.runtime.getManifest().version');
     comprobar(swVersion === manifiesto.version, 'el SW ve la versión ' + manifiesto.version);
     swCdp.cerrar();

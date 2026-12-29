@@ -33,7 +33,8 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `manifest.json` | Permisos, iconos, override de nueva pestaña, service worker, CSP. |
 | `index.html` | Estructura del panel. Sin scripts ni estilos inline. |
 | `theme-init.js` | Aplica tema, acento y fondo antes del primer pintado (con el preview pequeño del fondo propio, sin leer la imagen completa). Es además la **lista de opciones válidas y los topes** de la apariencia (`APARIENCIA_LIMITES`). |
-| `comun.js` | Helpers mínimos en cabeza: `normalizarUrl`, `urlImportable`, `limpiarTexto`, `atributo`, `esDominioLocal`, `leerTextoConTope`, `origenDeRed`/`origenesDeRed` y la clave de la copia de comprobación. Lo comparten app.js, el service worker, el popup, enfoque.js y el Worker sin cargar los motores grandes. |
+| `urls.js` | Módulo mínimo en cabeza (2,4 KB): `normalizarUrl`, `urlImportable` y sus constantes. Lo cargan el service worker y el popup solos, y la página antes que `comun.js`; el Worker lo importa primero. |
+| `comun.js` | Helpers mínimos en cabeza: `limpiarTexto`, `atributo`, `esDominioLocal`, `leerTextoConTope`, `origenDeRed`/`origenesDeRed` y la clave de la copia de comprobación. Lo comparten app.js, enfoque.js y el Worker sin cargar los motores grandes; ya no duplica `urls.js`. |
 | `styles.css` | Estilos; los colores viven en tokens (`:root`, los `[data-theme]` y los `[data-accent]`). |
 | `app.js` | Núcleo: lectura de marcadores, render, búsqueda, navegación, carga de módulos diferidos, bootstraps y helpers comunes (`obtenerArbolDeMarcadores`, `esCampoEditable`, `apiPermisosDisponible`, `comoPromesa`, `pedir/tiene/quitarPermisosOpcionales`, `abrirEnChrome`, diálogos). |
 | `utilidades.js` | En cabeza: búsquedas guardadas, títulos vacíos, colores de carpeta, `fechaDeHoy`, `descargarArchivo`, `cederHilo` y los helpers de IndexedDB (`IMPORT_BD_*`, `abrirBdImportacion`, `leer/escribir/borrar/vaciar`). La exportación vive en `herramientas.js`. |
@@ -50,12 +51,12 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `salud.js` | Bajo demanda: salud de la biblioteca y duplicados; se pide al pulsar sus botones o desde la paleta. |
 | `ayudante.js` | Bajo demanda: protocolo con el ayudante nativo; se pide junto con `importacion.js`. |
 | `importacion.js` | Bajo demanda: importar de otros navegadores (estado, detección automática y explorador); se pide al usar la sección Other Browsers, la paleta o el importador de Chrome, después de `bookmarks-import.js`. Los textos de más de 512 KB se parsean en `importacion-worker.js`; si no hay Worker o falla, se parsean en el hilo principal. |
-| `importacion-worker.js` | Web Worker de importación: carga `comun.js` y `bookmarks-import.js` con `importScripts` y devuelve `{ arbol, formato }` para textos grandes. La CSP permite `worker-src 'self'`. |
+| `importacion-worker.js` | Web Worker de importación: carga `urls.js`, `comun.js` y `bookmarks-import.js` con `importScripts` y devuelve `{ arbol, formato }` para textos grandes. La CSP permite `worker-src 'self'`. |
 | `enlaces.js` | Bajo demanda: motor de comprobación de enlaces y su explorador; se pide al pulsar Check links/Clear, tocar la sección Broken Links, abrir Salud o buscar con operadores. |
 | `popup.html` / `popup.js` | Popup del icono («Save this page»): título editable y carpeta destino recordada. |
 | `bookmarks-import.js` | Bajo demanda, módulo puro: parsers de marcadores (HTML, JSON de Chromium, JSON de Firefox), detección de perfiles, normalización de rutas, descompresión LZ4, topes de árbol y deduplicación. Usa `normalizarUrl`/`limpiarTexto`/`atributo` de `comun.js`; se pide con el ayudante, la importación o el Worker. Sin DOM ni API de Chrome. |
 | `link-check.js` | Bajo demanda, módulo puro: reúne los enlaces del árbol de Chrome, traduce la respuesta del servidor a una severidad honesta, agrupa los problemas y lanza la cola de comprobación. Usa `esDominioLocal`, `leerTextoConTope` y la clave de copia de `comun.js`; se pide antes que `enlaces.js` o desde la salud. Sin DOM ni `fetch` (la red se pasa por parámetros). |
-| `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `comun.js`, no carga los parsers). |
+| `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `urls.js`, 2,4 KB; no carga `comun.js` ni los parsers). |
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
 | `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local y smoke real con la extensión cargada. |
@@ -1183,6 +1184,7 @@ reproducibles viven en `scripts/` pero no entran en el paquete distribuido.
 | P25 | Cada pestaña nueva cargaba `link-check.js` (37,8 KB), `bookmarks-import.js` (22,0 KB) y la exportación de `utilidades.js` aunque no se usaran; cada tarjeta de marcador registraba ~9 listeners propios (hasta 12 en `chrome://`), 900–1.200 por página de 100; y el divisor/pomodoro gastaban frames y ticks de más. | `comun.js` (12,2 KB) reúne los helpers de uso inmediato; `link-check.js`, `bookmarks-import.js` y `herramientas.js` se piden en cadena al primer uso (con reintento si fallan); el service worker y el popup solo cargan `comun.js`. La rejilla usa delegación (8 oyentes una vez; 0 por tarjeta). El divisor va con rAF (flush al soltar), el scroll es pasivo, el Pomodoro alinea el tick al segundo y se pausa oculto, y `cederHilo()` usa `scheduler.yield`/`MessageChannel`. | JS crítico: **306,4 → 262,2 KB (-44,2 KB, -14,4 %)**. Perfil sintético de 2.000 marcadores (Chrome for Testing, 3 rondas): DCL 18,4 ms, load 19,6 ms, FCP 40 ms; abrir carpeta de 100 marcadores 12,7 ms (1.326 nodos DOM); índice local 1,1 ms y búsqueda de 2 tokens 1,6 ms; heap 6,2 MB. Worker/importación y smoke real validan la cadena diferida |
 | P26 | El fondo propio se leía de `localStorage` y se decodificaba entero (hasta 1,5 MB de base64) antes del primer pintado; las tarjetas y filas fuera del viewport se maquetaban aunque no se vieran. | Preview JPEG de 480 px en `themeWallpaperPreview` para el arranque; la foto completa se aplica tras `load` + dos frames (y las fotos antiguas generan su preview en segundo plano). `content-visibility: auto` + `contain-intrinsic-size: auto` en tarjetas, filas de recientes y filas del árbol lateral (con altos propios en densidad compacta). | Fondo sintético de 1.199,6 KB (3 rondas): sin preview DCL 23,8 / load 38,1 / FCP 64 ms; **con preview (41,9 KB): DCL 18,1 / load 19,6 / FCP 40 ms**; la imagen completa (1.228.386 caracteres) queda aplicada. Perfil de 2.000 marcadores: DCL 17,1 ms, load 18,3 ms, FCP 36 ms; abrir carpeta de 100 marcadores **4,9 ms** (antes 12,7 ms); ScriptDuration 7,4 ms |
 | P27 | ¿Partir `app.js` (223,7 KB) en más módulos diferidos para bajar el arranque? | Decisión: **no por ahora**. Con el JS crítico en 262,2 KB y DCL ~17 ms en el perfil de 2.000 marcadores, V8 ya compila perezosamente las funciones que no se usan; más fronteras y bootstraps costarían más pruebas y riesgo que los ~1–3 ms que se podrían recortar. | DCL 17,1 ms / ScriptDuration 7,4 ms / 2.000 marcadores; se revisará con 20.000+ marcadores o equipos más lentos |
+| P28 | El árbol lateral registraba ~5–7 listeners por fila (hasta ~3.000–4.200 en 600 nodos); el SW y el popup cargaban `comun.js` (12,2 KB) para usar ~2 KB; el índice copiaba cada marcador con spread y se construía en la primera búsqueda; los paneles de enlaces/importación pintaban cientos o miles de filas y la rejilla insertaba tarjeta a tarjeta. | `#folder-tree` delega en 7 oyentes (0 por fila); `urls.js` (2,4 KB) para SW/popup; índice compacto (mismo objeto con `tituloNorm`/`urlNorm`), precalentado en idle a los 350 ms y camino rápido sin filtro/Map para búsquedas de solo texto; `content-visibility` en `.imp-fila` y `.imp-nodo`; `ampliarNivel` usa `DocumentFragment`. | 20.000 marcadores: primera búsqueda sobre índice precalentado **~7 ms** (sin pagar los ~10 ms de construcción), búsqueda local de 2 tokens **4,9 ms** (antes 10,7 ms); 2.000: primera búsqueda **1,1 ms**, local **0,6 ms**. SW/popup: **12,2 → 2,4 KB** de JS al abrir; árbol de 600 nodos: **~3.000–4.200 → 7 listeners** |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1712,6 +1714,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\verificar.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\instalar-chrome-for-testing.ps1
 node scripts\medir.js --rondas 3
 node scripts\medir.js --sintetico 2000 --rondas 3   # perfil sintético grande
+node scripts\medir.js --sintetico 20000 --rondas 1  # 20.000 marcadores
 node scripts\medir.js --fondo --rondas 3            # fondo pesado con preview
 
 # Paquete para distribuir (dist\bookmarks-dashboard-v<VERSION>.zip).
@@ -1732,7 +1735,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **179 secciones y 2169 comprobaciones**, todas
+Al final imprime el total: hoy son **180 secciones y 2195 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1891,7 +1894,10 @@ reintroducir:
 | Divisor con rAF, scroll pasivo, Pomodoro alineado y `cederHilo` | Que un arrastre programe un frame por `pointermove`, que se pierda el último tramo al soltar, que el Pomodoro repinte 4 veces por segundo o que la salud/importación encadenen `setTimeout(0)` con el retardo de 4 ms. |
 | El banco sintético de `medir.js` siembra y resume el perfil grande | Que una optimización de render/búsqueda se valide solo con 2 tarjetas o que el perfil sintético no se pueda reproducir con `--sintetico N`. |
 | El fondo arranca con preview sin leer la imagen completa | Que el primer pintado vuelva a leer/decodificar hasta 1,5 MB de base64, que el preview se cuele sin pasar la lista blanca o su tope, que quitar el fondo deje el preview huérfano o que la foto completa no se aplique tras `load` + dos frames. |
-| Las tarjetas y filas largas usan `content-visibility: auto` | Que una carpeta de 100 marcadores o el árbol de 600 filas vuelvan a maquetar todo el contenido fuera del viewport; `contain-intrinsic-size` reserva su alto (también en densidad compacta). |
+| Las tarjetas y filas largas usan `content-visibility: auto` | Que una carpeta de 100 marcadores o el árbol de 600 filas vuelvan a maquetar todo el contenido fuera del viewport; `contain-intrinsic-size` reserva su alto (también en densidad compacta y en las listas de enlaces/importación). |
+| El árbol lateral y la rejilla delegan sin listeners por fila | Que el árbol vuelva a ~5–7 listeners por fila (miles en 600 nodos) o que la delegación pierda twisty, navegación, M/Delete o arrastre; `ampliarNivel` inserta el tramo en un `DocumentFragment`. |
+| `urls.js` separado de `comun.js` | Que el service worker o el popup vuelvan a cargar `comun.js` (12,2 KB) solo para normalizar URLs, o que el SW y la página normalicen distinto y dejen de deduplicar igual. |
+| El índice se precalienta y no se copia con spread | Que la primera búsqueda local pague la construcción del índice, que el precalentamiento cargue enlaces.js/link-check.js o que cada entrada del índice duplique el objeto del marcador. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |
