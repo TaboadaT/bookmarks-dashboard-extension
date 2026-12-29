@@ -1714,6 +1714,7 @@ function init() {
     ['enfoque (diferido)', initEnfoqueBootstrap],
     ['orden y filtros', initVista],
     ['multiselección', initSeleccion],
+    ['editor de marcadores', initEditorMarcador],
     ['colores de carpeta', initColoresDeCarpeta],
     ['salud y duplicados (diferido)', initSaludBootstrap],
     ['atajos (diferido)', initAtajosBootstrap],
@@ -2329,27 +2330,39 @@ function catalogoUrlsChrome() {
 function eventoCambiado(id, changeInfo) {
   if (!changeInfo) return false;
 
-  // Sólo el cambio de título afecta a lo que se pinta: las URLs no cambian
-  // ningún recuento, y el renombre no altera la estructura.
-  if (typeof changeInfo.title !== 'string') return false;
+  const cambioTitulo = typeof changeInfo.title === 'string';
+  const cambioUrl = typeof changeInfo.url === 'string';
+  // Sólo el título se puede aplicar de forma dirigida. Un cambio de URL
+  // afecta a la tarjeta, al icono, a la búsqueda y a la caché: se pide un
+  // refresco completo (devolviendo false).
+  if (!cambioTitulo && !cambioUrl) return false;
 
-  const carpeta = estado.foldersMap.get(id);
-  if (carpeta) {
-    carpeta.title = changeInfo.title;
-    // El nombre ordena el árbol lateral: si cambia, hay que reordenar.
-    estado.foldersVersion++;
-    // Se sincronizan TODOS los niveles de la pila que apunten a esta carpeta,
-    // no sólo la cima: la misma carpeta puede aparecer varias veces en su ruta.
-    estado.pila.forEach((n) => {
-      if (n.id === id) n.title = changeInfo.title || '(untitled)';
-    });
+  if (cambioTitulo) {
+    const carpeta = estado.foldersMap.get(id);
+    if (carpeta) {
+      carpeta.title = changeInfo.title;
+      // El nombre ordena el árbol lateral: si cambia, hay que reordenar.
+      estado.foldersVersion++;
+      // Se sincronizan TODOS los niveles de la pila que apunten a esta carpeta,
+      // no sólo la cima: la misma carpeta puede aparecer varias veces en su ruta.
+      estado.pila.forEach((n) => {
+        if (n.id === id) n.title = changeInfo.title || '(untitled)';
+      });
+    }
   }
-  // Si el marcador renombrado está seleccionado, la copia de la selección
-  // también lleva el título nuevo (se usa al abrir o archivar la selección).
+  // Si el marcador está seleccionado, la copia de la selección también se
+  // actualiza (se usa al abrir o archivar la selección).
   if (estadoSeleccion.activo) {
     const seleccionado = estadoSeleccion.marcadores.get(String(id));
-    if (seleccionado) seleccionado.titulo = changeInfo.title;
+    if (seleccionado) {
+      if (cambioTitulo) seleccionado.titulo = changeInfo.title;
+      if (cambioUrl) {
+        const urlNueva = urlSegura(changeInfo.url);
+        if (urlNueva) seleccionado.url = urlNueva;
+      }
+    }
   }
+  if (cambioUrl) return false;
   // Sea carpeta o bookmark, el repintado de recientes traerá el título nuevo.
   return true;
 }
@@ -3454,7 +3467,17 @@ function crearTarjetaBookmark(item) {
   copiar.type = 'button';
   copiar.setAttribute('aria-label', 'Copy link');
   copiar.title = 'Copy link';
+  copiar.setAttribute('data-marcador-id', String(item.id));
+  copiar.setAttribute('data-nodo-rol', 'marcador-copiar');
   wrap.appendChild(copiar);
+
+  const editar = crearElemento('button', 'bookmark-edit', '✎');
+  editar.type = 'button';
+  editar.setAttribute('aria-label', 'Edit bookmark');
+  editar.title = 'Edit bookmark';
+  editar.setAttribute('data-marcador-id', String(item.id));
+  editar.setAttribute('data-nodo-rol', 'marcador-editar');
+  wrap.appendChild(editar);
 
   /*
    * Arrastrar la tarjeta a una carpeta la mueve. En modo selección no se
@@ -3469,6 +3492,216 @@ function crearTarjetaBookmark(item) {
   );
 
   return wrap;
+}
+
+/* -------------------------------------------- Edición de marcadores */
+
+const EDITAR_TITULO_MAX = 500;
+const EDITAR_URL_MAX = 2048;
+
+const estadoEditorMarcador = {
+  abierto: false,
+  focoOrigen: null,
+  id: '',
+  tituloOriginal: '',
+  urlOriginal: '',
+  guardando: false,
+};
+
+/**
+ * Valida los campos del editor y calcula sólo lo que cambió. Función pura:
+ * la usan el diálogo y las pruebas sin tocar el DOM ni Chrome.
+ */
+function validarEdicionDeMarcador(titulo, url, original) {
+  const t = String(titulo === undefined || titulo === null ? '' : titulo).trim();
+  const u = String(url === undefined || url === null ? '' : url).trim();
+
+  if (!t) return { ok: false, campo: 'titulo', error: 'Title cannot be empty.' };
+  if (t.length > EDITAR_TITULO_MAX) {
+    return { ok: false, campo: 'titulo', error: `Title is too long (${EDITAR_TITULO_MAX} characters max).` };
+  }
+  if (!u) return { ok: false, campo: 'url', error: 'URL cannot be empty.' };
+  if (u.length > EDITAR_URL_MAX) {
+    return { ok: false, campo: 'url', error: `URL is too long (${EDITAR_URL_MAX} characters max).` };
+  }
+  if (!urlSegura(u) || !urlImportable(u)) {
+    return {
+      ok: false,
+      campo: 'url',
+      error: 'Enter a valid http(s), chrome:// or chrome-extension:// URL.',
+    };
+  }
+
+  const orig = original || {};
+  const tituloOriginal = String(orig.titulo === undefined || orig.titulo === null ? '' : orig.titulo).trim();
+  const urlOriginal = String(orig.url === undefined || orig.url === null ? '' : orig.url).trim();
+  const cambios = {};
+  if (t !== tituloOriginal) cambios.title = t;
+  if (u !== urlOriginal) cambios.url = u;
+
+  return {
+    ok: true,
+    campo: '',
+    error: '',
+    titulo: t,
+    url: u,
+    cambios,
+    sinCambios: Object.keys(cambios).length === 0,
+  };
+}
+
+function mostrarAvisoEditor(texto, campo) {
+  const aviso = document.getElementById('edit-aviso');
+  if (aviso) {
+    aviso.textContent = texto ? String(texto) : '';
+    aviso.classList.toggle('is-hidden', !texto);
+  }
+  const marcar = (el, malo) => {
+    if (!el) return;
+    if (malo) el.setAttribute('aria-invalid', 'true');
+    else el.removeAttribute('aria-invalid');
+  };
+  marcar(document.getElementById('edit-titulo'), campo === 'titulo');
+  marcar(document.getElementById('edit-url'), campo === 'url');
+}
+
+/**
+ * Abre el diálogo de edición con los datos del marcador. `origen` es el
+ * control que abrió el diálogo (botón de lápiz o tarjeta): el foco vuelve a
+ * él al cerrar o cancelar.
+ */
+function abrirEditorMarcador(item, origen) {
+  if (!apiDisponible() || typeof chrome.bookmarks.update !== 'function') {
+    anunciar('copiar-live', 'Editing bookmarks is only available in the extension');
+    return false;
+  }
+  const id = item && item.id !== undefined && item.id !== null ? String(item.id) : '';
+  const url = item ? urlSegura(item.url) : null;
+  const modal = document.getElementById('edit-modal');
+  const inputTitulo = document.getElementById('edit-titulo');
+  const inputUrl = document.getElementById('edit-url');
+  if (!id || !url || !modal || !inputTitulo || !inputUrl) return false;
+  if (estadoEditorMarcador.abierto) return false;
+
+  estadoEditorMarcador.id = id;
+  estadoEditorMarcador.tituloOriginal = String(item.title || '');
+  estadoEditorMarcador.urlOriginal = String(item.url || '');
+  estadoEditorMarcador.guardando = false;
+  inputTitulo.value = estadoEditorMarcador.tituloOriginal;
+  inputUrl.value = estadoEditorMarcador.urlOriginal;
+  mostrarAvisoEditor('');
+  const guardar = document.getElementById('edit-guardar');
+  if (guardar) guardar.disabled = false;
+
+  abrirDialogo(modal, estadoEditorMarcador, inputTitulo);
+  estadoEditorMarcador.focoOrigen =
+    origen && typeof origen.focus === 'function' ? origen : document.activeElement || null;
+  if (typeof inputTitulo.select === 'function') inputTitulo.select();
+  return true;
+}
+
+function cerrarEditorMarcador() {
+  if (estadoEditorMarcador.guardando) return;
+  const modal = document.getElementById('edit-modal');
+  if (modal) cerrarDialogo(modal, estadoEditorMarcador);
+  estadoEditorMarcador.id = '';
+  estadoEditorMarcador.tituloOriginal = '';
+  estadoEditorMarcador.urlOriginal = '';
+  mostrarAvisoEditor('');
+}
+
+function actualizarMarcadorEnChrome(id, cambios) {
+  if (!apiDisponible() || typeof chrome.bookmarks.update !== 'function') {
+    return Promise.reject(new Error('chrome.bookmarks.update no disponible'));
+  }
+  return comoPromesa(() => chrome.bookmarks.update(id, cambios));
+}
+
+async function guardarCambiosDeMarcador() {
+  if (!estadoEditorMarcador.abierto || estadoEditorMarcador.guardando) return false;
+  const inputTitulo = document.getElementById('edit-titulo');
+  const inputUrl = document.getElementById('edit-url');
+  const validacion = validarEdicionDeMarcador(
+    inputTitulo ? inputTitulo.value : '',
+    inputUrl ? inputUrl.value : '',
+    { titulo: estadoEditorMarcador.tituloOriginal, url: estadoEditorMarcador.urlOriginal }
+  );
+
+  if (!validacion.ok) {
+    mostrarAvisoEditor(validacion.error, validacion.campo);
+    const campo = validacion.campo === 'url' ? inputUrl : inputTitulo;
+    if (campo && typeof campo.focus === 'function') campo.focus();
+    return false;
+  }
+  if (validacion.sinCambios) {
+    mostrarAvisoEditor('');
+    cerrarEditorMarcador();
+    anunciar('copiar-live', 'No changes');
+    return true;
+  }
+
+  const id = estadoEditorMarcador.id;
+  const original = {
+    titulo: estadoEditorMarcador.tituloOriginal,
+    url: estadoEditorMarcador.urlOriginal,
+  };
+  estadoEditorMarcador.guardando = true;
+  const guardar = document.getElementById('edit-guardar');
+  if (guardar) guardar.disabled = true;
+  try {
+    await actualizarMarcadorEnChrome(id, validacion.cambios);
+  } catch (_) {
+    estadoEditorMarcador.guardando = false;
+    if (guardar) guardar.disabled = false;
+    mostrarAvisoEditor('Could not save the bookmark. It may have been deleted.');
+    return false;
+  }
+  estadoEditorMarcador.guardando = false;
+  if (guardar) guardar.disabled = false;
+  cerrarEditorMarcador();
+  refrescarVistaActual();
+  ofrecerDeshacer(
+    'Updated bookmark.',
+    () => deshacerEdicionDeMarcador(id, original, validacion.cambios)
+  );
+  return true;
+}
+
+/** Undo de una edición: restaura sólo los campos que cambiaron. */
+async function deshacerEdicionDeMarcador(id, original, cambios) {
+  const restauracion = {};
+  if (cambios && Object.prototype.hasOwnProperty.call(cambios, 'title')) {
+    restauracion.title = original && original.titulo !== undefined ? original.titulo : '';
+  }
+  if (cambios && Object.prototype.hasOwnProperty.call(cambios, 'url')) {
+    restauracion.url = original && original.url !== undefined ? original.url : '';
+  }
+  if (Object.keys(restauracion).length === 0) return false;
+  try {
+    await actualizarMarcadorEnChrome(String(id), restauracion);
+  } catch (_) {
+    anunciar('copiar-live', 'Could not undo the bookmark change');
+    return false;
+  }
+  refrescarVistaActual();
+  return true;
+}
+
+function initEditorMarcador() {
+  const modal = document.getElementById('edit-modal');
+  if (!modal) return;
+  cablearDialogo(modal, {
+    alCerrar: cerrarEditorMarcador,
+    cerrarIds: ['edit-cerrar', 'edit-cancelar'],
+    estaAbierto: () => estadoEditorMarcador.abierto,
+  });
+  const form = document.getElementById('edit-form');
+  if (form) {
+    form.addEventListener('submit', (e) => {
+      if (e.preventDefault) e.preventDefault();
+      void guardarCambiosDeMarcador();
+    });
+  }
 }
 
 /* -------------------------------------------- Delegación de eventos de la rejilla */
@@ -3525,6 +3758,19 @@ function initDelegacionRejilla() {
   grid.addEventListener('click', (e) => {
     const t = objetivoDe(e);
     if (!t) return;
+
+    const editar = t.closest('.bookmark-edit');
+    if (editar) {
+      if (estadoSeleccion.activo) return;
+      const wrap = editar.closest('.bookmark-card-wrap') || editar.parentNode;
+      const a = wrap && wrap.querySelector ? wrap.querySelector('.bookmark-card') : null;
+      const item = a ? itemDeMarcadorEnRejilla(a) : null;
+      if (!item) return;
+      if (e.preventDefault) e.preventDefault();
+      if (e.stopPropagation) e.stopPropagation();
+      abrirEditorMarcador(item, editar);
+      return;
+    }
 
     const copiar = t.closest('.bookmark-copy');
     if (copiar) {
@@ -3618,6 +3864,11 @@ function initDelegacionRejilla() {
         return;
       }
       const tecla = String(e.key || '').toLowerCase();
+      if (tecla === 'e') {
+        if (e.preventDefault) e.preventDefault();
+        abrirEditorMarcador(item, a);
+        return;
+      }
       if (tecla === 'm') {
         if (e.preventDefault) e.preventDefault();
         entrarEnSeleccion();
@@ -4688,7 +4939,7 @@ function cerrarDialogo(modal, estado) {
 }
 
 /* Diálogos que tapan la página entera; el resto del body es «fondo». */
-const MODALES_CON_FONDO = ['appearance-modal', 'ext-modal', 'import-modal', 'link-modal', 'palette-modal', 'dup-modal', 'salud-modal', 'atajos-modal', 'papelera-modal'];
+const MODALES_CON_FONDO = ['appearance-modal', 'ext-modal', 'import-modal', 'link-modal', 'palette-modal', 'dup-modal', 'salud-modal', 'atajos-modal', 'papelera-modal', 'edit-modal'];
 
 /**
  * Aparta el fondo mientras hay un diálogo abierto.
@@ -4735,15 +4986,40 @@ function recordarFocoArbol(contenedor) {
   const activo = document.activeElement;
   if (!contenedor || !activo || !contenedor.contains(activo)) return null;
   if (typeof activo.getAttribute !== 'function') return null;
-  const id = activo.getAttribute('data-nodo-id');
-  if (!id) return null;
-  return { id, rol: activo.getAttribute('data-nodo-rol') || '' };
+  const id = activo.getAttribute('data-nodo-id') || '';
+  const marcadorId = activo.getAttribute('data-marcador-id') || '';
+  if (!id && !marcadorId) return null;
+  return { id, rol: activo.getAttribute('data-nodo-rol') || '', marcadorId };
+}
+
+/** Busca un control de marcador (enlace, copiar o editar) por su id estable. */
+function buscarControlDeMarcador(contenedor, marcadorId, rol) {
+  if (!contenedor || !marcadorId) return null;
+  const pila = [contenedor];
+  while (pila.length > 0) {
+    const actual = pila.pop();
+    for (const hijo of actual.children || []) {
+      if (typeof hijo.getAttribute === 'function' &&
+          hijo.getAttribute('data-marcador-id') === marcadorId &&
+          (!rol || hijo.getAttribute('data-nodo-rol') === rol)) {
+        return hijo;
+      }
+      pila.push(hijo);
+    }
+  }
+  return null;
 }
 
 /** Vuelve a enfocar el nodo equivalente tras reconstruir el árbol. */
 function restaurarFocoArbol(contenedor, foco) {
   if (!contenedor || !foco) return;
-  const encontrado = buscarNodoPintado(contenedor, foco.id, foco.rol);
+  let encontrado = null;
+  if (foco.id) encontrado = buscarNodoPintado(contenedor, foco.id, foco.rol);
+  // Si la URL cambió, el data-nodo-id viejo ya no existe: el id del marcador
+  // (estable) devuelve el foco al mismo enlace o botón.
+  if (!encontrado && foco.marcadorId) {
+    encontrado = buscarControlDeMarcador(contenedor, foco.marcadorId, foco.rol);
+  }
   if (encontrado && typeof encontrado.focus === 'function') {
     encontrado.focus({ preventScroll: true });
   }
@@ -6541,8 +6817,8 @@ function actualizarTarjetasSeleccionables() {
     }
   }
 
-  // El botón de copiar estorba cuando la tarjeta se selecciona.
-  const acciones = grid.querySelectorAll('.bookmark-copy');
+  // Copiar y editar estorban cuando la tarjeta se selecciona.
+  const acciones = grid.querySelectorAll('.bookmark-copy, .bookmark-edit');
   for (const accion of acciones) accion.classList.toggle('is-hidden', estadoSeleccion.activo);
 }
 
@@ -6612,7 +6888,15 @@ function depurarSeleccionConArbol(raiz) {
     if (!nodo) return;
     if (nodo.url) {
       const id = String(nodo.id);
-      if (estadoSeleccion.marcadores.has(id)) vivos.add(id);
+      const guardado = estadoSeleccion.marcadores.get(id);
+      if (guardado) {
+        vivos.add(id);
+        // Un cambio externo de título o URL también se refleja en la copia
+        // que usa la barra de selección (abrir, archivar, copiar).
+        const urlNueva = urlSegura(nodo.url);
+        if (urlNueva) guardado.url = urlNueva;
+        guardado.titulo = nodo.title || '';
+      }
       return;
     }
     (nodo.children || []).forEach(visitar);

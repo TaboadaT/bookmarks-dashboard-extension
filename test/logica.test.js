@@ -867,6 +867,31 @@ function buildDom(doc) {
   papeleraModal.appendChild(papeleraBody);
   doc.body.appendChild(papeleraModal);
 
+  // Editor de un marcador (título y URL).
+  const editModal = mk('div', 'ap-modal-backdrop is-hidden', 'edit-modal');
+  const editHead = mk('div', 'ap-modal-head');
+  const editTitulos = mk('div', 'ap-modal-titulos');
+  editTitulos.appendChild(mk('h2', 'ap-modal-title', 'edit-modal-title'));
+  editTitulos.appendChild(mk('p', 'ap-modal-sub', 'edit-modal-sub'));
+  editHead.appendChild(editTitulos);
+  editHead.appendChild(mk('button', 'ap-modal-cerrar', 'edit-cerrar'));
+  editModal.appendChild(editHead);
+  const editForm = mk('form', 'ap-modal-body edit-form', 'edit-form');
+  editForm.appendChild(mk('label', 'edit-etiqueta'));
+  const editTitulo = mk('input', 'edit-input', 'edit-titulo');
+  editForm.appendChild(editTitulo);
+  editForm.appendChild(mk('label', 'edit-etiqueta'));
+  const editUrl = mk('input', 'edit-input', 'edit-url');
+  editForm.appendChild(editUrl);
+  const editAviso = mk('p', 'ap-aviso is-hidden', 'edit-aviso');
+  editForm.appendChild(editAviso);
+  const editAcciones = mk('div', 'ap-acciones edit-acciones');
+  editAcciones.appendChild(mk('button', 'ext-accion', 'edit-cancelar'));
+  editAcciones.appendChild(mk('button', 'ext-accion is-principal', 'edit-guardar'));
+  editForm.appendChild(editAcciones);
+  editModal.appendChild(editForm);
+  doc.body.appendChild(editModal);
+
   // Aviso de deshacer.
   const undo = mk('div', 'undo-toast is-hidden', 'undo-toast');
   undo.appendChild(mk('span', 'undo-mensaje', 'undo-mensaje'));
@@ -1204,6 +1229,7 @@ function makeChrome(arbol, opciones = {}) {
         })(arbol);
         if (!nodo) return Promise.reject(new Error('No bookmark with id ' + id));
         if (cambios && typeof cambios.title === 'string') nodo.title = cambios.title;
+        if (cambios && typeof cambios.url === 'string') nodo.url = cambios.url;
         return Promise.resolve({ id: nodo.id, title: nodo.title, url: nodo.url });
       },
 
@@ -13231,8 +13257,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const archivosCriticos181 = ['theme-init.js', 'urls.js', 'comun.js', 'deshacer.js', 'utilidades.js', 'app.js'];
     const bytesCriticos181 = archivosCriticos181.reduce(
       (suma, f) => suma + fs.statSync(path.join(raiz181, f)).size, 0);
-    ok(bytesCriticos181 < 285 * 1024,
-      'el JS estático baja de 285 KB (' + (bytesCriticos181 / 1024).toFixed(1) + ' KB; antes ~306 KB)');
+    ok(bytesCriticos181 < 300 * 1024,
+      'el JS estático sigue por debajo de 300 KB (' + (bytesCriticos181 / 1024).toFixed(1) + ' KB; antes ~306 KB)');
 
     const script181 = (h, nombre) =>
       h.doc.querySelectorAll('script').find((s) => s.src === nombre) || null;
@@ -14341,6 +14367,260 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
        readme187.includes('smoke-paquete.ps1') &&
        readme187.includes('OmitirAyudante'),
       'README documenta el Worker, el smoke del paquete y el paso del ayudante nativo');
+  }
+
+  console.log('\n== 188. Editar marcadores: título y URL, validación, foco y Undo ==');
+  {
+    // A) Validación pura (sin DOM ni Chrome).
+    const h188a = await cargar();
+    const val188 = (titulo, url, original) => leer(h188a.ctx,
+      'validarEdicionDeMarcador(' + JSON.stringify(titulo) + ',' + JSON.stringify(url) + ',' +
+      JSON.stringify(original || { titulo: 'Doc A', url: 'https://a.example.com/1' }) + ')');
+    eq((await val188('   ', 'https://a.example.com/1')).campo, 'titulo',
+      'un título vacío se rechaza por el campo Title');
+    eq((await val188('Doc A', '   ')).campo, 'url',
+      'una URL vacía se rechaza por el campo URL');
+    eq((await val188('x'.repeat(501), 'https://a.example.com/1')).campo, 'titulo',
+      'un título de más de 500 caracteres se rechaza');
+    eq((await val188('Doc A', 'https://a.example.com/' + 'x'.repeat(2048))).campo, 'url',
+      'una URL de más de 2048 caracteres se rechaza');
+    eq((await val188('Doc A', 'javascript:alert(1)')).campo, 'url',
+      'un esquema no permitido se rechaza');
+    eq((await val188('Doc A', 'ftp://ejemplo.test/a')).campo, 'url',
+      'ftp tampoco se acepta');
+    eq((await val188('Doc A', 'http://')).ok, false,
+      'una URL http sin destino no se acepta');
+    const sinCambios188 = await val188('  Doc A  ', '  https://a.example.com/1  ');
+    eq(sinCambios188.ok && sinCambios188.sinCambios, true,
+      'el mismo título y URL (con espacios) no produce cambios');
+    const cambioTitulo188 = await val188('Doc A nuevo', 'https://a.example.com/1');
+    eq(JSON.stringify(cambioTitulo188.cambios), JSON.stringify({ title: 'Doc A nuevo' }),
+      'cambiar sólo el título manda sólo title');
+    const cambioUrl188 = await val188('Doc A', 'https://otra.example/x');
+    eq(JSON.stringify(cambioUrl188.cambios), JSON.stringify({ url: 'https://otra.example/x' }),
+      'cambiar sólo la URL manda sólo url');
+    const cambioTodo188 = await val188('  Otro  ', '  chrome://settings  ');
+    eq(JSON.stringify(cambioTodo188.cambios),
+      JSON.stringify({ title: 'Otro', url: 'chrome://settings' }),
+      'cambiar ambos manda ambos recortados y chrome:// es válido');
+
+    // B) Diálogo real sobre el DOM simulado: abrir, cerrar, validar, guardar y Undo.
+    const h188b = await cargar();
+    const bar188b = h188b.arbol.children[0];
+    const work188b = bar188b.children[0];
+    h188b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h188b.ctx);
+    await esperar(40);
+    const grid188b = h188b.doc.getElementById('main-content-grid');
+    grid188b.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(bar188b.id)).click();
+    await esperar(50);
+    grid188b.querySelectorAll('.folder-card')
+      .find((c) => c.getAttribute('data-carpeta-id') === String(work188b.id)).click();
+    await esperar(50);
+
+    const tarjetas188b = grid188b.querySelectorAll('.bookmark-card');
+    const botonesEditar188b = grid188b.querySelectorAll('.bookmark-edit');
+    eq(tarjetas188b.length, 3, 'Work muestra sus tres marcadores');
+    eq(botonesEditar188b.length, tarjetas188b.length,
+      'cada marcador tiene su botón de editar (fuera del enlace)');
+    const idA188b = String(work188b.children[0].id);
+    const botonA188b = botonesEditar188b
+      .find((b) => b.getAttribute('data-marcador-id') === idA188b);
+    ok(!!botonA188b && botonA188b.getAttribute('aria-label') === 'Edit bookmark',
+      'el botón de editar tiene nombre accesible');
+    eq(botonA188b.closest('.bookmark-card'), null,
+      'el botón de editar no vive dentro del <a> de la tarjeta');
+    ok(await leer(h188b.ctx, "ATAJOS.some((a) => a.teclas === 'E')"),
+      'la lista de atajos incluye E para editar');
+
+    const modal188b = h188b.doc.getElementById('edit-modal');
+    const inputTitulo188b = h188b.doc.getElementById('edit-titulo');
+    const inputUrl188b = h188b.doc.getElementById('edit-url');
+    const form188b = h188b.doc.getElementById('edit-form');
+    const avisoEditor188b = h188b.doc.getElementById('edit-aviso');
+
+    botonA188b.click();
+    ok(!modal188b.classList.contains('is-hidden'), 'el botón de editar abre el diálogo');
+    eq(await leer(h188b.ctx, 'estadoEditorMarcador.id'), idA188b, 'con el id del marcador');
+    eq(inputTitulo188b.value, 'Doc A', 'el título se precarga');
+    eq(inputUrl188b.value, 'https://a.example.com/1', 'la URL se precarga');
+    eq(h188b.doc.activeElement, inputTitulo188b, 'el foco entra en el campo Title');
+    ok(h188b.doc.body.children.some((c) => c.hasAttribute('inert')) &&
+       !h188b.doc.body.children.some((c) => c === modal188b && c.hasAttribute('inert')),
+      'el fondo queda inerte y el diálogo no');
+
+    h188b.doc.dispatch('keydown', { key: 'Escape' });
+    ok(modal188b.classList.contains('is-hidden'), 'Escape cierra el editor');
+    eq(h188b.doc.activeElement, botonA188b, 'y devuelve el foco al botón que lo abrió');
+    eq(h188b.acciones.actualizaciones.length, 0, 'cerrar sin guardar no llama a la API');
+
+    tarjetas188b[0].dispatch('keydown', { key: 'e' });
+    ok(!modal188b.classList.contains('is-hidden'), 'la tecla E en una tarjeta abre el editor');
+    eq(h188b.doc.activeElement, inputTitulo188b, 'y enfoca el título');
+    h188b.doc.getElementById('edit-cancelar').click();
+    ok(modal188b.classList.contains('is-hidden'), 'Cancel cierra el editor');
+    eq(h188b.doc.activeElement, tarjetas188b[0], 'y devuelve el foco a la tarjeta');
+
+    // Validación en el diálogo: no se guarda nada.
+    botonA188b.click();
+    inputTitulo188b.value = '   ';
+    form188b.dispatch('submit', {});
+    await esperar(20);
+    ok(!modal188b.classList.contains('is-hidden'), 'con título vacío el diálogo sigue abierto');
+    eq(avisoEditor188b.textContent, 'Title cannot be empty.', 'y explica el error');
+    ok(!avisoEditor188b.classList.contains('is-hidden'), 'el aviso es visible');
+    eq(inputTitulo188b.getAttribute('aria-invalid'), 'true', 'el campo Title queda marcado inválido');
+    eq(h188b.doc.activeElement, inputTitulo188b, 'y el foco va al campo con error');
+    eq(h188b.acciones.actualizaciones.length, 0, 'no se llama a update con datos inválidos');
+
+    inputTitulo188b.value = 'Doc A';
+    inputUrl188b.value = 'javascript:alert(1)';
+    form188b.dispatch('submit', {});
+    await esperar(20);
+    ok(!modal188b.classList.contains('is-hidden'), 'con URL no permitida el diálogo sigue abierto');
+    ok(avisoEditor188b.textContent.includes('valid http'), 'y el aviso habla de la URL');
+    eq(inputUrl188b.getAttribute('aria-invalid'), 'true', 'el campo URL queda marcado inválido');
+    eq(h188b.doc.activeElement, inputUrl188b, 'y el foco va a la URL');
+
+    // Mismo valor: cierra sin escribir.
+    inputUrl188b.value = 'https://a.example.com/1';
+    form188b.dispatch('submit', {});
+    await esperar(20);
+    ok(modal188b.classList.contains('is-hidden'), 'guardar sin cambios cierra el diálogo');
+    eq(h188b.acciones.actualizaciones.length, 0, 'y no llama a update');
+    eq(h188b.doc.getElementById('copiar-live').textContent, 'No changes', 'lo anuncia en la región viva');
+    eq(h188b.doc.activeElement, botonA188b, 'y devuelve el foco');
+
+    // Guardar título y URL de verdad (API simulada) + refresco + foco restaurado.
+    botonA188b.click();
+    inputTitulo188b.value = 'Doc A editado';
+    inputUrl188b.value = 'https://a-editado.example/nuevo';
+    form188b.dispatch('submit', {});
+    await esperar(50);
+    eq(h188b.acciones.actualizaciones.length, 1, 'guardar hace una llamada a chrome.bookmarks.update');
+    eq(JSON.stringify(h188b.acciones.actualizaciones[0]),
+      JSON.stringify({ id: idA188b, cambios: { title: 'Doc A editado', url: 'https://a-editado.example/nuevo' } }),
+      'con el id y sólo los campos cambiados');
+    ok(modal188b.classList.contains('is-hidden'), 'el diálogo se cierra tras guardar');
+    eq(work188b.children[0].title, 'Doc A editado', 'el árbol queda con el título nuevo');
+    eq(work188b.children[0].url, 'https://a-editado.example/nuevo', 'y con la URL nueva');
+    const tarjetaNueva188b = h188b.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')
+      .find((c) => c.getAttribute('data-marcador-id') === idA188b);
+    eq(tarjetaNueva188b.querySelector('.bookmark-card-title').textContent, 'Doc A editado',
+      'la tarjeta repintada muestra el título nuevo');
+    eq(tarjetaNueva188b.href, 'https://a-editado.example/nuevo', 'y el enlace apunta a la URL nueva');
+    ok(h188b.doc.activeElement &&
+       h188b.doc.activeElement.classList.contains('bookmark-edit') &&
+       h188b.doc.activeElement.getAttribute('data-marcador-id') === idA188b,
+      'el foco vuelve al botón de editar de la tarjeta, aunque cambie la URL');
+    const toast188b = h188b.doc.getElementById('undo-toast');
+    ok(!toast188b.classList.contains('is-hidden') &&
+       h188b.doc.getElementById('undo-mensaje').textContent === 'Updated bookmark.',
+      'se ofrece Undo con su mensaje');
+
+    h188b.doc.getElementById('undo-boton').click();
+    await esperar(60);
+    eq(h188b.acciones.actualizaciones.length, 2, 'Undo llama otra vez a update');
+    eq(JSON.stringify(h188b.acciones.actualizaciones[1].cambios),
+      JSON.stringify({ title: 'Doc A', url: 'https://a.example.com/1' }),
+      'y restaura título y URL originales');
+    eq(work188b.children[0].title, 'Doc A', 'el árbol recupera el título');
+    eq(work188b.children[0].url, 'https://a.example.com/1', 'y la URL');
+    const tarjetaRestaurada188b = h188b.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-card')
+      .find((c) => c.getAttribute('data-marcador-id') === idA188b);
+    eq(tarjetaRestaurada188b.querySelector('.bookmark-card-title').textContent, 'Doc A',
+      'la tarjeta repintada vuelve al título original');
+    ok(toast188b.classList.contains('is-hidden'), 'el aviso de Undo se recoge al vaciar la pila');
+
+    // Cambiar sólo el título: Undo manda sólo title.
+    const botonB188b = h188b.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-edit')
+      .find((b) => b.getAttribute('data-marcador-id') === String(work188b.children[1].id));
+    botonB188b.click();
+    inputTitulo188b.value = 'Doc B renombrado';
+    form188b.dispatch('submit', {});
+    await esperar(40);
+    const antesUndo188b = h188b.acciones.actualizaciones.length;
+    eq(JSON.stringify(h188b.acciones.actualizaciones[antesUndo188b - 1].cambios),
+      JSON.stringify({ title: 'Doc B renombrado' }),
+      'un cambio sólo de título no manda url');
+    h188b.doc.getElementById('undo-boton').click();
+    await esperar(50);
+    eq(JSON.stringify(h188b.acciones.actualizaciones[antesUndo188b].cambios),
+      JSON.stringify({ title: 'Doc B' }),
+      'y su Undo restaura sólo title');
+
+    // C) Si Chrome rechaza la actualización, el diálogo sigue abierto y avisa.
+    const h188c = await cargar();
+    const bar188c = h188c.arbol.children[0];
+    const work188c = bar188c.children[0];
+    h188c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h188c.ctx);
+    await esperar(40);
+    await vm.runInContext('abrirCarpeta(' + JSON.stringify(String(work188c.id)) + ', "Work")', h188c.ctx);
+    await esperar(50);
+    let intentos188c = 0;
+    h188c.chrome.bookmarks.update = () => {
+      intentos188c++;
+      return Promise.reject(new Error('marcador borrado'));
+    };
+    const boton188c = h188c.doc.getElementById('main-content-grid')
+      .querySelectorAll('.bookmark-edit')
+      .find((b) => b.getAttribute('data-marcador-id') === String(work188c.children[0].id));
+    boton188c.click();
+    h188c.doc.getElementById('edit-titulo').value = 'No se guardará';
+    h188c.doc.getElementById('edit-form').dispatch('submit', {});
+    await esperar(30);
+    eq(intentos188c, 1, 'un fallo de Chrome se intenta una vez');
+    ok(!h188c.doc.getElementById('edit-modal').classList.contains('is-hidden'),
+      'si update falla el editor sigue abierto para reintentar');
+    eq(h188c.doc.getElementById('edit-aviso').textContent,
+      'Could not save the bookmark. It may have been deleted.',
+      'con un aviso claro');
+    eq(h188c.doc.getElementById('edit-guardar').disabled, false,
+      'y el botón Save se vuelve a habilitar');
+    eq(await leer(h188c.ctx, 'estadoEditorMarcador.guardando'), false,
+      'sin dejar el estado guardando colgado');
+    eq(h188c.arbol.children[0].children[0].children[0].title, 'Doc A',
+      'el árbol no se toca si Chrome rechaza el cambio');
+
+    // D) En selección no se edita; un cambio externo de URL refresca la copia seleccionada.
+    const h188d = await cargar();
+    const bar188d = h188d.arbol.children[0];
+    const work188d = bar188d.children[0];
+    h188d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h188d.ctx);
+    await esperar(40);
+    await vm.runInContext('abrirCarpeta(' + JSON.stringify(String(work188d.id)) + ', "Work")', h188d.ctx);
+    await esperar(50);
+    h188d.doc.getElementById('seleccion-btn').click();
+    const editores188d = h188d.doc.getElementById('main-content-grid').querySelectorAll('.bookmark-edit');
+    ok(editores188d.every((b) => b.classList.contains('is-hidden')),
+      'en modo selección los botones de editar se ocultan');
+    editores188d[0].click();
+    ok(h188d.doc.getElementById('edit-modal').classList.contains('is-hidden'),
+      'y pulsar uno oculto no abre el editor');
+    h188d.doc.getElementById('seleccion-cancelar').click();
+    h188d.doc.getElementById('seleccion-btn').click();
+    const tarjetaSel188d = h188d.doc.getElementById('main-content-grid').querySelectorAll('.bookmark-card')[0];
+    const idSel188d = String(tarjetaSel188d.getAttribute('data-marcador-id'));
+    tarjetaSel188d.click();
+    eq(await leer(h188d.ctx, 'estadoSeleccion.marcadores.size'), 1, 'un marcador seleccionado');
+    work188d.children[0].url = 'https://cambiada-fuera.example/x';
+    work188d.children[0].title = 'Cambiada fuera';
+    eq(await leer(h188d.ctx,
+      'eventoCambiado(' + JSON.stringify(idSel188d) + ', { url: "https://cambiada-fuera.example/x" })'), false,
+      'un onChanged de URL pide refresco completo (no dirigido)');
+    await vm.runInContext('refrescarVistaActual()', h188d.ctx);
+    await esperar(40);
+    eq(await leer(h188d.ctx, 'estadoSeleccion.marcadores.get("' + idSel188d + '").url'),
+      'https://cambiada-fuera.example/x',
+      'el refresco actualiza la URL de la copia seleccionada');
+    eq(await leer(h188d.ctx, 'estadoSeleccion.marcadores.get("' + idSel188d + '").titulo'),
+      'Cambiada fuera', 'y también su título');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

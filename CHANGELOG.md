@@ -4,6 +4,37 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.56.0] - 2026-12-29
+
+### Añadido
+- Editar marcadores desde el panel: botón de lápiz en cada tarjeta (fuera del
+  `<a>`) y tecla `E` sobre una tarjeta enfocada. Diálogo `#edit-modal` con
+  **Title** y **URL** precargados, `aria-modal`, trampa de foco común, fondo
+  `inert` y aviso de error con `role="alert"`.
+- `validarEdicionDeMarcador()`: título obligatorio (≤500), URL obligatoria
+  (≤2048) y de esquema permitido (`http`, `https`, `chrome`,
+  `chrome-extension`); calcula sólo los campos cambiados. Si no cambia nada,
+  cierra sin llamar a `chrome.bookmarks.update`.
+- `guardarCambiosDeMarcador()` y `deshacerEdicionDeMarcador()`: guardan, cierran,
+  refrescan la vista, devuelven el foco al botón de editar de esa tarjeta
+  (aunque cambie la URL) y ofrecen **Undo** restaurando sólo lo cambiado. Si
+  Chrome rechaza el cambio, el diálogo sigue abierto y se puede reintentar.
+- Foco restaurado por `data-marcador-id` estable (`buscarControlDeMarcador`) si
+  la URL cambió y el `data-nodo-id` viejo ya no existe.
+- `onChanged` con URL pide refresco completo (no dirigido) y
+  `depurarSeleccionConArbol()` actualiza también URL y título de los
+  seleccionados que siguen vivos.
+- Prueba 188: validación pura, apertura por botón y por `E`, cierre con Escape,
+  Cancel y fondo inerte, errores de título/URL, «sin cambios», guardado con
+  título y URL, Undo parcial, fallo de Chrome, modo selección y cambio externo
+  de URL. El smoke real crea, edita y deshace un marcador de verdad.
+- README actualizado (edición de marcadores y límites).
+
+### Cambiado
+- El límite de la prueba de tamaño del JS estático sube de 285 a 300 KB
+  (291,9 KB reales) para dar cabida al editor de marcadores.
+- Suite: **185 secciones y 2346 comprobaciones**.
+
 ## [1.55.0] - 2026-12-29
 
 ### Añadido

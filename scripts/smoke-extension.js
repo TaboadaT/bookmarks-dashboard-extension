@@ -500,6 +500,82 @@ async function main() {
       'la caché especulativa del árbol se escribe en IndexedDB real' +
       (cacheArbol.ok ? '' : ' (' + cacheArbol.error + ')'));
 
+    // Editar un marcador de verdad: crear, cambiar título y URL desde el
+    // diálogo, comprobar chrome.bookmarks y deshacer.
+    const edicion = await cdp.evaluar(`(async () => {
+      const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+      const hasta = async (fn, ms) => {
+        const t = Date.now();
+        while (Date.now() - t < ms) {
+          try { if (fn()) return true; } catch (_) { /* aún no */ }
+          await dormir(40);
+        }
+        return false;
+      };
+      try {
+        if (typeof abrirEditorMarcador !== 'function') return { ok: false, error: 'sin editor' };
+        const creado = await new Promise((resolve, reject) => {
+          chrome.bookmarks.create({
+            parentId: '1', title: 'Smoke edit', url: 'https://smoke-edit.example/antes',
+          }, (nodo) => {
+            const e = chrome.runtime.lastError;
+            if (e) reject(new Error(e.message)); else resolve(nodo);
+          });
+        });
+        abrirCarpeta('1', 'Bookmarks bar');
+        const tarjetaDe = () => Array.from(document.querySelectorAll('#main-content-grid .bookmark-card'))
+          .find((a) => a.getAttribute('data-marcador-id') === String(creado.id));
+        const aparece = await hasta(() => !!tarjetaDe(), 5000);
+        if (!aparece) return { ok: false, error: 'no aparece el marcador creado' };
+        const boton = tarjetaDe().parentNode.querySelector('.bookmark-edit');
+        if (!boton) return { ok: false, error: 'sin botón de editar' };
+        boton.click();
+        const modal = document.getElementById('edit-modal');
+        if (modal.classList.contains('is-hidden')) return { ok: false, error: 'no abre el editor' };
+        const titulo = document.getElementById('edit-titulo');
+        const url = document.getElementById('edit-url');
+        const focoEnTitulo = document.activeElement === titulo;
+        titulo.value = 'Smoke editado';
+        url.value = 'https://smoke-editado.example/despues';
+        document.getElementById('edit-form').dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true })
+        );
+        const cerro = await hasta(() => modal.classList.contains('is-hidden'), 5000);
+        const cambio = await hasta(() => {
+          const a = tarjetaDe();
+          return !!a &&
+            a.querySelector('.bookmark-card-title').textContent === 'Smoke editado' &&
+            a.href === 'https://smoke-editado.example/despues';
+        }, 5000);
+        const nodo = await new Promise((resolve) => chrome.bookmarks.get(String(creado.id), (arr) => {
+          resolve(arr && arr[0] || null);
+        }));
+        const undoVisible = !document.getElementById('undo-toast').classList.contains('is-hidden');
+        document.getElementById('undo-boton').click();
+        const deshecho = await hasta(() => {
+          const a = tarjetaDe();
+          return !!a &&
+            a.querySelector('.bookmark-card-title').textContent === 'Smoke edit' &&
+            a.href === 'https://smoke-edit.example/antes';
+        }, 6000);
+        const nodoDeshecho = await new Promise((resolve) => chrome.bookmarks.get(String(creado.id), (arr) => {
+          resolve(arr && arr[0] || null);
+        }));
+        await new Promise((resolve) => chrome.bookmarks.remove(String(creado.id), resolve));
+        const ok = focoEnTitulo && cerro && cambio && !!nodo &&
+          nodo.title === 'Smoke editado' && nodo.url === 'https://smoke-editado.example/despues' &&
+          undoVisible && deshecho && !!nodoDeshecho &&
+          nodoDeshecho.title === 'Smoke edit' && nodoDeshecho.url === 'https://smoke-edit.example/antes';
+        return {
+          ok,
+          error: ok ? '' : JSON.stringify({ focoEnTitulo, cerro, cambio, nodo, undoVisible, deshecho, nodoDeshecho }),
+        };
+      } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    })()`);
+    comprobar(edicion.ok === true,
+      'crear, editar y deshacer un marcador desde la interfaz real' +
+      (edicion.ok ? '' : ' (' + edicion.error + ')'));
+
     const erroresPagina = erroresDe(cdp);
     comprobar(erroresPagina.length === 0,
       'sin errores de consola en index.html' + (erroresPagina.length ? ': ' + erroresPagina.join(' | ') : ''));

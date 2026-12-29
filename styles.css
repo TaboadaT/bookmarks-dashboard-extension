@@ -3040,6 +3040,54 @@ html[data-fondo] {
     flex-wrap: wrap;
 }
 
+/* --------------------------------------------------- Editor de marcador */
+
+.edit-modal {
+    width: min(480px, 100%);
+}
+
+.edit-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.edit-etiqueta {
+    margin-top: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.edit-etiqueta:first-child {
+    margin-top: 0;
+}
+
+.edit-input {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background-color: var(--bg-chip);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 13px;
+}
+
+.edit-input:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+
+.edit-input[aria-invalid="true"] {
+    border-color: var(--accent-orange);
+}
+
+.edit-acciones {
+    justify-content: flex-end;
+    margin-top: 12px;
+}
+
 /* Botón de la cabecera: mismo corte que el interruptor de tema de al lado. */
 .ap-open-btn {
     display: inline-flex;
@@ -3758,7 +3806,8 @@ html[data-fondo] {
     height: 100%;
 }
 
-.bookmark-copy {
+.bookmark-copy,
+.bookmark-edit {
     position: absolute;
     top: 6px;
     z-index: 1;
@@ -3780,13 +3829,21 @@ html[data-fondo] {
     right: 6px;
 }
 
+.bookmark-edit {
+    right: 32px;
+}
+
 .bookmark-card-wrap:hover .bookmark-copy,
 .bookmark-card-wrap:focus-within .bookmark-copy,
-.bookmark-copy:focus {
+.bookmark-copy:focus,
+.bookmark-card-wrap:hover .bookmark-edit,
+.bookmark-card-wrap:focus-within .bookmark-edit,
+.bookmark-edit:focus {
     opacity: 1;
 }
 
-.bookmark-copy:hover {
+.bookmark-copy:hover,
+.bookmark-edit:hover {
     background-color: var(--bg-chip);
     color: var(--text-primary);
 }

@@ -774,6 +774,38 @@
         </div>
     </div>
 
+    <!--
+      Editor de un marcador: título y URL. Los cambios se guardan en Chrome
+      con chrome.bookmarks.update y ofrecen Undo; la validación vive en
+      validarEdicionDeMarcador() de app.js.
+    -->
+    <div class="ap-modal-backdrop is-hidden" id="edit-modal" role="dialog" aria-modal="true"
+         aria-labelledby="edit-modal-title" aria-describedby="edit-modal-sub">
+        <div class="ap-modal edit-modal">
+            <div class="ap-modal-head">
+                <div class="ap-modal-titulos">
+                    <h2 class="ap-modal-title" id="edit-modal-title">Edit bookmark</h2>
+                    <p class="ap-modal-sub" id="edit-modal-sub">Changes are saved to Chrome bookmarks.</p>
+                </div>
+                <button type="button" class="ap-modal-cerrar" id="edit-cerrar" aria-label="Close">×</button>
+            </div>
+            <form class="ap-modal-body edit-form" id="edit-form" novalidate>
+                <label class="edit-etiqueta" for="edit-titulo">Title</label>
+                <input type="text" class="edit-input" id="edit-titulo" name="titulo" maxlength="500"
+                       autocomplete="off" spellcheck="false" required aria-describedby="edit-aviso">
+                <label class="edit-etiqueta" for="edit-url">URL</label>
+                <input type="text" class="edit-input" id="edit-url" name="url" maxlength="2048"
+                       autocomplete="off" spellcheck="false" inputmode="url" required
+                       aria-describedby="edit-aviso">
+                <p class="ap-aviso is-hidden" id="edit-aviso" role="alert" aria-live="assertive"></p>
+                <div class="ap-acciones edit-acciones">
+                    <button type="button" class="ext-accion" id="edit-cancelar">Cancel</button>
+                    <button type="submit" class="ext-accion is-principal" id="edit-guardar">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- Aviso de acción deshecha, con su botón Undo. -->
     <div class="undo-toast is-hidden" id="undo-toast" role="status" aria-live="polite">
         <span class="undo-mensaje" id="undo-mensaje"></span>

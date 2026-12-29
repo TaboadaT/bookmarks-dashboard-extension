@@ -37,7 +37,7 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `urls.js` | Módulo mínimo en cabeza (2,4 KB): `normalizarUrl`, `urlImportable` y sus constantes. Lo cargan el service worker y el popup solos, y la página antes que `comun.js`; el Worker lo importa primero. |
 | `comun.js` | Helpers mínimos en cabeza: `limpiarTexto`, `atributo`, `esDominioLocal`, `leerTextoConTope`, `origenDeRed`/`origenesDeRed` y la clave de la copia de comprobación. Lo comparten app.js, enfoque.js y el Worker sin cargar los motores grandes; ya no duplica `urls.js`. |
 | `styles.css` | Estilos; los colores viven en tokens (`:root`, los `[data-theme]` y los `[data-accent]`). |
-| `app.js` | Núcleo: lectura de marcadores, render, búsqueda, navegación, carga de módulos diferidos, bootstraps y helpers comunes (`obtenerArbolDeMarcadores`, `esCampoEditable`, `apiPermisosDisponible`, `comoPromesa`, `pedir/tiene/quitarPermisosOpcionales`, `abrirEnChrome`, diálogos). |
+| `app.js` | Núcleo: lectura de marcadores, render, búsqueda, navegación, edición de marcadores (título y URL con Undo), carga de módulos diferidos, bootstraps y helpers comunes (`obtenerArbolDeMarcadores`, `esCampoEditable`, `apiPermisosDisponible`, `comoPromesa`, `pedir/tiene/quitarPermisosOpcionales`, `abrirEnChrome`, diálogos). |
 | `utilidades.js` | En cabeza: búsquedas guardadas, títulos vacíos, colores de carpeta, `fechaDeHoy`, `descargarArchivo`, `cederHilo` y los helpers de IndexedDB (`IMPORT_BD_*`, `abrirBdImportacion`, `leer/escribir/borrar/vaciar`). La exportación vive en `herramientas.js`. |
 | `herramientas.js` | Bajo demanda: exportación (CSV, Markdown, HTML Netscape y JSON) y `initExportar`; se pide al abrir el menú de exportar o al lanzar una exportación desde la paleta. |
 | `captura.js` | Diferido en idle (ligero): guardar pestañas abiertas, pegar enlace, archivar en Wayback y activar el menú contextual. |
@@ -1273,6 +1273,21 @@ ratón o al enfocarla. Usa `navigator.clipboard` y, si no está, un `textarea`
 temporal; anuncia el resultado en una región viva. El botón va **fuera** del
 `<a>` (un `button` dentro de un enlace es HTML inválido).
 
+**Editar un marcador.** Cada tarjeta lleva también un botón de lápiz (fuera del
+`<a>`) y la tecla `E` sobre una tarjeta enfocada abre el editor. El diálogo
+muestra **Title** y **URL** precargados; `Save` valida (título no vacío y ≤500
+caracteres; URL no vacía, ≤2048 y de un esquema permitido: `http`, `https`,
+`chrome` o `chrome-extension`), avisa en el propio diálogo y enfoca el campo con
+error. Sólo manda a `chrome.bookmarks.update` los campos que cambiaron; si no
+cambió nada cierra sin escribir. Al guardar refresca la vista, devuelve el foco
+al botón de editar de esa tarjeta (aunque cambie la URL) y ofrece **Undo** en
+el aviso, que restaura sólo lo cambiado. Si Chrome rechaza el cambio el diálogo
+sigue abierto con el aviso y se puede reintentar. En modo selección los botones
+se ocultan y no se edita; un cambio externo de URL pide refresco completo y
+actualiza también la copia del marcador en la selección. El modal usa la
+trampa de foco común, `aria-modal`, `inert` en el fondo y `role="alert"` para
+el error.
+
 **Omnibox `bm`.** Escribe `bm` en la barra de direcciones: sugiere marcadores
 (hasta 6, sin repetidos ni `chrome://`) y, al pulsar Enter, abre la URL elegida o
 la primera coincidencia. No añade permisos: la clave `omnibox` del manifest y
@@ -1587,11 +1602,10 @@ El panel tiene su propio historial, independiente del de la pestaña:
   volviendo a lanzar la sección.
 - **La importación grande va a un Web Worker por encima de 512 KB** y el árbol
   se acota a 200 000 nodos / 100 niveles (aviso de truncado).
-- **Renombrar marcadores desde el panel y buscar en el contenido de las páginas
-  quedan pospuestos** (no se incluyen en esta tanda): lo primero es viable con
-  `chrome.bookmarks.update`, pero añade edición en línea y estados nuevos en
-  tarjetas y modo selección; lo segundo obliga a descargar páginas ajenas con
-  permisos de host amplios, fuera del modelo de permisos actual.
+- **Buscar en el contenido de las páginas queda pospuesto:** obliga a descargar
+  páginas ajenas con permisos de host amplios y a mantener un índice propio,
+  fuera del modelo de permisos actual. Renombrar/editar marcadores ya está
+  disponible desde la tarjeta (botón de lápiz o tecla `E`).
 - **El cuerpo descargado no pasa de 200 000 caracteres**
   (`COMPROBACION_TOPE_TEXTO`) y sólo se lee si el `content-type` parece una
   página. Un vídeo de 800 MB se mira por dentro en la pestaña nueva: eso reventaría
@@ -1757,7 +1771,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **184 secciones y 2274 comprobaciones**, todas
+Al final imprime el total: hoy son **185 secciones y 2346 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1926,6 +1940,7 @@ reintroducir:
 | La caché especulativa del árbol pinta antes que `getTree` y se reemplaza por el fresco | Que el árbol cacheado se use como snapshot para operaciones que necesitan frescura, que el fresco pise una vista ya navegada, que una caché caducada/corrupta o demasiado grande se cuele, que el fresco llegue antes y se pinte igualmente el viejo, o que un fallo de la caché rompa la carga normal. |
 | La caché no se reescribe si la firma no cambia y se actualiza tras eventos | Que cada pestaña nueva reescriba 3 MB en IndexedDB sin cambios, que un evento dirigido deje la caché vieja, que el refresco completo duplique la lectura de `getTree`, o que `medir.js --cache-arbol` no reproduzca la comparación sin/con caché. |
 | La recompresión y el preview del fondo van al Worker; el ayudante y el zip se prueban solos | Que la subida de una foto vuelva a bloquear el hilo principal, que falte `fondo-worker.js` en el zip, que el smoke no pueda cargar el paquete descomprimido, que `probar-host.ps1` oculte un fallo del protocolo, o que `verificar.ps1` compile el ayudante fuera de una carpeta temporal o toque el registro. |
+| Editar un marcador desde la tarjeta con validación, foco y Undo | Que se guarde un título vacío o una URL no permitida, que `update` reciba campos que no cambiaron, que un fallo deje el diálogo cerrado o el estado `guardando` colgado, que se pierda el foco al cambiar la URL, que Undo no restaure, o que en modo selección se abra el editor. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |
