@@ -329,6 +329,8 @@ async function main() {
     })()`);
     if (verbose) console.log(JSON.stringify(datos, null, 2));
     comprobar(datos.version === manifiesto.version, 'index.html arranca con la versión del manifest (' + datos.version + ')');
+    const precargaOk = await cdp.evaluar("typeof __arbolPrecargado === 'object' && __arbolPrecargado !== null");
+    comprobar(precargaOk, 'precarga-arbol.js lanza getTree desde el <head> (cache presente)');
     comprobar(datos.csp && /script-src 'self'/.test(datos.cspTexto) &&
       /worker-src 'self'/.test(datos.cspTexto) &&
       !/unsafe-inline|unsafe-eval/.test(datos.cspTexto),

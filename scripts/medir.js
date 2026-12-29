@@ -210,6 +210,7 @@ async function medirRondaSintetica(puerto, id, datos) {
         dclMs: Math.round((nav.domContentLoadedEventEnd || 0) * 10) / 10,
         loadMs: Math.round((nav.loadEventEnd || 0) * 10) / 10,
         fcpMs: paints['first-contentful-paint'] ?? null,
+        msTarjetas: (typeof msPrimerasTarjetas === 'number' ? Math.round(msPrimerasTarjetas * 10) / 10 : null),
         nodosIniciales: document.getElementsByTagName('*').length,
         tarjetasRaiz: document.querySelectorAll('#main-content-grid .folder-card').length,
       };
@@ -315,7 +316,7 @@ async function medirRondaSintetica(puerto, id, datos) {
 }
 
 function resumirRondasSinteticas(rondas) {
-  const claves = ['dclMs', 'loadMs', 'fcpMs', 'msBench', 'msCarpeta', 'msArbol', 'msIndice',
+  const claves = ['dclMs', 'loadMs', 'fcpMs', 'msTarjetas', 'msBench', 'msCarpeta', 'msArbol', 'msIndice',
     'msBusquedaLocal', 'msBusquedaPrecalentada', 'nodosIniciales', 'nodosCarpeta', 'heapMB',
     'layoutMs', 'recalcStyleMs', 'scriptMs', 'tareaMs'];
   const resumen = {};
@@ -626,6 +627,8 @@ async function main() {
     console.log('  Carpetas de 100 marcadores: ' + (datosSinteticos.carpetaIds.length));
     console.log('  Carga inicial:        DCL ' + fmt(resumen.dclMs.mediana) + ' ms | load ' +
       fmt(resumen.loadMs.mediana) + ' ms | FCP ' + fmt(resumen.fcpMs.mediana) + ' ms');
+    console.log('  Tarjetas raíz:        ' + fmt(resumen.msTarjetas.mediana) +
+      ' ms desde el inicio de la navegación');
     console.log('  Nodos DOM inicial:    ' + fmt(resumen.nodosIniciales.mediana) +
       ' (tarjetas raíz: ' + resumen.tarjetasBench + ')');
     console.log('  Abrir Bench:          ' + fmt(resumen.msBench.mediana) + ' ms (' +

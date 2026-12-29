@@ -11,6 +11,9 @@
       No puede ser un script inline: la CSP de MV3 lo bloquea.
     -->
     <script src="theme-init.js"></script>
+    <!-- Lanza chrome.bookmarks.getTree antes de cargar los scripts del body:
+         con bibliotecas grandes la espera de la API es la fase dominante. -->
+    <script src="precarga-arbol.js"></script>
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>

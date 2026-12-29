@@ -4,6 +4,37 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.52.0] - 2026-12-29
+
+### Añadido
+- `precarga-arbol.js` en el `<head>` de `index.html`: lanza
+  `chrome.bookmarks.getTree` antes de cargar los scripts del cuerpo, para
+  solapar la espera de la API con el parseo/arranque (la fase más lenta con
+  20.000 marcadores). Solo actúa en páginas `chrome-extension://`; en `file://`,
+  popup, SW y arnés no hace nada.
+- `pedirArbolInicial` en app.js consume la precarga una sola vez en
+  `loadBookmarks` (espera al callback si aún no llegó) y cae a
+  `chrome.bookmarks.getTree` si no hay caché; los refrescos posteriores siguen
+  pidiendo un árbol fresco. Los errores de la precarga se guardan y se tratan
+  como los de `getTree`.
+- `msPrimerasTarjetas` (performance.now() al pintar la primera rejilla) y
+  columna `Tarjetas raíz` en `medir.js --sintetico` (mediana de rondas).
+- Prueba 185: precarga síncrona consumida sin repetir `getTree`, precarga
+  pendiente que espera el callback y no duplica la petición, y no-op fuera de
+  `chrome-extension://`; el smoke real comprueba que `__arbolPrecargado` existe.
+
+### Cambiado
+- Medido en el perfil sintético de 20.000 marcadores: la espera de `getTree`
+  (84–90 ms) domina la carga; con la precarga el árbol se pide durante el
+  parseo y en la medición puntual las primeras tarjetas bajan de ~111 ms a
+  ~105–107 ms en caliente (la ganancia depende del tiempo de la API; en la
+  primera ronda la diferencia fue mayor). `medir.js --sintetico 20000 --rondas 3`
+  da **119,2 ms** de mediana hasta las primeras tarjetas con DCL 25,6 / load
+  27,9 ms. El siguiente margen real sería una caché especulativa del árbol en
+  IndexedDB (mostrar el último árbol mientras llega el fresco), con el riesgo
+  de datos brevemente obsoletos que habría que valorar.
+- README actualizado (archivos, rendimiento P30, pruebas y comandos).
+
 ## [1.51.0] - 2026-12-29
 
 ### Añadido

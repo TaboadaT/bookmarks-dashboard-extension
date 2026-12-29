@@ -42,6 +42,7 @@ const CHECK = path.join(__dirname, '..', 'link-check.js');
 const INDEX = path.join(__dirname, '..', 'index.html');
 const STYLES = path.join(__dirname, '..', 'styles.css');
 const TEMA_INIT = path.join(__dirname, '..', 'theme-init.js');
+const PRECARGA_ARBOL_JS = path.join(__dirname, '..', 'precarga-arbol.js');
 const HOST_CS = path.join(__dirname, '..', 'native-host', 'BookmarksHost.cs');
 const INSTALL_PS1 = path.join(__dirname, '..', 'native-host', 'install.ps1');
 
@@ -1462,9 +1463,11 @@ async function cargar(opciones = {}) {
   if (!opciones.sinTemaInit) {
     vm.runInContext(fs.readFileSync(TEMA_INIT, 'utf8'), ctx, { filename: 'theme-init.js' });
   }
-  // El orden replica index.html: theme-init, bookmarks-import, link-check,
-  // deshacer y por último app.js (los módulos puros no se referencian entre
-  // sí al cargarse; app.js los usa en tiempo de ejecución).
+  // En el index real va en el <head> antes de urls.js; en el arnés no hay
+  // window.location chrome-extension:// salvo que la prueba lo simule.
+  vm.runInContext(fs.readFileSync(PRECARGA_ARBOL_JS, 'utf8'), ctx, { filename: 'precarga-arbol.js' });
+  // El orden replica index.html: theme-init, precarga, urls, comun, deshacer,
+  // utilidades y por último app.js (app.js los usa en tiempo de ejecución).
   vm.runInContext(fs.readFileSync(URLS_JS, 'utf8'), ctx, { filename: 'urls.js' });
   vm.runInContext(fs.readFileSync(COMUN_JS, 'utf8'), ctx, { filename: 'comun.js' });
   vm.runInContext(fs.readFileSync(DESHACER, 'utf8'), ctx, { filename: 'deshacer.js' });
@@ -8687,7 +8690,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       .map((m) => m[1]);
     eq(
       scriptsIndex.join(','),
-      'theme-init.js,urls.js,comun.js,deshacer.js,utilidades.js,app.js',
+      'theme-init.js,precarga-arbol.js,urls.js,comun.js,deshacer.js,utilidades.js,app.js',
       'los scripts inmediatos de index.html van en el orden esperado'
     );
 
@@ -13896,6 +13899,71 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'y se retira la copia completa de localStorage');
     eq(h184c.almacen.themeWallpaperPreview, prev184,
       'dejando su preview guardado para el próximo arranque');
+  }
+
+  console.log('\n== 185. Rendimiento: precarga de getTree desde el <head> ==');
+  {
+    // A) En una página chrome-extension:// el script del <head> lanza getTree
+    //    antes que app.js; loadBookmarks consume el resultado sin repetir la API.
+    const h185a = await cargar({
+      antesDeThemeInit: (sandbox) => {
+        sandbox.window.location = { protocol: 'chrome-extension:', search: '' };
+        sandbox.__getTree185 = 0;
+        const original = sandbox.chrome.bookmarks.getTree;
+        sandbox.chrome.bookmarks.getTree = (cb) => {
+          sandbox.__getTree185++;
+          return original(cb);
+        };
+      },
+    });
+    eq(await leer(h185a.ctx, '__getTree185'), 1,
+      'precarga-arbol.js llama a getTree una vez antes de app.js');
+    eq(await leer(h185a.ctx, 'typeof __arbolPrecargado'), 'object',
+      'y deja el objeto de precarga para app.js');
+    h185a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h185a.ctx);
+    await esperar(40);
+    ok(tarjetas(h185a.doc).length > 0, 'las tarjetas raíz se pintan con el árbol precargado');
+    eq(await leer(h185a.ctx, '__getTree185'), 1,
+      'loadBookmarks consume la precarga y no repite getTree');
+    ok(typeof (await leer(h185a.ctx, 'msPrimerasTarjetas')) === 'number',
+      'y msPrimerasTarjetas queda medido para el benchmark');
+    await leer(h185a.ctx, 'obtenerArbolDeMarcadores()');
+    eq(await leer(h185a.ctx, '__getTree185'), 2,
+      'un refresco posterior sí pide un árbol fresco a Chrome');
+
+    // B) Si el callback de la precarga aún no llegó, loadBookmarks espera y
+    //    procesa el árbol cuando llega, sin lanzar una segunda petición.
+    const h185b = await cargar({
+      antesDeThemeInit: (sandbox) => {
+        sandbox.window.location = { protocol: 'chrome-extension:', search: '' };
+        sandbox.__getTree185b = 0;
+        sandbox.chrome.bookmarks.getTree = (cb) => {
+          sandbox.__getTree185b++;
+          sandbox.__cbTree185b = cb;
+        };
+      },
+    });
+    eq(await leer(h185b.ctx, '__getTree185b'), 1,
+      'la precarga lanza getTree aunque el callback tarde');
+    eq(await leer(h185b.ctx, '__arbolPrecargado.listo'), false,
+      'y queda pendiente del callback');
+    h185b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h185b.ctx);
+    await esperar(30);
+    eq(tarjetas(h185b.doc).length, 0, 'mientras no llega el árbol no hay tarjetas raíz');
+    eq(await leer(h185b.ctx, '__getTree185b'), 1, 'loadBookmarks no lanza otra petición');
+    h185b.sandbox.__cbTree185b(JSON.parse(JSON.stringify([h185b.arbol])));
+    await esperar(40);
+    ok(tarjetas(h185b.doc).length > 0, 'al llegar el callback se pintan las tarjetas');
+    eq(await leer(h185b.ctx, '__getTree185b'), 1, 'y sigue habiendo una sola petición');
+    eq(await leer(h185b.ctx, '__arbolPrecargado.arbol'), null,
+      'la precarga se consume una sola vez (no queda un árbol viejo)');
+
+    // C) Fuera de chrome-extension:// (file://, arnés normal) no precarga nada.
+    const h185c = await cargar();
+    eq(await leer(h185c.ctx, 'typeof __arbolPrecargado'), 'undefined',
+      'sin protocolo chrome-extension:// no se precarga nada');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

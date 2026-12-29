@@ -602,6 +602,8 @@ let inicializado = false;
 const marcasRendimientoInit = [];
 /* Fases asíncronas de la carga inicial de marcadores (getTree, procesar...). */
 const marcasRendimientoCarga = [];
+/* performance.now() cuando la primera rejilla de carpetas quedó pintada. */
+let msPrimerasTarjetas = null;
 let perfActivo = false;
 
 function ahoraPerf() {
@@ -1666,6 +1668,32 @@ function mostrarCargando() {
   if (lista && lista.childElementCount === 0) lista.replaceChildren(pintarVacio('Loading…', 'li'));
 }
 
+/**
+ * Entrega el árbol inicial una sola vez: usa la precarga del <head> si existe
+ * (y espera su callback si aún no llegó) o llama a chrome.bookmarks.getTree.
+ * Los refrescos posteriores no pasan por aquí y leen el árbol fresco.
+ */
+function pedirArbolInicial(callback) {
+  const cache = typeof globalThis !== 'undefined' ? globalThis.__arbolPrecargado : null;
+  if (!cache || typeof cache !== 'object') {
+    chrome.bookmarks.getTree((tree) => callback(tree, ultimoError()));
+    return;
+  }
+  let atendido = false;
+  const entregar = () => {
+    if (atendido) return;
+    atendido = true;
+    const arbol = cache.arbol;
+    const error = cache.error;
+    cache.arbol = null;
+    cache.error = null;
+    cache.listo = false;
+    callback(arbol, error);
+  };
+  if (cache.listo) entregar();
+  else cache.oyentes.push(entregar);
+}
+
 function loadBookmarks() {
   if (!apiDisponible()) {
     console.warn('[Bookmarks Dashboard] chrome.bookmarks no disponible: mostrando datos de ejemplo.');
@@ -1676,9 +1704,9 @@ function loadBookmarks() {
   mostrarCargando();
 
   const inicioCarga = ahoraPerf();
-  chrome.bookmarks.getTree((tree) => {
+  pedirArbolInicial((tree, errorPrecarga) => {
     const tRecibido = ahoraPerf();
-    const err = ultimoError();
+    const err = errorPrecarga || null;
     if (err || !Array.isArray(tree) || tree.length === 0) {
       console.error('[Bookmarks Dashboard] getTree:', err || 'árbol vacío');
       const grid = document.getElementById('main-content-grid');
@@ -1697,6 +1725,7 @@ function loadBookmarks() {
     const tNav = ahoraPerf();
     pintarNivelActual();
     const tFin = ahoraPerf();
+    msPrimerasTarjetas = Math.round(tFin * 10) / 10;
     if (inicioCarga) {
       const r1 = (n) => Math.round(n * 10) / 10;
       marcasRendimientoCarga.push(

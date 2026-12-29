@@ -33,6 +33,7 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `manifest.json` | Permisos, iconos, override de nueva pestaña, service worker, CSP. |
 | `index.html` | Estructura del panel. Sin scripts ni estilos inline. |
 | `theme-init.js` | Aplica tema, acento y fondo antes del primer pintado (con el preview pequeño del fondo propio, sin leer la imagen completa). Es además la **lista de opciones válidas y los topes** de la apariencia (`APARIENCIA_LIMITES`). |
+| `precarga-arbol.js` | En el `<head>` (solo `chrome-extension://`): lanza `chrome.bookmarks.getTree` antes de los scripts del cuerpo y guarda el resultado en `__arbolPrecargado`; `loadBookmarks` lo consume una sola vez. |
 | `urls.js` | Módulo mínimo en cabeza (2,4 KB): `normalizarUrl`, `urlImportable` y sus constantes. Lo cargan el service worker y el popup solos, y la página antes que `comun.js`; el Worker lo importa primero. |
 | `comun.js` | Helpers mínimos en cabeza: `limpiarTexto`, `atributo`, `esDominioLocal`, `leerTextoConTope`, `origenDeRed`/`origenesDeRed` y la clave de la copia de comprobación. Lo comparten app.js, enfoque.js y el Worker sin cargar los motores grandes; ya no duplica `urls.js`. |
 | `styles.css` | Estilos; los colores viven en tokens (`:root`, los `[data-theme]` y los `[data-accent]`). |
@@ -1192,6 +1193,7 @@ reproducibles viven en `scripts/` pero no entran en el paquete distribuido.
 | P27 | ¿Partir `app.js` (223,7 KB) en más módulos diferidos para bajar el arranque? | Decisión: **no por ahora**. Con el JS crítico en 262,2 KB y DCL ~17 ms en el perfil de 2.000 marcadores, V8 ya compila perezosamente las funciones que no se usan; más fronteras y bootstraps costarían más pruebas y riesgo que los ~1–3 ms que se podrían recortar. | DCL 17,1 ms / ScriptDuration 7,4 ms / 2.000 marcadores; se revisará con 20.000+ marcadores o equipos más lentos |
 | P28 | El árbol lateral registraba ~5–7 listeners por fila (hasta ~3.000–4.200 en 600 nodos); el SW y el popup cargaban `comun.js` (12,2 KB) para usar ~2 KB; el índice copiaba cada marcador con spread y se construía en la primera búsqueda; los paneles de enlaces/importación pintaban cientos o miles de filas y la rejilla insertaba tarjeta a tarjeta. | `#folder-tree` delega en 7 oyentes (0 por fila); `urls.js` (2,4 KB) para SW/popup; índice compacto (mismo objeto con `tituloNorm`/`urlNorm`), precalentado en idle a los 350 ms y camino rápido sin filtro/Map para búsquedas de solo texto; `content-visibility` en `.imp-fila` y `.imp-nodo`; `ampliarNivel` usa `DocumentFragment`. | 20.000 marcadores: primera búsqueda sobre índice precalentado **~7 ms** (sin pagar los ~10 ms de construcción), búsqueda local de 2 tokens **4,9 ms** (antes 10,7 ms); 2.000: primera búsqueda **1,1 ms**, local **0,6 ms**. SW/popup: **12,2 → 2,4 KB** de JS al abrir; árbol de 600 nodos: **~3.000–4.200 → 7 listeners** |
 | P29 | La foto completa del fondo (hasta 1,5 MB) seguía en `localStorage`, con su cuota de ~5 MB y lectura síncrona en `tema.js` al arrancar. ¿Merece la pena diferir pasos de `init()` con 20.000 marcadores? | La foto completa pasa a IndexedDB; `localStorage` guarda solo el preview y las fotos antiguas se migran en segundo plano. `?perf=1` añade las fases de `loadBookmarks`. Decisión medida: **ningún paso de `init()` merece diferirse**. | Perfil de 20.000 marcadores: todos los pasos de `init()` ≤1 ms (solo `columna lateral` 1 ms); `loadBookmarks` ~103 ms = espera de `getTree` 95,4 ms + `procesarArbol` 3,1 ms + `pintarNivelActual` 4,6 ms + resto 0,2 ms. Fondo con preview: DCL 17,5 ms, load 19 ms, FCP 40 ms; CRUD real de IndexedDB validado en el smoke |
+| P30 | Con 20.000 marcadores la espera de `chrome.bookmarks.getTree` (~90 ms) empezaba cuando `app.js` ya había arrancado: la API se solapaba con nada y las primeras tarjetas tardaban ~111 ms. | `precarga-arbol.js` lanza `getTree` desde el `<head>`; `loadBookmarks` consume la precarga una vez (o espera su callback) y los refrescos siguen pidiendo árbol fresco. `msPrimerasTarjetas` se publica en `medir.js --sintetico`. | `medir.js --sintetico 20000 --rondas 3`: **119,2 ms** hasta las primeras tarjetas (DCL 25,6 / load 27,9 ms; mediana de esa corrida). Medición puntual del mismo perfil: en caliente ~111 → 105–107 ms; la mayor parte de los ~90 ms es la propia API de Chrome. Siguiente margen: caché especulativa del árbol en IndexedDB (con riesgo de obsolescencia breve) |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1744,7 +1746,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **181 secciones y 2211 comprobaciones**, todas
+Al final imprime el total: hoy son **182 secciones y 2225 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1909,6 +1911,7 @@ reintroducir:
 | El índice se precalienta y no se copia con spread | Que la primera búsqueda local pague la construcción del índice, que el precalentamiento cargue enlaces.js/link-check.js o que cada entrada del índice duplique el objeto del marcador. |
 | La foto completa vive en IndexedDB y las antiguas se migran sin perder el arranque | Que la imagen completa siga ocupando la cuota de `localStorage`, que una foto antigua se borre antes de tener copia en la BD y preview, que quitar/restablecer deje la entrada huérfana o que la segunda pestaña no cargue la foto completa tras `load` + dos frames. |
 | `?perf=1` perfila también `loadBookmarks` | Que el coste de 20.000 marcadores se atribuya a `init()` cuando los pasos marcan ≤1 ms y la espera está en `getTree`/`procesarArbol`/pintado. |
+| `precarga-arbol.js` lanza `getTree` desde el `<head>` una sola vez | Que la precarga se ignore, que `loadBookmarks` repita `getTree` tras consumirla, que un callback pendiente se pierda, que un refresco use el árbol viejo o que el script haga algo fuera de `chrome-extension://`. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |
