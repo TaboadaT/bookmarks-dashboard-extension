@@ -8,18 +8,26 @@
       4. Smoke local sin extensión (scripts/smoke-local.ps1, file:// en Chrome).
       5. Smoke real con la extensión cargada (scripts/smoke-extension.js,
          requiere Chrome for Testing; si no está instalado se avisa y se salta).
+      6. Smoke del paquete: genera el zip, lo descomprime en una carpeta
+         temporal y repite el smoke real sobre esa copia
+         (scripts/smoke-paquete.ps1; también requiere Chrome for Testing).
+      7. Ayudante nativo (opcional): compila BookmarksHost.cs en una carpeta
+         temporal sin tocar el registro y ejecuta probar-host.ps1. Se salta si
+         no hay csc.exe de .NET Framework 4.
 
     Uso:
         powershell -ExecutionPolicy Bypass -File .\scripts\verificar.ps1
-        ... -OmitirSmokeExtension     # sin el paso 5
+        ... -OmitirSmokeExtension     # sin los pasos 5 y 6
         ... -OmitirSuite              # sin el paso 2 (iteración rápida)
+        ... -OmitirAyudante           # sin el paso 7
 
     Sale con código 0 si todo pasa y 1 si algo falla.
 #>
 [CmdletBinding()]
 param(
     [switch]$OmitirSmokeExtension,
-    [switch]$OmitirSuite
+    [switch]$OmitirSuite,
+    [switch]$OmitirAyudante
 )
 
 $ErrorActionPreference = 'Continue'
@@ -75,10 +83,35 @@ try {
             Paso '5. Smoke real (extensión cargada en Chrome for Testing)' {
                 node scripts\smoke-extension.js
             }
+            Paso '6. Smoke desde el paquete (zip descomprimido)' {
+                powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Raiz 'scripts\smoke-paquete.ps1') -Chrome $cft
+            }
         } else {
             Write-Host ""
-            Write-Host '== 5. Smoke real: omitido (no hay Chrome for Testing) =='
+            Write-Host '== 5-6. Smokes reales: omitidos (no hay Chrome for Testing) =='
             Write-Host '  Instálalo con scripts/instalar-chrome-for-testing.ps1'
+        }
+    }
+
+    if (-not $OmitirAyudante) {
+        $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+        if (-not (Test-Path $csc)) {
+            $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+        }
+        if (Test-Path $csc) {
+            Paso '7. Ayudante nativo (compilación y protocolo)' {
+                $destinoHost = Join-Path $env:TEMP ('bd-host-verif-' + [guid]::NewGuid().ToString('N'))
+                try {
+                    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Raiz 'native-host\install.ps1') -Destino $destinoHost -ExtensionId 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' -NoRegistry
+                    if ($LASTEXITCODE -ne 0) { return }
+                    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Raiz 'native-host\probar-host.ps1') -Exe (Join-Path $destinoHost 'BookmarksHost.exe')
+                } finally {
+                    Remove-Item -LiteralPath $destinoHost -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+        } else {
+            Write-Host ""
+            Write-Host '== 7. Ayudante nativo: omitido (no hay csc.exe de .NET Framework 4) =='
         }
     }
 } finally {

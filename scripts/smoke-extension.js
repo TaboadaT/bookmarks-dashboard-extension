@@ -12,7 +12,8 @@
  * falta Chrome for Testing (scripts/instalar-chrome-for-testing.ps1). La ruta
  * se puede pasar con --chrome <exe> o la variable CHROME_FOR_TESTING.
  *
- * Uso: node scripts/smoke-extension.js [--chrome <ruta>] [--verbose]
+ * Uso: node scripts/smoke-extension.js [--chrome <ruta>] [--dir <carpeta>] [--verbose]
+ *   --dir carga la extensión desde otra carpeta (p. ej. el zip descomprimido).
  * Salida: 0 si todo pasa, 1 si algo falla, 2 si no hay Chrome for Testing.
  * También exporta utilidades para scripts/medir.js.
  */
@@ -140,7 +141,7 @@ function erroresDe(cdp, opciones = {}) {
 }
 
 /** Lanza Chrome for Testing con la extensión cargada y un perfil limpio. */
-async function lanzarChromeForTesting(exe, extraArgs = []) {
+async function lanzarChromeForTesting(exe, extraArgs = [], directorioExtension = RAIZ) {
   const puerto = await puertoLibre();
   const perfil = fs.mkdtempSync(path.join(os.tmpdir(), 'bd-cft-'));
   const args = [
@@ -149,7 +150,7 @@ async function lanzarChromeForTesting(exe, extraArgs = []) {
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-networking',
-    '--load-extension=' + RAIZ,
+    '--load-extension=' + directorioExtension,
     '--remote-debugging-port=' + puerto,
     '--user-data-dir=' + perfil,
     'about:blank',
@@ -262,8 +263,22 @@ async function main() {
   let rutaChrome = null;
   const iChrome = argv.indexOf('--chrome');
   if (iChrome !== -1) rutaChrome = argv[iChrome + 1] || null;
+  let directorioExtension = RAIZ;
+  const iDir = argv.indexOf('--dir');
+  if (iDir !== -1) {
+    const valor = argv[iDir + 1] || '';
+    if (!valor || valor.startsWith('--')) {
+      console.error('Falta la carpeta después de --dir.');
+      process.exit(2);
+    }
+    directorioExtension = path.resolve(valor);
+  }
   const verbose = argv.includes('--verbose');
 
+  if (!fs.existsSync(path.join(directorioExtension, 'manifest.json'))) {
+    console.error('No hay manifest.json en la carpeta de extensión: ' + directorioExtension);
+    process.exit(2);
+  }
   const exe = buscarChromeForTesting(rutaChrome);
   if (!exe) {
     console.error('No se encontró Chrome for Testing. Instálalo con scripts/instalar-chrome-for-testing.ps1');
@@ -271,7 +286,8 @@ async function main() {
     process.exit(2);
   }
   console.log('Chrome for Testing:', exe);
-  const manifiesto = JSON.parse(fs.readFileSync(path.join(RAIZ, 'manifest.json'), 'utf8'));
+  console.log('Extensión:', directorioExtension);
+  const manifiesto = JSON.parse(fs.readFileSync(path.join(directorioExtension, 'manifest.json'), 'utf8'));
 
   let ok = true;
   let sesion = null;
@@ -281,7 +297,7 @@ async function main() {
   };
 
   try {
-    sesion = await lanzarChromeForTesting(exe);
+    sesion = await lanzarChromeForTesting(exe, [], directorioExtension);
     const encontrado = await esperarServiceWorker(sesion.puerto);
     if (!encontrado) throw new Error('No apareció el service worker background.js de la extensión.');
     const { sw, id } = encontrado;
@@ -444,6 +460,34 @@ async function main() {
     comprobar(idbFondo.ok === true,
       'la foto completa se guarda, lee y borra en IndexedDB real' +
       (idbFondo.ok ? '' : ' (' + idbFondo.error + ')'));
+
+    const fondoWorker = await cdp.evaluar(`(async () => {
+      try {
+        if (typeof procesarFondoEnWorker !== 'function') return { ok: false, error: 'sin funcion' };
+        const c = document.createElement('canvas');
+        c.width = 640;
+        c.height = 360;
+        const ctx = c.getContext('2d');
+        const img = ctx.createImageData(640, 360);
+        for (let i = 0; i < img.data.length; i += 4) {
+          img.data[i] = Math.floor(Math.random() * 255);
+          img.data[i + 1] = Math.floor(Math.random() * 255);
+          img.data[i + 2] = Math.floor(Math.random() * 255);
+          img.data[i + 3] = 255;
+        }
+        ctx.putImageData(img, 0, 0);
+        const full = c.toDataURL('image/png');
+        const res = await procesarFondoEnWorker(full);
+        if (!res) return { ok: false, error: 'worker devolvio null' };
+        const ok = /^data:image\\/jpeg;base64,/.test(res.preview) &&
+          res.preview.length > 0 && res.preview.length < full.length &&
+          res.recortada.length > 0 && /^data:image\\/jpeg;base64,/.test(res.recortada);
+        return { ok, error: ok ? '' : JSON.stringify({ full: full.length, prev: res.preview.length, rec: res.recortada.length }) };
+      } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    })()`);
+    comprobar(fondoWorker.ok === true,
+      'el Worker de fondo recompresa y genera el preview con OffscreenCanvas' +
+      (fondoWorker.ok ? '' : ' (' + fondoWorker.error + ')'));
 
     const cacheArbol = await cdp.evaluar(`(async () => {
       try {

@@ -4,6 +4,41 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.55.0] - 2026-12-29
+
+### Añadido
+- `fondo-worker.js`: Web Worker dedicado con `createImageBitmap` +
+  `OffscreenCanvas` que recompresa la foto de fondo y genera el preview JPEG en
+  una sola carga de la imagen, fuera del hilo principal. CSP `worker-src 'self'`
+  ya lo permitía; entra en el paquete.
+- `procesarFondoEnWorker(dataUrl)` en `tema.js`: manda la tarea al Worker con
+  tope de 15 s y devuelve `{ recortada, preview }` o `null` si no hay Worker,
+  falla o tarda. La subida de foto (`apariencia.js`) usa ese resultado y, si no
+  llega, cae al canvas del hilo principal (`recomprimirImagenDeFondo` +
+  `crearPreviewDeFondo`), que también intenta primero el Worker para el preview.
+- `scripts/smoke-paquete.ps1`: genera un zip temporal (o usa `-Zip`), lo
+  descomprime en una carpeta temporal y ejecuta el smoke real sobre esa copia;
+  `smoke-extension.js` acepta `--dir <carpeta>` y lanza Chrome con
+  `--load-extension` apuntando a ella.
+- `native-host/probar-host.ps1 -Exe <ruta>`: permite probar un ejecutable
+  concreto, comprueba que llegan los eventos `inicio` y `fin` y devuelve código
+  distinto de 0 si el protocolo o el proceso fallan.
+- `scripts/verificar.ps1`: paso 6 de smoke desde el paquete descomprimido y paso
+  7 opcional de ayudante nativo (compila `BookmarksHost.cs` en una carpeta
+  temporal con `install.ps1 -NoRegistry` y ejecuta `probar-host.ps1`); se salta
+  con `-OmitirAyudante` o si no hay `csc.exe`.
+- Prueba 187: Worker de fondo (mensaje, resultado, fallo, subida real simulada,
+  paquete, CSP), `probar-host.ps1 -Exe`, pasos nuevos de `verificar.ps1`,
+  `smoke-paquete.ps1`, `--dir` del smoke y README.
+
+### Cambiado
+- Subir una foto de fondo ya no decodifica ni recomprime la imagen en el hilo
+  principal cuando el Worker está disponible; el smoke real valida el Worker de
+  fondo con `OffscreenCanvas` y el smoke del paquete detecta ficheros olvidados
+  en el zip.
+- README actualizado (Worker de fondo, smoke del paquete, ayudante dentro de
+  `verificar.ps1` y contadores de pruebas).
+
 ## [1.54.0] - 2026-12-29
 
 ### Añadido

@@ -14218,6 +14218,131 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       .includes('--cache-arbol'), 'medir.js acepta --cache-arbol para medir la caché');
   }
 
+  console.log('\n== 187. Rendimiento: recompresión y preview del fondo en Worker ==');
+  {
+    const comp187 = 'data:image/jpeg;base64,' + 'F'.repeat(100);
+    const prev187 = 'data:image/jpeg;base64,' + 'P'.repeat(60);
+
+    // A) procesarFondoEnWorker manda el mensaje correcto y devuelve el resultado.
+    const h187a = await cargar();
+    let ruta187 = '';
+    let mensaje187 = null;
+    let terminado187 = false;
+    h187a.sandbox.Worker = class {
+      constructor(ruta) {
+        ruta187 = ruta;
+        this.onmessage = null;
+        this.onerror = null;
+      }
+      postMessage(msg) {
+        mensaje187 = msg;
+        setTimeout(() => {
+          if (typeof this.onmessage === 'function') {
+            this.onmessage({ data: { ok: true, recortada: comp187, preview: prev187 } });
+          }
+        }, 0);
+      }
+      terminate() { terminado187 = true; }
+    };
+    const res187 = await leer(h187a.ctx, 'procesarFondoEnWorker("data:image/png;base64,AAAA")');
+    eq(ruta187, 'fondo-worker.js', 'procesarFondoEnWorker usa fondo-worker.js');
+    eq(mensaje187 && mensaje187.hacerCompleta, true, 'y pide la recompresión completa');
+    eq(res187 && res187.recortada, comp187, 'devuelve la foto completa recomprimida');
+    eq(res187 && res187.preview, prev187, 'y el preview');
+    eq(terminado187, true, 'y termina el Worker al acabar');
+
+    // B) Si el Worker falla o no existe, devuelve null y cae al canvas normal.
+    const h187b = await cargar();
+    h187b.sandbox.Worker = class {
+      constructor() { this.onmessage = null; this.onerror = null; }
+      postMessage() { setTimeout(() => { if (typeof this.onerror === 'function') this.onerror({}); }, 0); }
+      terminate() {}
+    };
+    eq(await leer(h187b.ctx, 'procesarFondoEnWorker("data:image/png;base64,AAAA").then((r) => r === null)'),
+      true, 'si el Worker falla devuelve null (reserva en el hilo principal)');
+    const h187c = await cargar();
+    eq(await leer(h187c.ctx, 'procesarFondoEnWorker("data:image/png;base64,AAAA").then((r) => r === null)'),
+      true, 'sin Worker también devuelve null');
+
+    // C) Subir una foto con Worker usa su resultado sin tocar Image/canvas.
+    const h187d = await cargar();
+    const bruto187 = 'data:image/png;base64,' + 'B'.repeat(160);
+    let pidio187 = null;
+    h187d.sandbox.Worker = class {
+      constructor() { this.onmessage = null; this.onerror = null; }
+      postMessage(msg) {
+        pidio187 = msg;
+        setTimeout(() => {
+          if (typeof this.onmessage === 'function') {
+            this.onmessage({ data: { ok: true, recortada: comp187, preview: prev187 } });
+          }
+        }, 0);
+      }
+      terminate() {}
+    };
+    h187d.sandbox.FileReader = class {
+      readAsDataURL() {
+        setTimeout(() => {
+          this.result = bruto187;
+          if (typeof this.onload === 'function') this.onload();
+        }, 0);
+      }
+    };
+    h187d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h187d.ctx);
+    await esperar(20);
+    const campo187 = h187d.doc.getElementById('appearance-file');
+    campo187.files = [{ type: 'image/png', name: 'foto.png', size: 900 }];
+    campo187.dispatch('change', {});
+    await esperar(120);
+    ok(pidio187 && pidio187.dataUrl === bruto187,
+      'la subida manda la foto al Worker de fondo');
+    eq(h187d.almacen.themeWallpaperImage, comp187,
+      'y guarda la imagen recomprimida por el Worker (sin canvas del hilo principal)');
+    eq(h187d.almacen.themeWallpaperPreview, prev187,
+      'junto con el preview generado por el Worker');
+
+    // D) El Worker de fondo entra en el paquete y la CSP permite workers propios.
+    ok(fs.readFileSync(path.join(__dirname, '..', 'scripts', 'empaquetar.ps1'), 'utf8')
+      .includes("'fondo-worker.js'"), 'fondo-worker.js entra en el paquete');
+    ok(/worker-src 'self'/.test(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8')),
+      'la CSP permite los workers propios');
+
+    // E) Ayudante nativo dentro de verificar.ps1 y smoke desde el zip.
+    const raiz187 = path.join(__dirname, '..');
+    const leer187 = (rel) => fs.readFileSync(path.join(raiz187, rel), 'utf8');
+    const probarHost187 = leer187(path.join('native-host', 'probar-host.ps1'));
+    ok(probarHost187.includes('[string]$Exe') && probarHost187.includes('PROBAR HOST: OK') &&
+       probarHost187.includes('exit 1'),
+      'probar-host.ps1 acepta -Exe y devuelve error si el protocolo falla');
+    const verificar187 = leer187(path.join('scripts', 'verificar.ps1'));
+    ok(verificar187.includes('-OmitirAyudante') &&
+       verificar187.includes("'native-host\\install.ps1'") &&
+       verificar187.includes("'native-host\\probar-host.ps1'") &&
+       verificar187.includes('-NoRegistry'),
+      'verificar.ps1 compila y prueba el ayudante nativo en una carpeta temporal sin registro');
+    ok(fs.existsSync(path.join(raiz187, 'scripts', 'smoke-paquete.ps1')),
+      'existe scripts/smoke-paquete.ps1');
+    const smokePaquete187 = leer187(path.join('scripts', 'smoke-paquete.ps1'));
+    ok(smokePaquete187.includes('ExtractToDirectory') &&
+       smokePaquete187.includes('smoke-extension.js') &&
+       smokePaquete187.includes("'--dir'") &&
+       /exit\s+\$codigo/.test(smokePaquete187),
+      'smoke-paquete.ps1 descomprime el zip y ejecuta el smoke sobre esa carpeta');
+    ok(verificar187.includes("'scripts\\smoke-paquete.ps1'") &&
+       verificar187.includes('smoke-extension.js'),
+      'verificar.ps1 ejecuta el smoke real y el del paquete');
+    const smokeExt187 = leer187(path.join('scripts', 'smoke-extension.js'));
+    ok(smokeExt187.includes("'--dir'") &&
+       smokeExt187.includes("'--load-extension=' + directorioExtension"),
+      'smoke-extension.js acepta --dir y carga la extensión desde esa carpeta');
+    const readme187 = leer187('README.md');
+    ok(readme187.includes('fondo-worker.js') &&
+       readme187.includes('smoke-paquete.ps1') &&
+       readme187.includes('OmitirAyudante'),
+      'README documenta el Worker, el smoke del paquete y el paso del ayudante nativo');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

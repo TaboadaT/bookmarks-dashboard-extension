@@ -428,12 +428,92 @@ function programarFondoCompleto() {
 }
 
 /**
- * Genera una miniatura JPEG de la foto para el arranque. Reutiliza la misma
- * lista blanca y el mismo patrón de canvas que la recompresión de apariencia.js;
- * si no hay Image/canvas (tests, navegadores limitados) devuelve '' y el
- * arranque seguirá usando la imagen completa como antes.
+ * Ejecuta una tarea de imagen en fondo-worker.js. Devuelve null si no hay
+ * Worker, si el worker falla o si tarda más que el tope; el llamador cae
+ * entonces al canvas del hilo principal.
  */
-function crearPreviewDeFondo(dataUrl) {
+function tareaEnWorkerFondo(mensaje, timeoutMs = 15000) {
+  return new Promise((resolver) => {
+    if (typeof Worker !== 'function') {
+      resolver(null);
+      return;
+    }
+    let trabajador = null;
+    let terminado = false;
+    let temporizador = null;
+    const acabar = (valor) => {
+      if (terminado) return;
+      terminado = true;
+      if (temporizador) clearTimeout(temporizador);
+      if (trabajador) {
+        try { trabajador.terminate(); } catch (_) { /* ya terminado */ }
+      }
+      resolver(valor || null);
+    };
+    try {
+      trabajador = new Worker('fondo-worker.js');
+      trabajador.onmessage = (e) => {
+        const datos = e && e.data;
+        acabar(datos && datos.ok ? datos : null);
+      };
+      trabajador.onerror = () => acabar(null);
+      const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
+      temporizador = setTimeout(() => acabar(null), ms);
+      if (temporizador && temporizador.unref) temporizador.unref();
+      trabajador.postMessage(mensaje);
+    } catch (_) {
+      acabar(null);
+    }
+  });
+}
+
+/**
+ * Recompresión completa + preview en el Worker (una sola carga de la imagen).
+ * Devuelve { recortada, preview } o null si el Worker no está disponible/falla.
+ */
+function procesarFondoEnWorker(dataUrl) {
+  if (typeof Worker !== 'function' || typeof dataUrl !== 'string' || !dataUrl) {
+    return Promise.resolve(null);
+  }
+  const topes = APARIENCIA.topes || {};
+  return tareaEnWorkerFondo({
+    dataUrl,
+    hacerCompleta: true,
+    ladoMaximo: Number(topes.ladoMaximoAlRecomprimir) || 1920,
+    calidad: Number(topes.calidadAlRecomprimir) || 0.82,
+    ladoPreview: Number(topes.ladoPreview) || 480,
+    calidadPreview: Number(topes.calidadPreview) || 0.55,
+    caracteresPreview: Number(topes.caracteresDePreview) || 200000,
+  }, 15000).then((res) => (res ? {
+    recortada: typeof res.recortada === 'string' ? res.recortada : '',
+    preview: typeof res.preview === 'string' ? res.preview : '',
+  } : null));
+}
+
+/**
+ * Genera una miniatura JPEG de la foto para el arranque. Intenta primero el
+ * Worker (preview), luego el canvas del hilo principal; si no hay Image/canvas
+ * (tests, navegadores limitados) devuelve '' y el arranque seguirá usando la
+ * imagen completa como antes.
+ */
+function crearPreviewDeFondo(dataUrl, usarWorker = true) {
+  if (usarWorker !== false && typeof Worker === 'function' &&
+      typeof dataUrl === 'string' && dataUrl) {
+    const topes = APARIENCIA.topes || {};
+    return tareaEnWorkerFondo({
+      dataUrl,
+      hacerCompleta: false,
+      ladoPreview: Number(topes.ladoPreview) || 480,
+      calidadPreview: Number(topes.calidadPreview) || 0.55,
+      caracteresPreview: Number(topes.caracteresDePreview) || 200000,
+    }, 8000).then((res) => {
+      const previa = res && typeof res.preview === 'string'
+        ? imagenPreviewSegura(res.preview)
+        : '';
+      if (previa) return previa;
+      return crearPreviewDeFondo(dataUrl, false);
+    });
+  }
   return new Promise((resolver) => {
     try {
       if (typeof Image !== 'function' || typeof document === 'undefined' ||

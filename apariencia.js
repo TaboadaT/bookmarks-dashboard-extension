@@ -383,8 +383,25 @@ async function recibirFicheroDeFondo(fichero) {
     return false;
   }
 
-  const optimizada = await recomprimirImagenDeFondo(bruto);
+  /*
+   * Recompresión y preview en el Worker (OffscreenCanvas) en una sola carga de
+   * la imagen. Si no hay Worker, falla o tarda, se cae al canvas del hilo
+   * principal de siempre (recomprimirImagenDeFondo + crearPreviewDeFondo).
+   */
+  let optimizada = '';
+  let previewBruto = '';
+  const enWorker = typeof procesarFondoEnWorker === 'function'
+    ? await procesarFondoEnWorker(bruto)
+    : null;
   if (turno !== turnoDeFoto) return false;
+  if (enWorker) {
+    optimizada = enWorker.recortada || '';
+    previewBruto = enWorker.preview || '';
+  }
+  if (!optimizada) {
+    optimizada = await recomprimirImagenDeFondo(bruto);
+    if (turno !== turnoDeFoto) return false;
+  }
   const sana = imagenSegura(optimizada || bruto);
   if (!sana) {
     avisoDeApariencia('That picture is too heavy to keep on this computer. Try a smaller one.', true);
@@ -392,13 +409,16 @@ async function recibirFicheroDeFondo(fichero) {
   }
 
   // Preview pequeño para el primer pintado de las próximas pestañas.
-  const previewBruto = typeof crearPreviewDeFondo === 'function'
-    ? await crearPreviewDeFondo(sana)
-    : '';
-  if (turno !== turnoDeFoto) return false;
-  const preview = typeof imagenPreviewSegura === 'function'
+  let preview = typeof imagenPreviewSegura === 'function'
     ? imagenPreviewSegura(previewBruto)
     : '';
+  if (!preview && typeof crearPreviewDeFondo === 'function') {
+    const previewResto = await crearPreviewDeFondo(sana, false);
+    if (turno !== turnoDeFoto) return false;
+    preview = typeof imagenPreviewSegura === 'function'
+      ? imagenPreviewSegura(previewResto)
+      : '';
+  }
 
   // Todo sano: la copia entra en el almacén (IndexedDB si hay preview y el
   // navegador lo permite; si no, localStorage) y el fondo se pone en pantalla.

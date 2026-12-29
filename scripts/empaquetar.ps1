@@ -47,7 +47,7 @@ try {
         'utilidades.js', 'herramientas.js', 'tema.js', 'apariencia.js', 'cuentas.js',
         'papelera.js', 'ayudante.js', 'ajustes.js', 'salud.js',
         'paleta.js', 'importacion.js', 'importacion-worker.js', 'enlaces.js', 'extensiones.js',
-        'enfoque.js', 'captura.js',
+        'enfoque.js', 'captura.js', 'fondo-worker.js',
         'app.js', 'README.md',
         'popup.html', 'popup.css', 'popup.js'
     )

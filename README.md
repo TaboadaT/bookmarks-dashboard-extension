@@ -43,9 +43,10 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `captura.js` | Diferido en idle (ligero): guardar pestañas abiertas, pegar enlace, archivar en Wayback y activar el menú contextual. |
 | `enfoque.js` | Diferido en idle (ligero): reloj, foco del día y Pomodoro; feeds RSS manuales. |
 | `paleta.js` | Diferido en idle (ligero): paleta de comandos (Ctrl/Cmd+K), panel de atajos y el comando que enciende cada módulo pesado. |
-| `tema.js` | Diferido en idle (ligero): estado de la apariencia, validadores (`temaValido`, `acentoValido`, `fondoValido`, `imagenSegura`, `veloDeAjuste`), `aplicarApariencia`/`guardarApariencia`, almacenamiento de la foto completa en IndexedDB (con respaldo en `localStorage`), migración de fotos antiguas y el interruptor de tema de la cabecera (`initTheme`). |
+| `tema.js` | Diferido en idle (ligero): estado de la apariencia, validadores (`temaValido`, `acentoValido`, `fondoValido`, `imagenSegura`, `veloDeAjuste`), `aplicarApariencia`/`guardarApariencia`, almacenamiento de la foto completa en IndexedDB (con respaldo en `localStorage`), migración de fotos antiguas, el interruptor de tema de la cabecera (`initTheme`) y el puente con `fondo-worker.js` (`procesarFondoEnWorker`, `crearPreviewDeFondo`). |
 | `cuentas.js` | Diferido en idle (ligero): cuentas y aplicaciones de Google (avatar de la cabecera, panel y enlaces con `authuser`). |
-| `apariencia.js` | Bajo demanda: panel de Apariencia (temas, acentos, fondos, velo), imagen de fondo propia y restablecer; se pide al abrir el panel (botón de la cabecera o paleta), después de `tema.js`. |
+| `apariencia.js` | Bajo demanda: panel de Apariencia (temas, acentos, fondos, velo), imagen de fondo propia y restablecer; se pide al abrir el panel (botón de la cabecera o paleta), después de `tema.js`. La subida manda la foto a `fondo-worker.js` y cae al canvas del hilo principal si el Worker no está. |
+| `fondo-worker.js` | Web Worker de fondo propio: con `createImageBitmap` + `OffscreenCanvas` recompresa la foto completa y genera el preview JPEG en una sola carga de la imagen; la CSP permite `worker-src 'self'` y entra en el paquete. |
 | `extensiones.js` | Bajo demanda: sección de extensiones y modal de detalle; el permiso `management` es opcional y se pide solo en el clic; se pide al tocar la sección o usar sus botones (refrescar, buscador de la tienda, página `chrome://extensions`). |
 | `ajustes.js` | Bajo demanda: copia de ajustes (Export/Import) y sincronización opcional; se pide al abrir Apariencia, al pulsar sus botones o en idle solo si Sync está activo. Necesita `tema.js` (lo encadena `cargarModuloAjustes`). |
 | `papelera.js` | Bajo demanda: historial de borrados de 30 días con restauración; se pide al primer borrado o al abrir la papelera. |
@@ -60,11 +61,12 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `urls.js`, 2,4 KB; no carga `comun.js` ni los parsers). |
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
-| `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local y smoke real con la extensión cargada. |
+| `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local, smoke real con la extensión cargada, smoke del paquete descomprimido y ayudante nativo opcional (compilación y protocolo en carpeta temporal; `-OmitirAyudante` lo salta). |
 | `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing; `--sintetico 2000` siembra un perfil grande por la API de bookmarks, `--cache-arbol` compara primera pestaña sin caché con rondas cacheadas y `--fondo` mide un fondo pesado con preview) y análisis informativo de código/CSS sin uso. |
-| `scripts/smoke-local.ps1` / `scripts/smoke-extension.js` | Smoke `file://` sin extensión y smoke real con `--load-extension` por CDP (Chrome for Testing). |
+| `scripts/smoke-local.ps1` / `scripts/smoke-extension.js` | Smoke `file://` sin extensión y smoke real con `--load-extension` por CDP (Chrome for Testing). `--dir <carpeta>` carga la extensión desde otra copia (por ejemplo el zip descomprimido). |
+| `scripts/smoke-paquete.ps1` | Genera el zip (o usa `-Zip`), lo descomprime en una carpeta temporal y ejecuta `smoke-extension.js --dir` sobre esa copia para detectar ficheros olvidados en el paquete. |
 | `scripts/instalar-chrome-for-testing.ps1` | Descarga Chrome for Testing (el Chrome estable bloquea `--load-extension` desde la 137). |
-| `scripts/empaquetar.ps1` | Genera el zip de `dist/` (incluye `importacion-worker.js`; deja fuera tests y herramientas). |
+| `scripts/empaquetar.ps1` | Genera el zip de `dist/` (incluye `importacion-worker.js` y `fondo-worker.js`; deja fuera tests y herramientas). |
 | `CHANGELOG.md` | Historial breve de versiones; la más reciente coincide con `manifest.json`. |
 
 ## Decisiones que conviene no deshacer
@@ -1196,6 +1198,7 @@ reproducibles viven en `scripts/` pero no entran en el paquete distribuido.
 | P30 | Con 20.000 marcadores la espera de `chrome.bookmarks.getTree` (~90 ms) empezaba cuando `app.js` ya había arrancado: la API se solapaba con nada y las primeras tarjetas tardaban ~111 ms. | `precarga-arbol.js` lanza `getTree` desde el `<head>`; `loadBookmarks` consume la precarga una vez (o espera su callback) y los refrescos siguen pidiendo árbol fresco. `msPrimerasTarjetas` se publica en `medir.js --sintetico`. | `medir.js --sintetico 20000 --rondas 3`: **119,2 ms** hasta las primeras tarjetas (DCL 25,6 / load 27,9 ms; mediana de esa corrida). Medición puntual del mismo perfil: en caliente ~111 → 105–107 ms; la mayor parte de los ~90 ms es la propia API de Chrome. Siguiente margen: caché especulativa del árbol en IndexedDB (con riesgo de obsolescencia breve) |
 | P31 | Cada pestaña nueva esperaba ~90 ms a `chrome.bookmarks.getTree` aunque el árbol apenas hubiera cambiado; leer 3,2 MB de IndexedDB tarda ~10 ms, pero lanzado tarde (a la vez que `getTree`) se demoraba ~120 ms. | Caché especulativa del árbol en IndexedDB (`bookmarks-dashboard-arbol-cache`): `precarga-arbol.js` la lee en el `<head>` antes de lanzar `getTree`; el primer pintado sale del árbol cacheado (sin guardarlo como snapshot) y el fresco, al llegar, reprocesa y repinta la vista actual en silencio. TTL 24 h, máx. 60.000 nodos/100 niveles, validación de forma; si el fresco llega antes, la caché se ignora; si falla, se conserva lo cacheado. Escritura diferida 1200 ms tras cargas/refrescos. | 20.000 marcadores: primera pestaña sin caché ~108–119 ms hasta las tarjetas; con caché **~40,5–41 ms** (~65–75 ms menos, ~60 % más rápido). `marcasRendimientoCarga` muestra `lectura cache` ~1–14 ms, `primer pintado desde cache` ~7–9 ms y `actualizacion tras cache` ~5–9 ms. Riesgo asumido: obsolescencia breve (normalmente la espera de `getTree`, ~90 ms) si los marcadores cambian fuera de esta pestaña; no se usa para borrar/mover ni como snapshot |
 | P32 | La caché se reescribía entera aunque el árbol fresco no hubiera cambiado, y no se enteraba de cambios externos resueltos de forma dirigida (onCreated/onChanged/onMoved...). | Firma FNV-1a + nº de nodos guardada en el registro: si el árbol fresco coincide con la firma cacheada no se escribe IndexedDB. `programarCacheTrasEvento()` (debounce 700 ms) pide un árbol fresco y actualiza la caché tras cambios; `programarRefresco()` cancela ese temporizador si el evento acaba en refresco completo. `medir.js --cache-arbol` hace la comparación reproducible. | `node scripts/medir.js --cache-arbol --rondas 3` (20.000 marcadores): primera pestaña sin caché **160 ms** hasta las tarjetas; con caché **50,6 ms** de mediana (~3,2× más rápido), árbol fresco aplicado a los 140,3 ms, `desdeCache: sí` en las 3 rondas; DCL 23,2 ms, load 25,8 ms |
+| P33 | Subir una foto de fondo decodificaba y recomprimía la imagen completa (y generaba el preview) en el hilo principal; el ayudante nativo se probaba a mano y el smoke cargaba la carpeta fuente, no el zip. | `fondo-worker.js` (Web Worker con `createImageBitmap` + `OffscreenCanvas`) hace recompresión y preview en una sola carga; `apariencia.js` usa su resultado y si falla cae al canvas de siempre. `probar-host.ps1 -Exe` admite ejecutable concreto y valida `inicio`/`fin`; `smoke-paquete.ps1` descomprime el zip y ejecuta `smoke-extension.js --dir`. `verificar.ps1` añade el smoke del paquete (paso 6) y el ayudante nativo opcional (paso 7, sin registro y en carpeta temporal). | Smoke real: `procesarFondoEnWorker` recompresa y genera preview JPEG en Chrome for Testing; smoke del paquete: el zip descomprimido pasa todos los checks del smoke real; ayudante: `BookmarksHost.exe` compilado en carpeta temporal responde `inicio`/`fin` y `probar-host.ps1` termina con código 0 |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1720,8 +1723,13 @@ Comprobaciones rápidas:
 node --check app.js          # sintaxis
 node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'))"
 
-# Verificación completa: sintaxis, suite, análisis, smoke local y smoke real.
+# Verificación completa: sintaxis, suite, análisis, smoke local, smoke real,
+# smoke del paquete y ayudante nativo (se salta con -OmitirAyudante).
 powershell -ExecutionPolicy Bypass -File .\scripts\verificar.ps1
+
+# Smoke de instalación desde el zip (genera uno temporal o usa -Zip <ruta>).
+powershell -ExecutionPolicy Bypass -File .\scripts\smoke-paquete.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\smoke-paquete.ps1 -Zip .\dist\bookmarks-dashboard-v1.55.0.zip
 
 # Medición reproducible (requiere Chrome for Testing y Node 22+).
 powershell -ExecutionPolicy Bypass -File .\scripts\instalar-chrome-for-testing.ps1
@@ -1749,7 +1757,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **183 secciones y 2255 comprobaciones**, todas
+Al final imprime el total: hoy son **184 secciones y 2274 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1917,6 +1925,7 @@ reintroducir:
 | `precarga-arbol.js` lanza `getTree` desde el `<head>` una sola vez | Que la precarga se ignore, que `loadBookmarks` repita `getTree` tras consumirla, que un callback pendiente se pierda, que un refresco use el árbol viejo o que el script haga algo fuera de `chrome-extension://`. |
 | La caché especulativa del árbol pinta antes que `getTree` y se reemplaza por el fresco | Que el árbol cacheado se use como snapshot para operaciones que necesitan frescura, que el fresco pise una vista ya navegada, que una caché caducada/corrupta o demasiado grande se cuele, que el fresco llegue antes y se pinte igualmente el viejo, o que un fallo de la caché rompa la carga normal. |
 | La caché no se reescribe si la firma no cambia y se actualiza tras eventos | Que cada pestaña nueva reescriba 3 MB en IndexedDB sin cambios, que un evento dirigido deje la caché vieja, que el refresco completo duplique la lectura de `getTree`, o que `medir.js --cache-arbol` no reproduzca la comparación sin/con caché. |
+| La recompresión y el preview del fondo van al Worker; el ayudante y el zip se prueban solos | Que la subida de una foto vuelva a bloquear el hilo principal, que falte `fondo-worker.js` en el zip, que el smoke no pueda cargar el paquete descomprimido, que `probar-host.ps1` oculte un fallo del protocolo, o que `verificar.ps1` compile el ayudante fuera de una carpeta temporal o toque el registro. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

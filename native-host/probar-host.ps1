@@ -1,10 +1,22 @@
+param(
+    [string]$Exe = ''
+)
+
 $ErrorActionPreference = 'Stop'
 $exe = $null
-if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-    $exe = Join-Path $env:LOCALAPPDATA 'BookmarksDashboardHelper\BookmarksHost.exe'
+if (-not [string]::IsNullOrWhiteSpace($Exe)) {
+    $exe = $Exe
+} else {
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $exe = Join-Path $env:LOCALAPPDATA 'BookmarksDashboardHelper\BookmarksHost.exe'
+    }
+    if ([string]::IsNullOrWhiteSpace($exe) -or -not (Test-Path $exe)) {
+        $exe = Join-Path $PSScriptRoot 'bin\BookmarksHost.exe'
+    }
 }
-if ([string]::IsNullOrWhiteSpace($exe) -or -not (Test-Path $exe)) {
-    $exe = Join-Path $PSScriptRoot 'bin\BookmarksHost.exe'
+if (-not (Test-Path -LiteralPath $exe)) {
+    Write-Host "PROBAR HOST: no existe el ejecutable $exe"
+    exit 1
 }
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -13,7 +25,12 @@ $psi.RedirectStandardInput = $true
 $psi.RedirectStandardOutput = $true
 $psi.UseShellExecute = $false
 $psi.CreateNoWindow = $true
-$p = [System.Diagnostics.Process]::Start($psi)
+try {
+    $p = [System.Diagnostics.Process]::Start($psi)
+} catch {
+    Write-Host ("PROBAR HOST: no se pudo arrancar " + $exe + ": " + $_.Exception.Message)
+    exit 1
+}
 
 function Enviar([string]$texto) {
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($texto)
@@ -50,6 +67,8 @@ $eventos = @{}
 $fuentes = @()
 $trozos = 0
 $bytes = 0
+$inicio = $false
+$fin = $false
 
 while ($true) {
     $texto = Leer-Mensaje
@@ -58,6 +77,8 @@ while ($true) {
     $e = $msg.evento
     if (-not $eventos.ContainsKey($e)) { $eventos[$e] = 0 }
     $eventos[$e]++
+    if ($e -eq 'inicio') { $inicio = $true }
+    if ($e -eq 'fin') { $fin = $true }
 
     if ($e -eq 'fuente') {
         $fuentes += [pscustomobject]@{
@@ -86,4 +107,15 @@ Write-Host ''
 Write-Host ("Fuentes: " + $fuentes.Count + ", trozos: " + $trozos + ", bytes: " + $bytes)
 $fuentes | Format-Table -AutoSize
 $p.WaitForExit(5000) | Out-Null
+if (-not $p.HasExited) {
+    try { $p.Kill() } catch { }
+    Write-Host 'PROBAR HOST: FALLO (el ayudante no terminó a tiempo)'
+    exit 1
+}
 Write-Host ("salida: " + $p.ExitCode)
+if ($p.ExitCode -ne 0 -or -not $inicio -or -not $fin) {
+    Write-Host ("PROBAR HOST: FALLO (salida " + $p.ExitCode + "; inicio=" + $inicio + "; fin=" + $fin + ")")
+    exit 1
+}
+Write-Host 'PROBAR HOST: OK'
+exit 0
