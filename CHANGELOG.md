@@ -4,6 +4,35 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.53.0] - 2026-12-29
+
+### Añadido
+- Caché especulativa del árbol de Chrome en IndexedDB
+  (`bookmarks-dashboard-arbol-cache`, almacén `arbol`, clave `ultimo`):
+  `precarga-arbol.js` lee la caché desde el `<head>` antes de lanzar
+  `chrome.bookmarks.getTree` (con tope de 60 ms por si IndexedDB no responde) y
+  `loadBookmarks` pinta primero ese árbol mientras llega el fresco. Al llegar el
+  árbol fresco se reprocesa el estado y se repinta la vista actual con
+  `pintarNivelActual({ silencioso: true })` sin mover al usuario.
+- Salvaguardas: TTL de 24 h, máximo 60 000 nodos y 100 niveles, validación de
+  forma sin recursión, el árbol cacheado **no** se guarda como snapshot
+  (`procesarArbol(..., { noSnapshot: true })`), si el fresco llega antes la
+  caché se ignora, si el fresco falla se conserva lo cacheado y si algo de la
+  caché falla se cae al camino normal. Escritura diferida 1200 ms (solo el
+  último árbol) en `loadBookmarks` y `refrescarVistaActual`.
+- Prueba 186: helpers de caché (guardar/leer/TTL/forma inválida), flujo
+  especulativo con fresco pendiente, reemplazo por el fresco, caso en que el
+  fresco llega antes y precarga desde el `<head>` con IndexedDB falso; el smoke
+  real comprueba que la caché se escribe en IndexedDB de Chrome.
+
+### Cambiado
+- Medido con 20.000 marcadores en Chrome for Testing: primera pestaña (fría)
+  ~108–119 ms hasta las tarjetas; pestañas siguientes con caché **~40,5–41 ms**
+  (~65–75 ms menos, ~60 % más rápido), con `primer pintado desde cache` y
+  `actualizacion tras cache` visibles en `marcasRendimientoCarga`. La lectura de
+  la caché baja de ~120 ms a ~1–14 ms al lanzarse antes que `getTree`.
+- README actualizado (archivos, rendimiento P31, riesgos y regresiones).
+
 ## [1.52.0] - 2026-12-29
 
 ### Añadido

@@ -445,6 +445,17 @@ async function main() {
       'la foto completa se guarda, lee y borra en IndexedDB real' +
       (idbFondo.ok ? '' : ' (' + idbFondo.error + ')'));
 
+    const cacheArbol = await cdp.evaluar(`(async () => {
+      try {
+        if (typeof leerArbolDeCache !== 'function') return { ok: false, error: 'sin funcion' };
+        const c = await leerArbolDeCache();
+        return { ok: !!(c && c.arbol && Array.isArray(c.arbol.children)), error: c ? '' : 'sin registro' };
+      } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    })()`);
+    comprobar(cacheArbol.ok === true,
+      'la caché especulativa del árbol se escribe en IndexedDB real' +
+      (cacheArbol.ok ? '' : ' (' + cacheArbol.error + ')'));
+
     const erroresPagina = erroresDe(cdp);
     comprobar(erroresPagina.length === 0,
       'sin errores de consola en index.html' + (erroresPagina.length ? ': ' + erroresPagina.join(' | ') : ''));

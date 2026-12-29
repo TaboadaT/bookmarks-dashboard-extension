@@ -606,6 +606,157 @@ const marcasRendimientoCarga = [];
 let msPrimerasTarjetas = null;
 let perfActivo = false;
 
+/*
+ * Caché especulativa del árbol de Chrome en IndexedDB. En bibliotecas grandes
+ * leer el árbol de la BD tarda ~10 ms frente a ~90 ms de chrome.bookmarks.getTree:
+ * al abrir una pestaña se pinta el último árbol conocido y, cuando llega el
+ * árbol fresco, se reprocesa y se repinta la vista actual sin sacar al usuario
+ * de donde esté. La caché caduca a las 24 h y nunca se usa como snapshot para
+ * operaciones que necesiten datos frescos (solo para el primer pintado).
+ */
+const ARBOL_CACHE_BD = 'bookmarks-dashboard-arbol-cache';
+const ARBOL_CACHE_VERSION = 1;
+const ARBOL_CACHE_ALMACEN = 'arbol';
+const ARBOL_CACHE_CLAVE = 'ultimo';
+const ARBOL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const ARBOL_CACHE_MAX_NODOS = 60000;
+const ARBOL_CACHE_MAX_PROFUNDIDAD = 100;
+let temporizadorCacheArbol = null;
+let arbolParaCachear = null;
+
+function abrirBdArbol() {
+  return new Promise((resolver, rechazar) => {
+    try {
+      if (typeof indexedDB === 'undefined' || !indexedDB) {
+        rechazar(new Error('IndexedDB no disponible'));
+        return;
+      }
+      const peticion = indexedDB.open(ARBOL_CACHE_BD, ARBOL_CACHE_VERSION);
+      peticion.onupgradeneeded = () => {
+        try {
+          const bd = peticion.result;
+          if (!bd.objectStoreNames.contains(ARBOL_CACHE_ALMACEN)) {
+            bd.createObjectStore(ARBOL_CACHE_ALMACEN);
+          }
+        } catch (_) { /* sin almacén la apertura fallará y no se cachea */ }
+      };
+      peticion.onsuccess = () => resolver(peticion.result);
+      peticion.onerror = () => rechazar(peticion.error || new Error('IndexedDB error'));
+      peticion.onblocked = () => rechazar(new Error('IndexedDB bloqueada'));
+    } catch (e) {
+      rechazar(e);
+    }
+  });
+}
+
+/** Valida forma, tamaño y profundidad de un árbol cacheado (sin recursión). */
+function validarArbolDeCache(arbol) {
+  if (!arbol || typeof arbol !== 'object' || !Array.isArray(arbol.children)) return false;
+  let nodos = 0;
+  const pila = [[arbol, 0]];
+  while (pila.length > 0) {
+    const [nodo, profundidad] = pila.pop();
+    if (!nodo || typeof nodo !== 'object') continue;
+    nodos++;
+    if (nodos > ARBOL_CACHE_MAX_NODOS || profundidad > ARBOL_CACHE_MAX_PROFUNDIDAD) return false;
+    if (!Array.isArray(nodo.children)) continue;
+    for (const hijo of nodo.children) pila.push([hijo, profundidad + 1]);
+  }
+  return nodos > 0;
+}
+
+function validarRegistroCache(registro) {
+  if (!registro || typeof registro !== 'object') return null;
+  const guardadoEn = Number(registro.guardadoEn) || 0;
+  const edad = Date.now() - guardadoEn;
+  if (edad < 0 || edad > ARBOL_CACHE_TTL_MS) return null;
+  if (!validarArbolDeCache(registro.arbol)) return null;
+  return { arbol: registro.arbol, guardadoEn };
+}
+
+function leerArbolDeCache() {
+  // En chrome-extension:// la precarga del <head> ya trae la lectura hecha
+  // (se consume una vez); si no existe, se lee directamente de IndexedDB.
+  const pre = typeof globalThis !== 'undefined' ? globalThis.__arbolCachePrecargada : null;
+  if (pre && typeof pre === 'object' && !pre.consumido) {
+    return new Promise((resolver) => {
+      const entregar = () => {
+        pre.consumido = true;
+        const registro = pre.registro;
+        pre.registro = null;
+        resolver(validarRegistroCache(registro));
+      };
+      if (pre.listo) entregar();
+      else pre.oyentes.push(entregar);
+    });
+  }
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return abrirBdArbol().then((bd) => new Promise((resolver) => {
+    let cerrada = false;
+    const cerrar = () => {
+      if (cerrada) return;
+      cerrada = true;
+      try { bd.close(); } catch (_) { /* ya cerrada */ }
+    };
+    try {
+      const tx = bd.transaction(ARBOL_CACHE_ALMACEN, 'readonly');
+      const peticion = tx.objectStore(ARBOL_CACHE_ALMACEN).get(ARBOL_CACHE_CLAVE);
+      peticion.onsuccess = () => {
+        cerrar();
+        try { resolver(validarRegistroCache(peticion.result)); } catch (_) { resolver(null); }
+      };
+      peticion.onerror = () => { cerrar(); resolver(null); };
+    } catch (_) {
+      cerrar();
+      resolver(null);
+    }
+  })).catch(() => null);
+}
+
+function guardarArbolDeCache(raiz) {
+  if (typeof indexedDB === 'undefined' || !raiz || !validarArbolDeCache(raiz)) {
+    return Promise.resolve(false);
+  }
+  return abrirBdArbol().then((bd) => new Promise((resolver) => {
+    let cerrada = false;
+    const cerrar = () => {
+      if (cerrada) return;
+      cerrada = true;
+      try { bd.close(); } catch (_) { /* ya cerrada */ }
+    };
+    try {
+      const tx = bd.transaction(ARBOL_CACHE_ALMACEN, 'readwrite');
+      tx.objectStore(ARBOL_CACHE_ALMACEN).put({ guardadoEn: Date.now(), arbol: raiz }, ARBOL_CACHE_CLAVE);
+      tx.oncomplete = () => { cerrar(); resolver(true); };
+      tx.onerror = () => { cerrar(); resolver(false); };
+      tx.onabort = () => { cerrar(); resolver(false); };
+    } catch (_) {
+      cerrar();
+      resolver(false);
+    }
+  })).catch(() => false);
+}
+
+/**
+ * Programa el guardado del árbol en la caché tras un margen (para no competir
+ * con el primer pintado). Varias cargas seguidas escriben solo el último árbol.
+ */
+function programarGuardadoArbolEnCache(raiz, esperaMs = 1200) {
+  if (typeof indexedDB === 'undefined' || !raiz) return;
+  arbolParaCachear = raiz;
+  if (temporizadorCacheArbol !== null) return;
+  const guardar = () => {
+    temporizadorCacheArbol = null;
+    const arbol = arbolParaCachear;
+    arbolParaCachear = null;
+    if (!arbol) return;
+    guardarArbolDeCache(arbol);
+  };
+  const espera = Number(esperaMs);
+  temporizadorCacheArbol = setTimeout(guardar, Number.isFinite(espera) && espera >= 0 ? espera : 1200);
+  if (temporizadorCacheArbol && temporizadorCacheArbol.unref) temporizadorCacheArbol.unref();
+}
+
 function ahoraPerf() {
   return typeof performance !== 'undefined' && performance &&
     typeof performance.now === 'function'
@@ -1704,13 +1855,42 @@ function loadBookmarks() {
   mostrarCargando();
 
   const inicioCarga = ahoraPerf();
-  pedirArbolInicial((tree, errorPrecarga) => {
+  let cargaFrescaAplicada = false;
+  let pintadoDesdeCache = false;
+
+  const registrarMarcaCache = (nombre, ms) => {
+    marcasRendimientoCarga.push([nombre, Math.round(ms * 10) / 10]);
+    if (perfActivo) {
+      try { console.table(marcasRendimientoCarga); } catch (_) { /* consola sin table */ }
+    }
+  };
+
+  const aplicarArbolFresco = (tree, errorPrecarga) => {
     const tRecibido = ahoraPerf();
     const err = errorPrecarga || null;
     if (err || !Array.isArray(tree) || tree.length === 0) {
       console.error('[Bookmarks Dashboard] getTree:', err || 'árbol vacío');
+      if (pintadoDesdeCache) {
+        // Se mantiene el árbol cacheado en pantalla; el error no lo borra.
+        cargaFrescaAplicada = true;
+        return;
+      }
       const grid = document.getElementById('main-content-grid');
       if (grid) grid.replaceChildren(pintarVacio('Could not read your bookmarks.'));
+      cargaFrescaAplicada = true;
+      return;
+    }
+
+    if (pintadoDesdeCache) {
+      // Ya se pintó el árbol cacheado: se actualiza el estado con el fresco y
+      // se repinta la vista actual sin sacar al usuario de donde esté.
+      procesarArbol(tree[0]);
+      limpiezaInicialDeColores();
+      updateStats();
+      pintarNivelActual({ silencioso: true });
+      programarGuardadoArbolEnCache(tree[0]);
+      cargaFrescaAplicada = true;
+      if (inicioCarga) registrarMarcaCache('actualizacion tras cache', ahoraPerf() - tRecibido);
       return;
     }
 
@@ -1725,7 +1905,9 @@ function loadBookmarks() {
     const tNav = ahoraPerf();
     pintarNivelActual();
     const tFin = ahoraPerf();
-    msPrimerasTarjetas = Math.round(tFin * 10) / 10;
+    if (msPrimerasTarjetas === null) msPrimerasTarjetas = Math.round(tFin * 10) / 10;
+    programarGuardadoArbolEnCache(tree[0]);
+    cargaFrescaAplicada = true;
     if (inicioCarga) {
       const r1 = (n) => Math.round(n * 10) / 10;
       marcasRendimientoCarga.push(
@@ -1741,7 +1923,34 @@ function loadBookmarks() {
         try { console.table(marcasRendimientoCarga); } catch (_) { /* consola sin table */ }
       }
     }
+  };
+
+  /*
+   * Primer pintado especulativo desde la caché de IndexedDB (~10 ms con 20.000
+   * marcadores) en paralelo al árbol fresco de Chrome (~90 ms). El árbol
+   * cacheado NO se guarda como snapshot: cualquier operación que necesite
+   * frescura sigue pidiendo el árbol real. Si el fresco llega antes, se ignora.
+   */
+  const tCacheInicio = ahoraPerf();
+  leerArbolDeCache().then((cache) => {
+    if (inicioCarga) registrarMarcaCache('lectura cache', ahoraPerf() - tCacheInicio);
+    if (!cache || cargaFrescaAplicada || pintadoDesdeCache) return;
+    pintadoDesdeCache = true;
+    try {
+      const tCache = ahoraPerf();
+      procesarArbol(cache.arbol, { noSnapshot: true });
+      limpiezaInicialDeColores();
+      updateStats();
+      restaurarNavegacionGuardada();
+      pintarNivelActual();
+      if (msPrimerasTarjetas === null) msPrimerasTarjetas = Math.round(ahoraPerf() * 10) / 10;
+      if (inicioCarga) registrarMarcaCache('primer pintado desde cache', ahoraPerf() - tCache);
+    } catch (e) {
+      console.error('[Bookmarks Dashboard] cache de árbol:', e);
+      pintadoDesdeCache = false;
+    }
   });
+  pedirArbolInicial(aplicarArbolFresco);
 
   chrome.bookmarks.getRecent(RECIENTES_MAX, (recientes) => {
     const err = ultimoError();
@@ -1775,6 +1984,7 @@ function refrescarVistaActual() {
     // procesarArbol() sólo actualiza el estado; todavía no repinta nada.
     procesarArbol(tree[0]);
     updateStats();
+    programarGuardadoArbolEnCache(tree[0]);
 
     // Si la carpeta abierta (o cualquiera de sus ancestros) se borró en otra
     // ventana, retrocede hasta una que siga viva. getChildren de un id muerto
@@ -2333,7 +2543,7 @@ async function asegurarIndiceMarcadores() {
   return indiceMarcadores();
 }
 
-function procesarArbol(raiz) {
+function procesarArbol(raiz, opciones) {
   estado.totalBookmarks = 0;
   estado.totalFolders = 0;
   estado.urlsChromeCrudas = [];
@@ -2345,8 +2555,11 @@ function procesarArbol(raiz) {
   if (!raiz) return;
 
   // El snapshot queda guardado antes de recorrer: es el árbol tal cual llegó.
-  ultimoArbolRaiz = raiz;
-  ultimoArbolVersion = versionContenido;
+  // El árbol cacheado del primer pintado no se guarda como snapshot (noSnapshot).
+  if (!opciones || !opciones.noSnapshot) {
+    ultimoArbolRaiz = raiz;
+    ultimoArbolVersion = versionContenido;
+  }
 
   /*
    * La raíz de getTree() se salta ESTRUCTURALMENTE: se recorren sólo sus hijos.

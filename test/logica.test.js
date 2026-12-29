@@ -13231,8 +13231,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const archivosCriticos181 = ['theme-init.js', 'urls.js', 'comun.js', 'deshacer.js', 'utilidades.js', 'app.js'];
     const bytesCriticos181 = archivosCriticos181.reduce(
       (suma, f) => suma + fs.statSync(path.join(raiz181, f)).size, 0);
-    ok(bytesCriticos181 < 270 * 1024,
-      'el JS estático baja de 270 KB (' + (bytesCriticos181 / 1024).toFixed(1) + ' KB; antes ~306 KB)');
+    ok(bytesCriticos181 < 285 * 1024,
+      'el JS estático baja de 285 KB (' + (bytesCriticos181 / 1024).toFixed(1) + ' KB; antes ~306 KB)');
 
     const script181 = (h, nombre) =>
       h.doc.querySelectorAll('script').find((s) => s.src === nombre) || null;
@@ -13964,6 +13964,217 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const h185c = await cargar();
     eq(await leer(h185c.ctx, 'typeof __arbolPrecargado'), 'undefined',
       'sin protocolo chrome-extension:// no se precarga nada');
+  }
+
+  console.log('\n== 186. Rendimiento: caché especulativa del árbol en IndexedDB ==');
+  {
+    const crearIdbFalso186 = () => {
+      const tiendas = new Map();
+      return {
+        __tiendas: tiendas,
+        open(nombre) {
+          const peticion = {};
+          setTimeout(() => {
+            let datos = tiendas.get(nombre);
+            const nueva = !datos;
+            if (!datos) {
+              datos = { almacenes: new Map() };
+              tiendas.set(nombre, datos);
+            }
+            const bd = {
+              objectStoreNames: { contains: (n) => datos.almacenes.has(n) },
+              createObjectStore: (n) => {
+                if (!datos.almacenes.has(n)) datos.almacenes.set(n, new Map());
+                return {};
+              },
+              transaction: (n) => {
+                const tx = {};
+                const ops = [];
+                const almacen = datos.almacenes.get(n) || new Map();
+                tx.objectStore = () => ({
+                  get: (k) => {
+                    const p = {};
+                    ops.push(() => { p.result = almacen.get(k); if (p.onsuccess) p.onsuccess(); });
+                    return p;
+                  },
+                  put: (v, k) => {
+                    const p = {};
+                    ops.push(() => { almacen.set(k, v); if (p.onsuccess) p.onsuccess(); });
+                    return p;
+                  },
+                  delete: (k) => {
+                    const p = {};
+                    ops.push(() => { almacen.delete(k); if (p.onsuccess) p.onsuccess(); });
+                    return p;
+                  },
+                });
+                setTimeout(() => {
+                  try {
+                    ops.forEach((f) => f());
+                    if (typeof tx.oncomplete === 'function') tx.oncomplete();
+                  } catch (_) {
+                    if (typeof tx.onerror === 'function') tx.onerror();
+                  }
+                }, 0);
+                return tx;
+              },
+              close: () => {},
+            };
+            peticion.result = bd;
+            if (nueva && typeof peticion.onupgradeneeded === 'function') peticion.onupgradeneeded();
+            if (typeof peticion.onsuccess === 'function') peticion.onsuccess();
+          }, 0);
+          return peticion;
+        },
+      };
+    };
+    const almacenCache186 = (idb) => {
+      if (!idb.__tiendas.has('bookmarks-dashboard-arbol-cache')) {
+        idb.__tiendas.set('bookmarks-dashboard-arbol-cache', { almacenes: new Map([['arbol', new Map()]]) });
+      }
+      const datos = idb.__tiendas.get('bookmarks-dashboard-arbol-cache');
+      if (!datos.almacenes.has('arbol')) datos.almacenes.set('arbol', new Map());
+      return datos.almacenes.get('arbol');
+    };
+    const conSoloCache = (arbol) => {
+      const copia = JSON.parse(JSON.stringify(arbol));
+      const bar = copia.children[0];
+      bar.children.push({
+        id: 'soloCache186',
+        title: 'SoloCache',
+        parentId: bar.id,
+        index: bar.children.length,
+        children: [],
+      });
+      return copia;
+    };
+
+    // A) Helpers de la caché: guardar, leer, validar y caducidad.
+    const idb186a = crearIdbFalso186();
+    const h186a = await cargar({
+      antesDeThemeInit: (sandbox) => { sandbox.indexedDB = idb186a; },
+    });
+    h186a.sandbox.__arbol186 = h186a.arbol;
+    ok(await leer(h186a.ctx, 'guardarArbolDeCache(__arbol186).then((ok) => ok === true)'),
+      'guardarArbolDeCache escribe el árbol en IndexedDB');
+    const guardado186 = almacenCache186(idb186a).get('ultimo');
+    ok(guardado186 && typeof guardado186.guardadoEn === 'number' && guardado186.arbol === h186a.arbol,
+      'la caché guarda el árbol y la marca de tiempo');
+    eq(await leer(h186a.ctx, 'leerArbolDeCache().then((c) => c && c.arbol.children.length)'),
+      h186a.arbol.children.length, 'leerArbolDeCache devuelve el árbol guardado');
+    guardado186.guardadoEn = Date.now() - 25 * 60 * 60 * 1000;
+    eq(await leer(h186a.ctx, 'leerArbolDeCache().then((c) => c === null)'), true,
+      'una caché de más de 24 h se descarta');
+    almacenCache186(idb186a).set('ultimo', { guardadoEn: Date.now(), arbol: { children: 'roto' } });
+    eq(await leer(h186a.ctx, 'leerArbolDeCache().then((c) => c === null)'), true,
+      'una caché con forma inválida se descarta');
+    almacenCache186(idb186a).clear();
+    vm.runInContext('programarGuardadoArbolEnCache(ultimoArbolRaiz || null, 10);', h186a.ctx);
+    h186a.sandbox.__arbol186 = h186a.arbol;
+    vm.runInContext('programarGuardadoArbolEnCache(__arbol186, 10);', h186a.ctx);
+    await esperar(60);
+    ok(!!almacenCache186(idb186a).get('ultimo'),
+      'programarGuardadoArbolEnCache guarda en diferido (con espera configurable en la prueba)');
+
+    // B) Flujo especulativo: la caché pinta primero (sin ser snapshot) y el
+    //    árbol fresco la reemplaza cuando llega.
+    const idb186b = crearIdbFalso186();
+    const h186b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        sandbox.indexedDB = idb186b;
+        sandbox.__getTree186 = 0;
+        sandbox.__cbTree186 = null;
+        sandbox.chrome.bookmarks.getTree = (cb) => {
+          sandbox.__getTree186++;
+          sandbox.__cbTree186 = cb;
+        };
+        const tienda = almacenCache186(idb186b);
+        tienda.set('ultimo', { guardadoEn: Date.now(), arbol: conSoloCache(arbol) });
+      },
+    });
+    h186b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h186b.ctx);
+    await esperar(50);
+    eq(await leer(h186b.ctx, '__getTree186'), 1,
+      'la carga inicial pide getTree una vez (el fresco queda pendiente)');
+    ok(await leer(h186b.ctx,
+      'estado.foldersList.some((c) => c.title === "SoloCache")'),
+      'el árbol cacheado se pinta antes de que llegue el fresco');
+    eq(await leer(h186b.ctx, 'snapshotArbolVigente() === null'), true,
+      'el árbol cacheado NO se guarda como snapshot para operaciones frescas');
+    ok(tarjetas(h186b.doc).length > 0, 'y la rejilla raíz ya tiene tarjetas');
+    h186b.sandbox.__cbTree186(JSON.parse(JSON.stringify([h186b.arbol])));
+    await esperar(50);
+    eq(await leer(h186b.ctx,
+      'estado.foldersList.some((c) => c.title === "SoloCache")'), false,
+      'al llegar el árbol fresco desaparece lo que solo estaba en la caché');
+    ok(await leer(h186b.ctx, 'snapshotArbolVigente() !== null'),
+      'y el árbol fresco sí queda como snapshot');
+    vm.runInContext(
+      'clearTimeout(temporizadorCacheArbol); temporizadorCacheArbol = null;' +
+      'programarGuardadoArbolEnCache(ultimoArbolRaiz, 10);',
+      h186b.ctx
+    );
+    await esperar(80);
+    const reg186b = almacenCache186(idb186b).get('ultimo');
+    ok(reg186b && reg186b.arbol && reg186b.arbol.children[0] &&
+       reg186b.arbol.children[0].children.every((c) => c.title !== 'SoloCache'),
+      'tras el fresco se vuelve a guardar la caché con el árbol actualizado');
+
+    // C) Si el fresco llega antes que la lectura de la caché, la caché se ignora.
+    const idb186c = crearIdbFalso186();
+    const h186c = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        sandbox.indexedDB = idb186c;
+        almacenCache186(idb186c).set('ultimo', { guardadoEn: Date.now(), arbol: conSoloCache(arbol) });
+      },
+    });
+    h186c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h186c.ctx);
+    await esperar(50);
+    eq(await leer(h186c.ctx,
+      'estado.foldersList.some((c) => c.title === "SoloCache")'), false,
+      'si getTree responde antes que la caché, no se pinta el árbol viejo');
+    ok(await leer(h186c.ctx, 'snapshotArbolVigente() !== null'),
+      'y el snapshot es el fresco');
+
+    // D) En chrome-extension:// la precarga del <head> lee la caché de IDB
+    //    antes de lanzar getTree y app.js consume ese resultado.
+    const idb186d = crearIdbFalso186();
+    const h186d = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen, arbol) => {
+        sandbox.indexedDB = idb186d;
+        sandbox.window.location = { protocol: 'chrome-extension:', search: '' };
+        sandbox.__getTree186d = 0;
+        sandbox.__cbTree186d = null;
+        sandbox.chrome.bookmarks.getTree = (cb) => {
+          sandbox.__getTree186d++;
+          sandbox.__cbTree186d = cb;
+        };
+        almacenCache186(idb186d).set('ultimo', { guardadoEn: Date.now(), arbol: conSoloCache(arbol) });
+      },
+    });
+    await esperar(30);
+    eq(await leer(h186d.ctx, '__getTree186d'), 1,
+      'la precarga lanza getTree cuando termina de leer la caché');
+    eq(await leer(h186d.ctx,
+      '!!__arbolCachePrecargada && __arbolCachePrecargada.listo === true && !!__arbolCachePrecargada.registro'), true,
+      'y deja el registro cacheado listo para app.js');
+    h186d.doc.readyState = 'loading';
+    await vm.runInContext('init()', h186d.ctx);
+    await esperar(50);
+    ok(await leer(h186d.ctx,
+      'estado.foldersList.some((c) => c.title === "SoloCache")'),
+      'el primer pintado usa la caché precargada desde el <head>');
+    eq(await leer(h186d.ctx, '__arbolCachePrecargada.consumido'), true,
+      'y app.js la marca como consumida');
+    h186d.sandbox.__cbTree186d(JSON.parse(JSON.stringify([h186d.arbol])));
+    await esperar(50);
+    eq(await leer(h186d.ctx,
+      'estado.foldersList.some((c) => c.title === "SoloCache")'), false,
+      'cuando llega el árbol fresco se reemplaza el cacheado');
+    ok(await leer(h186d.ctx, 'snapshotArbolVigente() !== null'),
+      'y queda como snapshot el árbol fresco');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

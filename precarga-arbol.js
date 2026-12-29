@@ -1,15 +1,18 @@
 /*
- * precarga-arbol.js - Lanza chrome.bookmarks.getTree desde el <head>.
+ * precarga-arbol.js - Arranque temprano del árbol y de su caché en el <head>.
  *
- * La lectura del árbol de Chrome es la fase más lenta del arranque con
- * bibliotecas grandes (decenas de ms de espera en la API). Lanzarla aquí,
- * antes de que el parser termine el body y se carguen urls.js/comun.js/...
- * permite solapar esa espera con el resto del arranque. app.js consume el
- * resultado UNA sola vez en loadBookmarks (el árbol viene clonado por Chrome,
- * no se reutiliza para refrescos posteriores).
+ * Dos lecturas al principio, antes de que se carguen los scripts del cuerpo:
  *
- * Solo actúa en páginas chrome-extension:// con chrome.bookmarks disponible:
- * en file://, en el popup/SW y en el arnés de pruebas no hace nada.
+ *  1. La caché especulativa del árbol en IndexedDB (~10 ms con 20.000
+ *     marcadores). Se pide PRIMERO y se espera como mucho 60 ms: así no compite
+ *     con la serialización del árbol de Chrome y app.js puede pintar la rejilla
+ *     al instante mientras llega el árbol fresco.
+ *  2. chrome.bookmarks.getTree (~90 ms con 20.000 marcadores), en cuanto
+ *     termina (o vence) la lectura de la caché. app.js consume ambos resultados
+ *     una sola vez en loadBookmarks.
+ *
+ * Solo actúa en páginas chrome-extension://: en file://, popup, SW y en el
+ * arnés de pruebas no hace nada.
  */
 (function () {
   try {
@@ -19,42 +22,110 @@
     if (typeof chrome === 'undefined' || !chrome.bookmarks ||
         typeof chrome.bookmarks.getTree !== 'function') return;
 
-    const cache = { listo: false, error: null, arbol: null, oyentes: [] };
-    globalThis.__arbolPrecargado = cache;
+    /* ------------------------------------------------ Caché del árbol (IDB) */
+    const cacheArbol = { listo: false, registro: null, error: null, consumido: false, oyentes: [] };
+    globalThis.__arbolCachePrecargada = cacheArbol;
 
-    const avisar = () => {
-      const oyentes = cache.oyentes.slice();
-      cache.oyentes.length = 0;
+    const avisarCache = () => {
+      const oyentes = cacheArbol.oyentes.slice();
+      cacheArbol.oyentes.length = 0;
       oyentes.forEach((fn) => {
         try { fn(); } catch (_) { /* el consumidor gestiona sus errores */ }
       });
     };
 
-    chrome.bookmarks.getTree((tree) => {
-      let error = null;
+    /* ------------------------------------------- getTree (árbol fresco) */
+    const precargado = { listo: false, error: null, arbol: null, oyentes: [] };
+    globalThis.__arbolPrecargado = precargado;
+
+    let getTreeLanzado = false;
+    const lanzarGetTree = () => {
+      if (getTreeLanzado) return;
+      getTreeLanzado = true;
       try {
-        if (chrome.runtime && chrome.runtime.lastError) {
-          // Leer lastError lo limpia; se guarda solo el mensaje.
-          error = chrome.runtime.lastError.message || 'error';
-        }
-      } catch (_) {
-        error = null;
+        chrome.bookmarks.getTree((tree) => {
+          let error = null;
+          try {
+            if (chrome.runtime && chrome.runtime.lastError) {
+              // Leer lastError lo limpia; se guarda solo el mensaje.
+              error = chrome.runtime.lastError.message || 'error';
+            }
+          } catch (_) {
+            error = null;
+          }
+          precargado.error = error;
+          precargado.arbol = Array.isArray(tree) ? tree : null;
+          precargado.listo = true;
+          const oyentes = precargado.oyentes.slice();
+          precargado.oyentes.length = 0;
+          oyentes.forEach((fn) => {
+            try { fn(); } catch (_) { /* nada que hacer */ }
+          });
+        });
+      } catch (e) {
+        precargado.error = (e && e.message) || 'precarga fallida';
+        precargado.arbol = null;
+        precargado.listo = true;
+        const oyentes = precargado.oyentes.slice();
+        precargado.oyentes.length = 0;
+        oyentes.forEach((fn) => {
+          try { fn(); } catch (_) { /* nada que hacer */ }
+        });
       }
-      cache.error = error;
-      cache.arbol = Array.isArray(tree) ? tree : null;
-      cache.listo = true;
-      avisar();
-    });
-  } catch (_) {
-    const cache = globalThis.__arbolPrecargado;
-    if (cache) {
-      cache.error = 'precarga fallida';
-      cache.listo = true;
-      const oyentes = cache.oyentes.slice();
-      cache.oyentes.length = 0;
-      oyentes.forEach((fn) => {
-        try { fn(); } catch (__) { /* nada que hacer */ }
-      });
+    };
+
+    const acabarCache = (registro, error) => {
+      if (cacheArbol.listo) return;
+      cacheArbol.registro = registro || null;
+      cacheArbol.error = error || null;
+      cacheArbol.listo = true;
+      avisarCache();
+      // getTree arranca en cuanto la caché está resuelta (o al vencer el tope).
+      lanzarGetTree();
+    };
+
+    if (typeof indexedDB === 'undefined') {
+      acabarCache(null, 'sin IndexedDB');
+    } else {
+      try {
+        const peticion = indexedDB.open('bookmarks-dashboard-arbol-cache', 1);
+        peticion.onupgradeneeded = () => {
+          try {
+            const bd = peticion.result;
+            if (!bd.objectStoreNames.contains('arbol')) bd.createObjectStore('arbol');
+          } catch (_) { /* sin almacén no hay caché */ }
+        };
+        peticion.onerror = () => acabarCache(null, 'error al abrir');
+        peticion.onblocked = () => acabarCache(null, 'base bloqueada');
+        peticion.onsuccess = () => {
+          const bd = peticion.result;
+          try {
+            const tx = bd.transaction('arbol', 'readonly');
+            const lectura = tx.objectStore('arbol').get('ultimo');
+            lectura.onsuccess = () => {
+              try { bd.close(); } catch (_) { /* ya cerrada */ }
+              acabarCache(lectura.result || null, null);
+            };
+            lectura.onerror = () => {
+              try { bd.close(); } catch (_) { /* ya cerrada */ }
+              acabarCache(null, 'error de lectura');
+            };
+          } catch (e) {
+            try { bd.close(); } catch (_) { /* ya cerrada */ }
+            acabarCache(null, 'transacción fallida');
+          }
+        };
+      } catch (_) {
+        acabarCache(null, 'apertura fallida');
+      }
     }
+
+    // Tope: si IndexedDB no contesta (raro), getTree no puede quedarse esperando.
+    setTimeout(() => {
+      acabarCache(null, 'tiempo de espera');
+      lanzarGetTree();
+    }, 60);
+  } catch (_) {
+    /* Sin precarga: app.js usará chrome.bookmarks.getTree y leerá la caché. */
   }
 })();
