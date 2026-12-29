@@ -24,15 +24,23 @@ function initTheme() {
   // Con preview, el primer pintado ya salió con la copia pequeña que puso
   // theme-init.js: aquí se vuelve a aplicar esa misma y la foto completa se
   // programa para después de `load` + dos frames, fuera del primer pintado.
-  const hayPreview = !!(apariencia.fondo === 'personal' &&
-    apariencia.imagen && apariencia.imagenPreview);
+  // La foto completa puede estar en localStorage (versiones anteriores o
+  // navegadores sin IndexedDB) o en IndexedDB (se lee de forma asíncrona).
+  const hayPreview = !!(apariencia.fondo === 'personal' && apariencia.imagenPreview &&
+    (apariencia.imagen || imagenPendienteDeBd));
   aplicarSoloPreview = hayPreview;
   aplicarApariencia();
-  if (hayPreview) programarFondoCompleto();
-  // Fotos guardadas por versiones anteriores: se genera su preview en segundo
-  // plano para que la próxima pestaña arranque con la copia pequeña.
-  if (apariencia.fondo === 'personal' && apariencia.imagen && !apariencia.imagenPreview) {
-    programarPreviewDeFondo();
+  if (imagenPendienteDeBd) {
+    cargarImagenCompletaDeFondo().then((ok) => {
+      if (!ok) return;
+      if (hayPreview) programarFondoCompleto();
+      else aplicarApariencia();
+    }).catch(() => {});
+  } else if (apariencia.fondo === 'personal' && apariencia.imagen) {
+    if (hayPreview) programarFondoCompleto();
+    // Fotos guardadas en localStorage (versiones anteriores o sin IndexedDB):
+    // se genera el preview si falta y se migra la copia completa a IndexedDB.
+    programarMigracionFondoALaBd();
   }
 
   if (!toggle) return;
@@ -171,6 +179,17 @@ let ultimaPreviewGuardada = null;
 // Verdadero solo entre initTheme y el momento de aplicar la foto completa:
 // aplicarApariencia usa entonces el preview y no la imagen de 1,5 MB.
 let aplicarSoloPreview = false;
+// La foto completa vive en IndexedDB (clave propia del origen de la extensión)
+// cuando hay preview; localStorage solo guarda el preview pequeño. Sin
+// IndexedDB (tests, navegadores limitados) se cae a localStorage como antes.
+let imagenEnBd = false;
+let imagenPendienteDeBd = false;
+let temporizadorMigracionFondo = null;
+
+const BD_APARIENCIA_NOMBRE = 'bookmarks-dashboard-apariencia';
+const BD_APARIENCIA_VERSION = 1;
+const BD_APARIENCIA_ALMACEN = 'fondo';
+const BD_APARIENCIA_CLAVE = 'imagen';
 
 /** Devuelve false si escribir es imposible (sin almacenamiento o sin cuota). */
 function aparienciaEscribir(clave, valor) {
@@ -279,10 +298,16 @@ function leerAparienciaGuardada() {
   // diciéndolo, y el primer guardado no vuelve a escribir 1.500.000 de caracteres.
   ultimaImagenGuardada = apariencia.imagen || null;
   ultimaPreviewGuardada = apariencia.imagenPreview || null;
+  // Si solo hay preview en localStorage, la copia completa está en IndexedDB y
+  // se leerá en initTheme sin bloquear el primer pintado.
+  imagenEnBd = !apariencia.imagen && !!apariencia.imagenPreview;
+  imagenPendienteDeBd = imagenEnBd;
 
   const fondoGuardado = aparienciaLeer(claves.fondo);
   apariencia.fondo = fondoValido(fondoGuardado) && fondoGuardado !== 'ninguno' ? fondoGuardado : 'ninguno';
-  if (apariencia.fondo === 'personal' && !apariencia.imagen) apariencia.fondo = 'ninguno';
+  if (apariencia.fondo === 'personal' && !apariencia.imagen && !apariencia.imagenPreview) {
+    apariencia.fondo = 'ninguno';
+  }
 
   apariencia.velo = veloDeAjuste(aparienciaLeer(claves.velo));
 }
@@ -308,6 +333,11 @@ function guardarApariencia() {
     aparienciaQuitar(claves.fondo);
     aparienciaQuitar(claves.imagen);
     aparienciaQuitar(claves.imagenPreview);
+    if (imagenEnBd || imagenPendienteDeBd) {
+      imagenEnBd = false;
+      imagenPendienteDeBd = false;
+      if (typeof indexedDB !== 'undefined') void borrarImagenFondoEnBd();
+    }
   } else {
     aparienciaEscribir(claves.fondo, apariencia.fondo);
     if (apariencia.fondo === 'personal') {
@@ -315,17 +345,31 @@ function guardarApariencia() {
       // techo de la hoja de caracteres y localStorage ronda 5 MB por origen.
       const largo = (apariencia.imagen || '').length;
       const tope = topes.caracteresDeImagen || 0;
-      const yaEscrita = !!apariencia.imagen && apariencia.imagen === ultimaImagenGuardada;
-      if (!apariencia.imagen || largo > tope) {
+      if (imagenPendienteDeBd && !apariencia.imagen) {
+        // La copia completa aún se está leyendo de IndexedDB: no se toca.
+        cupo = true;
+      } else if (!apariencia.imagen || largo > tope) {
         cupo = false;
-      } else if (!yaEscrita && !aparienciaEscribir(claves.imagen, apariencia.imagen)) {
-        cupo = false;
+      } else if (imagenEnBd) {
+        // La copia completa vive en IndexedDB; en localStorage solo el preview.
+        if (ultimaImagenGuardada !== null) aparienciaQuitar(claves.imagen);
+        ultimaImagenGuardada = null;
+      } else {
+        const yaEscrita = !!apariencia.imagen && apariencia.imagen === ultimaImagenGuardada;
+        if (!yaEscrita && !aparienciaEscribir(claves.imagen, apariencia.imagen)) {
+          cupo = false;
+        }
+        if (cupo) ultimaImagenGuardada = apariencia.imagen;
       }
-      if (cupo) ultimaImagenGuardada = apariencia.imagen;
       if (!cupo) {
         aparienciaQuitar(claves.imagen);
         aparienciaQuitar(claves.imagenPreview);
         aparienciaQuitar(claves.fondo);
+        if (imagenEnBd || imagenPendienteDeBd) {
+          imagenEnBd = false;
+          imagenPendienteDeBd = false;
+          if (typeof indexedDB !== 'undefined') void borrarImagenFondoEnBd();
+        }
       } else if (claves.imagenPreview) {
         // El preview es opcional: si no se puede escribir, la foto sigue
         // funcionando (se leerá la completa en el arranque siguiente).
@@ -341,6 +385,11 @@ function guardarApariencia() {
     } else {
       aparienciaQuitar(claves.imagen);
       aparienciaQuitar(claves.imagenPreview);
+      if (imagenEnBd || imagenPendienteDeBd) {
+        imagenEnBd = false;
+        imagenPendienteDeBd = false;
+        if (typeof indexedDB !== 'undefined') void borrarImagenFondoEnBd();
+      }
     }
   }
 
@@ -445,24 +494,240 @@ function crearPreviewDeFondo(dataUrl) {
   });
 }
 
-/** Migración diferida: una foto antigua sin preview lo genera sin bloquear. */
-function programarPreviewDeFondo() {
-  const imagen = apariencia.imagen;
-  if (!imagen || apariencia.imagenPreview) return;
-  const generar = () => {
-    if (!imagen || apariencia.imagen !== imagen || apariencia.imagenPreview) return;
-    crearPreviewDeFondo(imagen).then((preview) => {
-      const sana = imagenPreviewSegura(preview);
-      if (!sana || apariencia.imagen !== imagen || apariencia.imagenPreview) return;
-      apariencia.imagenPreview = sana;
-      const claves = APARIENCIA.claves;
-      if (claves && claves.imagenPreview && aparienciaEscribir(claves.imagenPreview, sana)) {
-        ultimaPreviewGuardada = sana;
+/* ------------------------------------------- Foto completa en IndexedDB */
+
+function abrirBdApariencia() {
+  return new Promise((resolver, rechazar) => {
+    try {
+      if (typeof indexedDB === 'undefined' || !indexedDB) {
+        rechazar(new Error('IndexedDB no disponible'));
+        return;
       }
+      const peticion = indexedDB.open(BD_APARIENCIA_NOMBRE, BD_APARIENCIA_VERSION);
+      peticion.onupgradeneeded = () => {
+        try {
+          const bd = peticion.result;
+          if (!bd.objectStoreNames.contains(BD_APARIENCIA_ALMACEN)) {
+            bd.createObjectStore(BD_APARIENCIA_ALMACEN);
+          }
+        } catch (_) { /* sin almacén la apertura fallará y se cae a localStorage */ }
+      };
+      peticion.onsuccess = () => resolver(peticion.result);
+      peticion.onerror = () => rechazar(peticion.error || new Error('IndexedDB error'));
+      peticion.onblocked = () => rechazar(new Error('IndexedDB bloqueada'));
+    } catch (e) {
+      rechazar(e);
+    }
+  });
+}
+
+function guardarImagenFondoEnBd(dataUrl) {
+  return abrirBdApariencia().then((bd) => new Promise((resolver) => {
+    let cerrada = false;
+    const cerrar = () => {
+      if (cerrada) return;
+      cerrada = true;
+      try { bd.close(); } catch (_) { /* ya cerrada */ }
+    };
+    try {
+      const tx = bd.transaction(BD_APARIENCIA_ALMACEN, 'readwrite');
+      tx.objectStore(BD_APARIENCIA_ALMACEN).put(dataUrl, BD_APARIENCIA_CLAVE);
+      tx.oncomplete = () => { cerrar(); resolver(true); };
+      tx.onerror = () => { cerrar(); resolver(false); };
+      tx.onabort = () => { cerrar(); resolver(false); };
+    } catch (_) {
+      cerrar();
+      resolver(false);
+    }
+  })).catch(() => false);
+}
+
+function leerImagenFondoDeBd() {
+  return abrirBdApariencia().then((bd) => new Promise((resolver) => {
+    let cerrada = false;
+    const cerrar = () => {
+      if (cerrada) return;
+      cerrada = true;
+      try { bd.close(); } catch (_) { /* ya cerrada */ }
+    };
+    try {
+      const tx = bd.transaction(BD_APARIENCIA_ALMACEN, 'readonly');
+      const peticion = tx.objectStore(BD_APARIENCIA_ALMACEN).get(BD_APARIENCIA_CLAVE);
+      peticion.onsuccess = () => {
+        cerrar();
+        resolver(typeof peticion.result === 'string' ? peticion.result : '');
+      };
+      peticion.onerror = () => { cerrar(); resolver(''); };
+    } catch (_) {
+      cerrar();
+      resolver('');
+    }
+  })).catch(() => '');
+}
+
+function borrarImagenFondoEnBd() {
+  return abrirBdApariencia().then((bd) => new Promise((resolver) => {
+    let cerrada = false;
+    const cerrar = () => {
+      if (cerrada) return;
+      cerrada = true;
+      try { bd.close(); } catch (_) { /* ya cerrada */ }
+    };
+    try {
+      const tx = bd.transaction(BD_APARIENCIA_ALMACEN, 'readwrite');
+      tx.objectStore(BD_APARIENCIA_ALMACEN).delete(BD_APARIENCIA_CLAVE);
+      tx.oncomplete = () => { cerrar(); resolver(true); };
+      tx.onerror = () => { cerrar(); resolver(false); };
+      tx.onabort = () => { cerrar(); resolver(false); };
+    } catch (_) {
+      cerrar();
+      resolver(false);
+    }
+  })).catch(() => false);
+}
+
+/** Olvida la copia de IndexedDB y las banderas (al quitar/restablecer el fondo). */
+function olvidarImagenFondoEnBd() {
+  imagenEnBd = false;
+  imagenPendienteDeBd = false;
+  if (typeof indexedDB === 'undefined') return Promise.resolve(true);
+  return borrarImagenFondoEnBd();
+}
+
+/** Fuerza que aplicarApariencia use ya la foto completa (subida/importación). */
+function usarFondoCompletoAhora() {
+  aplicarSoloPreview = false;
+}
+
+/**
+ * Guarda la foto propia y su preview en el almacén adecuado. Con IndexedDB y
+ * preview, la copia completa va a IndexedDB y en localStorage solo queda el
+ * preview; sin IndexedDB (o sin preview) se mantiene el camino de siempre en
+ * localStorage. Devuelve { ok, enBd }.
+ */
+async function guardarImagenFondoEnAlmacen(dataUrl, preview) {
+  const claves = APARIENCIA.claves;
+  const topes = APARIENCIA.topes || {};
+  const tope = Number(topes.caracteresDeImagen) || 0;
+  if (typeof dataUrl !== 'string' || !dataUrl || (tope && dataUrl.length > tope)) {
+    return { ok: false, enBd: false };
+  }
+  const previa = imagenPreviewSegura(preview);
+  let enBd = false;
+  if (previa && typeof indexedDB !== 'undefined') {
+    enBd = await guardarImagenFondoEnBd(dataUrl);
+  }
+  if (enBd) {
+    // La copia completa vive en IndexedDB: se retira cualquier copia vieja de
+    // localStorage y se guarda el preview pequeño para el arranque síncrono.
+    if (claves.imagen) aparienciaQuitar(claves.imagen);
+    ultimaImagenGuardada = null;
+    imagenEnBd = true;
+    imagenPendienteDeBd = false;
+    if (claves.imagenPreview) {
+      if (aparienciaEscribir(claves.imagenPreview, previa)) ultimaPreviewGuardada = previa;
+      else aparienciaQuitar(claves.imagenPreview);
+    }
+    return { ok: true, enBd: true };
+  }
+  // Reserva: localStorage como antes (navegadores sin IndexedDB, tests).
+  const cupo = aparienciaEscribir(claves.imagen, dataUrl);
+  if (!cupo) {
+    if (claves.imagen) aparienciaQuitar(claves.imagen);
+    if (claves.imagenPreview) aparienciaQuitar(claves.imagenPreview);
+    imagenEnBd = false;
+    imagenPendienteDeBd = false;
+    return { ok: false, enBd: false };
+  }
+  if (typeof indexedDB !== 'undefined') void borrarImagenFondoEnBd();
+  imagenEnBd = false;
+  imagenPendienteDeBd = false;
+  ultimaImagenGuardada = dataUrl;
+  if (claves.imagenPreview) {
+    if (previa && aparienciaEscribir(claves.imagenPreview, previa)) ultimaPreviewGuardada = previa;
+    else aparienciaQuitar(claves.imagenPreview);
+  }
+  return { ok: true, enBd: false };
+}
+
+/** Lee la foto completa de IndexedDB cuando en localStorage solo había preview. */
+function cargarImagenCompletaDeFondo() {
+  if (!imagenPendienteDeBd) return Promise.resolve(false);
+  if (typeof indexedDB === 'undefined') {
+    imagenPendienteDeBd = false;
+    return Promise.resolve(false);
+  }
+  return leerImagenFondoDeBd().then((valor) => {
+    if (!imagenPendienteDeBd) return false;
+    const sana = imagenSegura(valor);
+    if (!sana) {
+      imagenPendienteDeBd = false;
+      imagenEnBd = false;
+      aplicarSoloPreview = false;
+      if (apariencia.fondo === 'personal' && !apariencia.imagen) {
+        apariencia.fondo = 'ninguno';
+        aplicarApariencia();
+      }
+      return false;
+    }
+    if (apariencia.fondo !== 'personal' || apariencia.imagen) return false;
+    apariencia.imagen = sana;
+    imagenPendienteDeBd = false;
+    imagenEnBd = true;
+    ultimaImagenGuardada = null;
+    return true;
+  });
+}
+
+/**
+ * Migración diferida de fotos guardadas en localStorage: genera el preview si
+ * falta y mueve la copia completa a IndexedDB. Solo retira la clave de
+ * localStorage cuando la copia en IndexedDB y el preview están confirmados.
+ */
+function programarMigracionFondoALaBd(esperaMs = 900) {
+  if (temporizadorMigracionFondo !== null) return;
+  if (typeof indexedDB === 'undefined') return;
+  const imagen = apariencia.imagen;
+  if (!imagen || imagenEnBd) return;
+  const ejecutar = () => {
+    temporizadorMigracionFondo = null;
+    if (!imagen || apariencia.imagen !== imagen || imagenEnBd) return;
+    if (apariencia.fondo !== 'personal') return;
+    const claves = APARIENCIA.claves;
+    const asegurarPreview = apariencia.imagenPreview
+      ? Promise.resolve(apariencia.imagenPreview)
+      : crearPreviewDeFondo(imagen).then((p) => {
+          const sana = imagenPreviewSegura(p);
+          if (!sana) return '';
+          apariencia.imagenPreview = sana;
+          if (claves.imagenPreview && aparienciaEscribir(claves.imagenPreview, sana)) {
+            ultimaPreviewGuardada = sana;
+          }
+          return sana;
+        });
+    asegurarPreview.then((previa) => {
+      if (!previa || apariencia.imagen !== imagen || imagenEnBd || apariencia.fondo !== 'personal') return;
+      return guardarImagenFondoEnBd(imagen).then((ok) => {
+        if (!ok || apariencia.imagen !== imagen) return;
+        // No quitar la copia local hasta comprobar que el preview sigue guardado.
+        if (claves.imagenPreview && aparienciaLeer(claves.imagenPreview) !== previa) return;
+        if (claves.imagen && aparienciaLeer(claves.imagen) === imagen) {
+          aparienciaQuitar(claves.imagen);
+        }
+        ultimaImagenGuardada = null;
+        imagenEnBd = true;
+        imagenPendienteDeBd = false;
+      });
     }).catch(() => {});
   };
-  if (typeof setTimeout === 'function') setTimeout(generar, 800);
-  else generar();
+  if (typeof setTimeout !== 'function') {
+    ejecutar();
+    return;
+  }
+  temporizadorMigracionFondo = setTimeout(ejecutar, esperaMs);
+  if (temporizadorMigracionFondo && temporizadorMigracionFondo.unref) {
+    temporizadorMigracionFondo.unref();
+  }
 }
 
 /** Aplica el estado en el <html> (atributos y variables, todo por CSSOM). */

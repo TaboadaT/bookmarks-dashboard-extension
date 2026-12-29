@@ -427,6 +427,22 @@ async function main() {
       'crearPreviewDeFondo genera un JPEG más pequeño en Chrome real (' +
       (extras.preview.ok ? extras.preview.full + ' → ' + extras.preview.prev + ' chars' : extras.preview.error) + ')');
 
+    const idbFondo = await cdp.evaluar(`(async () => {
+      try {
+        if (typeof guardarImagenFondoEnBd !== 'function') return { ok: false, error: 'sin funciones' };
+        const full = 'data:image/jpeg;base64,' + 'A'.repeat(2000);
+        const guardado = await guardarImagenFondoEnBd(full);
+        const leido = await leerImagenFondoDeBd();
+        const borrado = await borrarImagenFondoEnBd();
+        const tras = await leerImagenFondoDeBd();
+        const ok = guardado === true && leido === full && borrado === true && tras === '';
+        return { ok, error: ok ? '' : JSON.stringify({ guardado, leido: leido.length, borrado, tras: tras.length }) };
+      } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+    })()`);
+    comprobar(idbFondo.ok === true,
+      'la foto completa se guarda, lee y borra en IndexedDB real' +
+      (idbFondo.ok ? '' : ' (' + idbFondo.error + ')'));
+
     const erroresPagina = erroresDe(cdp);
     comprobar(erroresPagina.length === 0,
       'sin errores de consola en index.html' + (erroresPagina.length ? ': ' + erroresPagina.join(' | ') : ''));

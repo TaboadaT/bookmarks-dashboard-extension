@@ -42,7 +42,7 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `captura.js` | Diferido en idle (ligero): guardar pestañas abiertas, pegar enlace, archivar en Wayback y activar el menú contextual. |
 | `enfoque.js` | Diferido en idle (ligero): reloj, foco del día y Pomodoro; feeds RSS manuales. |
 | `paleta.js` | Diferido en idle (ligero): paleta de comandos (Ctrl/Cmd+K), panel de atajos y el comando que enciende cada módulo pesado. |
-| `tema.js` | Diferido en idle (ligero): estado de la apariencia, validadores (`temaValido`, `acentoValido`, `fondoValido`, `imagenSegura`, `veloDeAjuste`), `aplicarApariencia`/`guardarApariencia` y el interruptor de tema de la cabecera (`initTheme`). |
+| `tema.js` | Diferido en idle (ligero): estado de la apariencia, validadores (`temaValido`, `acentoValido`, `fondoValido`, `imagenSegura`, `veloDeAjuste`), `aplicarApariencia`/`guardarApariencia`, almacenamiento de la foto completa en IndexedDB (con respaldo en `localStorage`), migración de fotos antiguas y el interruptor de tema de la cabecera (`initTheme`). |
 | `cuentas.js` | Diferido en idle (ligero): cuentas y aplicaciones de Google (avatar de la cabecera, panel y enlaces con `authuser`). |
 | `apariencia.js` | Bajo demanda: panel de Apariencia (temas, acentos, fondos, velo), imagen de fondo propia y restablecer; se pide al abrir el panel (botón de la cabecera o paleta), después de `tema.js`. |
 | `extensiones.js` | Bajo demanda: sección de extensiones y modal de detalle; el permiso `management` es opcional y se pide solo en el clic; se pide al tocar la sección o usar sus botones (refrescar, buscador de la tienda, página `chrome://extensions`). |
@@ -1095,15 +1095,20 @@ móvil de 4 MB no cabe en `localStorage`. El saneado se repone **también al
 recuperar**, así que quien escriba a mano en `localStorage` tampoco se salta la
 lista.
 
-**El arranque pinta un preview pequeño, no la foto completa.** Al subir una foto
-se genera además un JPEG de hasta 480 px (calidad 0.55, tope 200 000 caracteres,
-~40 KB) guardado en `themeWallpaperPreview`. `theme-init.js` lee solo esa clave y
-la pinta antes del primer frame; `tema.js` aplica la foto completa después de
-`load` + dos frames (y `medir.js --fondo` comprueba que acaba puesta). Si la foto
-es de una versión anterior y no tiene preview, el arranque usa la imagen completa
-como antes y el preview se genera en segundo plano para la próxima pestaña. El
-preview pasa por la misma lista blanca y por su propio tope; al quitar el fondo o
-restablecer se borran las dos claves.
+**El arranque pinta un preview pequeño, no la foto completa; la foto completa
+vive en IndexedDB.** Al subir una foto se genera además un JPEG de hasta 480 px
+(calidad 0.55, tope 200 000 caracteres, ~40 KB) guardado en
+`themeWallpaperPreview`. La imagen completa (hasta 1,5 MB de base64) se guarda en
+IndexedDB (`bookmarks-dashboard-apariencia`, almacén `fondo`, clave `imagen`)
+cuando hay preview y el navegador lo permite; `theme-init.js` lee solo la clave
+pequeña y la pinta antes del primer frame, y `tema.js` lee la foto completa de
+IndexedDB y la aplica después de `load` + dos frames. Si no hay IndexedDB (tests o
+navegadores limitados) se mantiene el respaldo de siempre en `localStorage`. Las
+fotos antiguas guardadas en `localStorage` se migran en segundo plano (generan
+preview si falta y pasan la completa a IndexedDB; la copia local solo se retira
+cuando la de la BD y el preview están confirmados). El preview pasa por la misma
+lista blanca y su propio tope; al quitar el fondo o restablecer se borran las
+claves y la entrada de IndexedDB.
 
 **Lo que se escribe, se escribe por CSSOM.** La CSP de MV3 no permite atributos
 `style` ni `<style>` inline, así que `--fondo-image` y `--fondo-veil-alpha` los
@@ -1117,12 +1122,13 @@ en `:root`— las muestras enseñarían siempre el tema activo, no el que se ofr
   atributo, y `data-fondo="ninguno"` no pinta la capa.
 - El diálogo usa clases propias (`.ap-*`, `z-index: 120`) para no herir los
   modales de importación y de enlaces, que ya tienen las suyas.
-- El estado se guarda en `localStorage`, en las claves de siempre y unas nuevas:
-  `theme` (la del tema de toda la vida, sin tocar), `themeAccent`,
-  `themeWallpaper`, `themeWallpaperImage`, `themeWallpaperPreview`,
-  `themeWallpaperVeil`, `themeModeDark` y `themeModeLight`. "Restablecer" borra
-  las nuevas y reescribe `theme` con su valor; no hay nada escrito en la página
-  que no se pueda borrar ahí.
+- El estado se guarda en `localStorage` (claves `theme`, `themeAccent`,
+  `themeWallpaper`, `themeWallpaperPreview`, `themeWallpaperVeil`,
+  `themeModeDark` y `themeModeLight`; `themeWallpaperImage` solo se usa como
+  respaldo sin IndexedDB o durante la migración) y la foto completa en
+  IndexedDB. "Restablecer" borra las claves nuevas, la entrada de IndexedDB y
+  reescribe `theme` con su valor; no hay nada escrito en la página que no se
+  pueda borrar ahí.
 - La capa de fondo no recibe foco ni contenido legible (`aria-hidden`): la imagen
   se la ha puesto el usuario, no es información.
 - **Las rejillas se actualizan en sitio, no se reconstruyen.** Elegir una opción
@@ -1185,6 +1191,7 @@ reproducibles viven en `scripts/` pero no entran en el paquete distribuido.
 | P26 | El fondo propio se leía de `localStorage` y se decodificaba entero (hasta 1,5 MB de base64) antes del primer pintado; las tarjetas y filas fuera del viewport se maquetaban aunque no se vieran. | Preview JPEG de 480 px en `themeWallpaperPreview` para el arranque; la foto completa se aplica tras `load` + dos frames (y las fotos antiguas generan su preview en segundo plano). `content-visibility: auto` + `contain-intrinsic-size: auto` en tarjetas, filas de recientes y filas del árbol lateral (con altos propios en densidad compacta). | Fondo sintético de 1.199,6 KB (3 rondas): sin preview DCL 23,8 / load 38,1 / FCP 64 ms; **con preview (41,9 KB): DCL 18,1 / load 19,6 / FCP 40 ms**; la imagen completa (1.228.386 caracteres) queda aplicada. Perfil de 2.000 marcadores: DCL 17,1 ms, load 18,3 ms, FCP 36 ms; abrir carpeta de 100 marcadores **4,9 ms** (antes 12,7 ms); ScriptDuration 7,4 ms |
 | P27 | ¿Partir `app.js` (223,7 KB) en más módulos diferidos para bajar el arranque? | Decisión: **no por ahora**. Con el JS crítico en 262,2 KB y DCL ~17 ms en el perfil de 2.000 marcadores, V8 ya compila perezosamente las funciones que no se usan; más fronteras y bootstraps costarían más pruebas y riesgo que los ~1–3 ms que se podrían recortar. | DCL 17,1 ms / ScriptDuration 7,4 ms / 2.000 marcadores; se revisará con 20.000+ marcadores o equipos más lentos |
 | P28 | El árbol lateral registraba ~5–7 listeners por fila (hasta ~3.000–4.200 en 600 nodos); el SW y el popup cargaban `comun.js` (12,2 KB) para usar ~2 KB; el índice copiaba cada marcador con spread y se construía en la primera búsqueda; los paneles de enlaces/importación pintaban cientos o miles de filas y la rejilla insertaba tarjeta a tarjeta. | `#folder-tree` delega en 7 oyentes (0 por fila); `urls.js` (2,4 KB) para SW/popup; índice compacto (mismo objeto con `tituloNorm`/`urlNorm`), precalentado en idle a los 350 ms y camino rápido sin filtro/Map para búsquedas de solo texto; `content-visibility` en `.imp-fila` y `.imp-nodo`; `ampliarNivel` usa `DocumentFragment`. | 20.000 marcadores: primera búsqueda sobre índice precalentado **~7 ms** (sin pagar los ~10 ms de construcción), búsqueda local de 2 tokens **4,9 ms** (antes 10,7 ms); 2.000: primera búsqueda **1,1 ms**, local **0,6 ms**. SW/popup: **12,2 → 2,4 KB** de JS al abrir; árbol de 600 nodos: **~3.000–4.200 → 7 listeners** |
+| P29 | La foto completa del fondo (hasta 1,5 MB) seguía en `localStorage`, con su cuota de ~5 MB y lectura síncrona en `tema.js` al arrancar. ¿Merece la pena diferir pasos de `init()` con 20.000 marcadores? | La foto completa pasa a IndexedDB; `localStorage` guarda solo el preview y las fotos antiguas se migran en segundo plano. `?perf=1` añade las fases de `loadBookmarks`. Decisión medida: **ningún paso de `init()` merece diferirse**. | Perfil de 20.000 marcadores: todos los pasos de `init()` ≤1 ms (solo `columna lateral` 1 ms); `loadBookmarks` ~103 ms = espera de `getTree` 95,4 ms + `procesarArbol` 3,1 ms + `pintarNivelActual` 4,6 ms + resto 0,2 ms. Fondo con preview: DCL 17,5 ms, load 19 ms, FCP 40 ms; CRUD real de IndexedDB validado en el smoke |
 
 **Lo que NO se ha tocado.** Nada de esto cambia lo que se ve: el orden de las
 carpetas es el mismo, el contenido de las carpetas importadas es el mismo, la
@@ -1534,7 +1541,9 @@ El panel tiene su propio historial, independiente del de la pestaña:
   3.000 marcadores, un `onMoved` ajeno se aplica dirigido con un solo `get()`
   (recuentos y padre actualizados a mano) en vez de releer el árbol entero; si
   algo no cuadra, cae al refresco completo. Y `?perf=1` en la URL vuelca por
-  consola los tiempos de cada paso de `init()`.
+  consola los tiempos de cada paso de `init()` (`marcasRendimientoInit`) y de las
+  fases asíncronas de la carga inicial (`marcasRendimientoCarga`: espera de
+  `getTree`, `procesarArbol`, limpieza, estadísticas, navegación, pintado y total).
 - **`getRecent` devuelve los marcadores añadidos más recientemente** (por
   `dateAdded`, no los abiertos). La API no documenta su orden, así que se
   ordena explícitamente por `dateAdded` descendente.
@@ -1735,7 +1744,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **180 secciones y 2195 comprobaciones**, todas
+Al final imprime el total: hoy son **181 secciones y 2211 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1898,6 +1907,8 @@ reintroducir:
 | El árbol lateral y la rejilla delegan sin listeners por fila | Que el árbol vuelva a ~5–7 listeners por fila (miles en 600 nodos) o que la delegación pierda twisty, navegación, M/Delete o arrastre; `ampliarNivel` inserta el tramo en un `DocumentFragment`. |
 | `urls.js` separado de `comun.js` | Que el service worker o el popup vuelvan a cargar `comun.js` (12,2 KB) solo para normalizar URLs, o que el SW y la página normalicen distinto y dejen de deduplicar igual. |
 | El índice se precalienta y no se copia con spread | Que la primera búsqueda local pague la construcción del índice, que el precalentamiento cargue enlaces.js/link-check.js o que cada entrada del índice duplique el objeto del marcador. |
+| La foto completa vive en IndexedDB y las antiguas se migran sin perder el arranque | Que la imagen completa siga ocupando la cuota de `localStorage`, que una foto antigua se borre antes de tener copia en la BD y preview, que quitar/restablecer deje la entrada huérfana o que la segunda pestaña no cargue la foto completa tras `load` + dos frames. |
+| `?perf=1` perfila también `loadBookmarks` | Que el coste de 20.000 marcadores se atribuya a `init()` cuando los pasos marcan ≤1 ms y la espera está en `getTree`/`procesarArbol`/pintado. |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

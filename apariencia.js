@@ -400,26 +400,19 @@ async function recibirFicheroDeFondo(fichero) {
     ? imagenPreviewSegura(previewBruto)
     : '';
 
-  // Todo sano: la copia entra en el almacén y el fondo se pone en pantalla.
-  const cupo = aparienciaEscribir(APARIENCIA.claves.imagen, sana);
-  const topeDeCaracteres = Number(topes.caracteresDeImagen) || 0;
-  if (!cupo || sana.length > topeDeCaracteres) {
-    aparienciaQuitar(APARIENCIA.claves.imagen);
-    if (APARIENCIA.claves.imagenPreview) aparienciaQuitar(APARIENCIA.claves.imagenPreview);
+  // Todo sano: la copia entra en el almacén (IndexedDB si hay preview y el
+  // navegador lo permite; si no, localStorage) y el fondo se pone en pantalla.
+  const guardado = typeof guardarImagenFondoEnAlmacen === 'function'
+    ? await guardarImagenFondoEnAlmacen(sana, preview)
+    : { ok: false, enBd: false };
+  if (turno !== turnoDeFoto) return false;
+  if (!guardado || !guardado.ok) {
     avisoDeApariencia('That picture is too heavy to keep on this computer. Try a smaller one.', true);
     return false;
   }
-
   apariencia.imagen = sana;
   apariencia.imagenPreview = preview;
-  ultimaImagenGuardada = sana; // ya está escrita: guardarApariencia no la repite
-  if (APARIENCIA.claves.imagenPreview) {
-    if (preview && aparienciaEscribir(APARIENCIA.claves.imagenPreview, preview)) {
-      ultimaPreviewGuardada = preview;
-    } else {
-      aparienciaQuitar(APARIENCIA.claves.imagenPreview);
-    }
-  }
+  if (typeof usarFondoCompletoAhora === 'function') usarFondoCompletoAhora();
   avisoDeApariencia('');
   elegirFondo('personal');
   return true;
@@ -432,6 +425,7 @@ function quitarFondoDePantalla() {
   aparienciaQuitar(APARIENCIA.claves.imagen);
   if (APARIENCIA.claves.imagenPreview) aparienciaQuitar(APARIENCIA.claves.imagenPreview);
   aparienciaQuitar(APARIENCIA.claves.fondo);
+  if (typeof olvidarImagenFondoEnBd === 'function') void olvidarImagenFondoEnBd();
   aplicarApariencia();
   guardarApariencia();
   avisoDeApariencia('');
@@ -450,6 +444,7 @@ function restablecerApariencia() {
   Object.values(claves).forEach((clave) => {
     if (clave !== claves.tema) aparienciaQuitar(clave);
   });
+  if (typeof olvidarImagenFondoEnBd === 'function') void olvidarImagenFondoEnBd();
   aparienciaEscribir(claves.tema, 'dark');
 
   apariencia.tema = 'dark';

@@ -600,6 +600,16 @@ let inicializado = false;
 
 /* Tiempos por paso de init() (ms). Con ?perf=1 se vuelcan por consola. */
 const marcasRendimientoInit = [];
+/* Fases asíncronas de la carga inicial de marcadores (getTree, procesar...). */
+const marcasRendimientoCarga = [];
+let perfActivo = false;
+
+function ahoraPerf() {
+  return typeof performance !== 'undefined' && performance &&
+    typeof performance.now === 'function'
+    ? performance.now()
+    : 0;
+}
 
 /*
  * Carga diferida de módulos por sección (paleta.js, tema.js, apariencia.js,
@@ -1507,8 +1517,10 @@ function init() {
     const parametros = new URLSearchParams(
       (typeof window !== 'undefined' && window.location && window.location.search) || ''
     );
-    if (parametros.get('perf') === '1') {
+    perfActivo = parametros.get('perf') === '1';
+    if (perfActivo) {
       console.table(marcasRendimientoInit);
+      if (marcasRendimientoCarga.length) console.table(marcasRendimientoCarga);
     }
   } catch (_) {
     // Sin URL legible no hay nada que volcar.
@@ -1663,7 +1675,9 @@ function loadBookmarks() {
 
   mostrarCargando();
 
+  const inicioCarga = ahoraPerf();
   chrome.bookmarks.getTree((tree) => {
+    const tRecibido = ahoraPerf();
     const err = ultimoError();
     if (err || !Array.isArray(tree) || tree.length === 0) {
       console.error('[Bookmarks Dashboard] getTree:', err || 'árbol vacío');
@@ -1673,11 +1687,31 @@ function loadBookmarks() {
     }
 
     procesarArbol(tree[0]);
+    const tProcesar = ahoraPerf();
     // Colores de carpetas que ya no existen (p. ej. de una página cerrada).
     limpiezaInicialDeColores();
+    const tLimpieza = ahoraPerf();
     updateStats();
+    const tStats = ahoraPerf();
     restaurarNavegacionGuardada();
+    const tNav = ahoraPerf();
     pintarNivelActual();
+    const tFin = ahoraPerf();
+    if (inicioCarga) {
+      const r1 = (n) => Math.round(n * 10) / 10;
+      marcasRendimientoCarga.push(
+        ['getTree (espera)', r1(tRecibido - inicioCarga)],
+        ['procesarArbol', r1(tProcesar - tRecibido)],
+        ['limpieza de colores', r1(tLimpieza - tProcesar)],
+        ['updateStats', r1(tStats - tLimpieza)],
+        ['restaurar navegacion', r1(tNav - tStats)],
+        ['pintarNivelActual', r1(tFin - tNav)],
+        ['total loadBookmarks', r1(tFin - inicioCarga)]
+      );
+      if (perfActivo) {
+        try { console.table(marcasRendimientoCarga); } catch (_) { /* consola sin table */ }
+      }
+    }
   });
 
   chrome.bookmarks.getRecent(RECIENTES_MAX, (recientes) => {

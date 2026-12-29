@@ -135,12 +135,24 @@ function sanearCopiaAjustes(crudo) {
 }
 
 /** Aplica una copia ya saneada y repinta lo que muestra esos datos. */
-function aplicarAjustesNormalizados(ajustes) {
+async function aplicarAjustesNormalizados(ajustes) {
   if (!ajustes) return false;
   let tocado = false;
 
   if (ajustes.apariencia) {
     Object.assign(apariencia, ajustes.apariencia);
+    if (apariencia.fondo === 'personal' && apariencia.imagen) {
+      const preview = typeof crearPreviewDeFondo === 'function'
+        ? imagenPreviewSegura(await crearPreviewDeFondo(apariencia.imagen))
+        : '';
+      apariencia.imagenPreview = preview;
+      if (typeof guardarImagenFondoEnAlmacen === 'function') {
+        await guardarImagenFondoEnAlmacen(apariencia.imagen, preview);
+      }
+    } else {
+      apariencia.imagenPreview = '';
+    }
+    if (typeof usarFondoCompletoAhora === 'function') usarFondoCompletoAhora();
     guardarApariencia();
     aplicarApariencia();
     tocado = true;
@@ -216,7 +228,7 @@ async function importarAjustesDesdeArchivo(file) {
     return false;
   }
 
-  aplicarAjustesNormalizados(resultado.ajustes);
+  await aplicarAjustesNormalizados(resultado.ajustes);
   anunciar('copiar-live', 'Settings imported');
   return true;
 }

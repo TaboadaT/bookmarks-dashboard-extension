@@ -13703,6 +13703,201 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       '.imp-nodo (árbol de importación) usa content-visibility con alto intrínseco');
   }
 
+  console.log('\n== 184. Rendimiento: foto completa en IndexedDB, migración y perfil de carga ==');
+  {
+    const crearIdbFalso184 = () => {
+      const tiendas = new Map();
+      return {
+        __tiendas: tiendas,
+        open(nombre) {
+          const peticion = {};
+          setTimeout(() => {
+            let datos = tiendas.get(nombre);
+            const nueva = !datos;
+            if (!datos) {
+              datos = { almacenes: new Map() };
+              tiendas.set(nombre, datos);
+            }
+            const bd = {
+              objectStoreNames: { contains: (n) => datos.almacenes.has(n) },
+              createObjectStore: (n) => {
+                if (!datos.almacenes.has(n)) datos.almacenes.set(n, new Map());
+                return {};
+              },
+              transaction: (n) => {
+                const tx = {};
+                const ops = [];
+                const almacen = datos.almacenes.get(n) || new Map();
+                tx.objectStore = () => ({
+                  get: (k) => {
+                    const p = {};
+                    ops.push(() => { p.result = almacen.get(k); if (p.onsuccess) p.onsuccess(); });
+                    return p;
+                  },
+                  put: (v, k) => {
+                    const p = {};
+                    ops.push(() => { almacen.set(k, v); if (p.onsuccess) p.onsuccess(); });
+                    return p;
+                  },
+                  delete: (k) => {
+                    const p = {};
+                    ops.push(() => { almacen.delete(k); if (p.onsuccess) p.onsuccess(); });
+                    return p;
+                  },
+                });
+                setTimeout(() => {
+                  try {
+                    ops.forEach((f) => f());
+                    if (typeof tx.oncomplete === 'function') tx.oncomplete();
+                  } catch (_) {
+                    if (typeof tx.onerror === 'function') tx.onerror();
+                  }
+                }, 0);
+                return tx;
+              },
+              close: () => {},
+            };
+            peticion.result = bd;
+            if (nueva && typeof peticion.onupgradeneeded === 'function') peticion.onupgradeneeded();
+            if (typeof peticion.onsuccess === 'function') peticion.onsuccess();
+          }, 0);
+          return peticion;
+        },
+      };
+    };
+
+    const bruto184 = 'data:image/png;base64,' + 'B'.repeat(160);
+    const comp184 = 'data:image/jpeg;base64,' + 'F'.repeat(100);
+    const prev184 = 'data:image/jpeg;base64,' + 'P'.repeat(60);
+    const mockCanvas184 = (h) => {
+      const crearOriginal = h.doc.createElement.bind(h.doc);
+      h.doc.createElement = (tag) => {
+        if (String(tag).toLowerCase() !== 'canvas') return crearOriginal(tag);
+        const lienzo = {
+          width: 0,
+          height: 0,
+          getContext: () => ({ drawImage() {} }),
+          toDataURL: () => (lienzo.width > 0 && lienzo.width <= 500 ? prev184 : comp184),
+        };
+        return lienzo;
+      };
+      h.sandbox.Image = class {
+        set src(valor) {
+          this._src = valor;
+          this.naturalWidth = 1600;
+          this.naturalHeight = 900;
+          setTimeout(() => { if (typeof this.onload === 'function') this.onload(); }, 0);
+        }
+        get src() { return this._src; }
+      };
+    };
+
+    // A) Subir una foto con IndexedDB: completa a la BD, preview a localStorage.
+    const idb184 = crearIdbFalso184();
+    const h184a = await cargar({
+      antesDeThemeInit: (sandbox) => { sandbox.indexedDB = idb184; },
+    });
+    h184a.doc.readyState = 'loading';
+    await vm.runInContext('init()', h184a.ctx);
+    await esperar(40);
+    const marcasCarga184 = await leer(h184a.ctx, 'marcasRendimientoCarga');
+    ok(Array.isArray(marcasCarga184) && marcasCarga184.length >= 7 &&
+       marcasCarga184.some(([n]) => n === 'procesarArbol') &&
+       marcasCarga184.some(([n]) => n === 'total loadBookmarks'),
+      'loadBookmarks deja marcas por fase (getTree, procesarArbol, pintar...): ' +
+      marcasCarga184.length);
+    mockCanvas184(h184a);
+    h184a.sandbox.FileReader = class {
+      readAsDataURL() {
+        setTimeout(() => {
+          this.result = bruto184;
+          if (typeof this.onload === 'function') this.onload();
+        }, 0);
+      }
+    };
+    const campo184 = h184a.doc.getElementById('appearance-file');
+    campo184.files = [{ type: 'image/png', name: 'foto.png', size: 900 }];
+    campo184.dispatch('change', {});
+    await esperar(120);
+    const almacenIdb184 = idb184.__tiendas.get('bookmarks-dashboard-apariencia')
+      .almacenes.get('fondo');
+    eq(almacenIdb184.get('imagen'), comp184,
+      'con IndexedDB la foto completa se guarda en la base de datos');
+    ok(!('themeWallpaperImage' in h184a.almacen),
+      'y ya no se escribe la imagen completa en localStorage');
+    eq(h184a.almacen.themeWallpaperPreview, prev184,
+      'en localStorage solo queda el preview pequeño');
+    ok(h184a.doc.documentElement.style.getPropertyValue('--fondo-image').includes('FFFF'),
+      'pantalla y estado usan la foto completa al subirla');
+    eq(await leer(h184a.ctx, 'apariencia.imagen'), comp184, 'apariencia.imagen sigue completa');
+
+    // B) Siguiente pestaña: theme-init pinta el preview (sin leer la imagen) y
+    //    tema.js lee la foto completa de IndexedDB tras load + dos frames.
+    const h184b = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        sandbox.indexedDB = idb184;
+        almacen.themeWallpaper = 'personal';
+        almacen.themeWallpaperPreview = prev184;
+        almacen.themeWallpaperVeil = '0.55';
+        sandbox.__load184 = [];
+        sandbox.__rafs184 = [];
+        sandbox.window.addEventListener = (tipo, fn) => {
+          if (tipo === 'load') sandbox.__load184.push(fn);
+        };
+        sandbox.requestAnimationFrame = (cb) => {
+          sandbox.__rafs184.push(cb);
+          return sandbox.__rafs184.length;
+        };
+        sandbox.cancelAnimationFrame = () => {};
+      },
+    });
+    const var184b = h184b.doc.documentElement.style.getPropertyValue('--fondo-image');
+    ok(var184b.includes('PPPP') && !var184b.includes('FFFF'),
+      'la segunda pestaña pinta el preview en theme-init');
+    h184b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h184b.ctx);
+    await esperar(40);
+    ok(h184b.doc.documentElement.style.getPropertyValue('--fondo-image').includes('PPPP'),
+      'initTheme aplica el preview mientras lee IndexedDB');
+    eq(await leer(h184b.ctx, 'typeof __load184[0]'), 'function',
+      'la carga de la foto completa de IndexedDB espera a load + frames');
+    eq(await leer(h184b.ctx, 'apariencia.imagen'), comp184,
+      'la imagen completa ya está cargada desde IndexedDB');
+    await leer(h184b.ctx, '(() => { const f = __load184.shift(); if (f) f(); })()');
+    await leer(h184b.ctx, '(() => { const c = __rafs184.pop(); if (c) c(); })()');
+    await leer(h184b.ctx, '(() => { const c = __rafs184.pop(); if (c) c(); })()');
+    ok(h184b.doc.documentElement.style.getPropertyValue('--fondo-image').includes('FFFF'),
+      'tras load + dos frames se aplica la foto completa leída de IndexedDB');
+    // Quitar el fondo también borra la copia de IndexedDB.
+    h184b.doc.getElementById('appearance-quitar').click();
+    await esperar(40);
+    eq(almacenIdb184.has('imagen'), false, 'quitar el fondo borra la imagen de IndexedDB');
+    ok(!('themeWallpaperPreview' in h184b.almacen), 'y el preview de localStorage');
+
+    // C) Migración de una foto antigua en localStorage: preview + IndexedDB.
+    const idb184c = crearIdbFalso184();
+    const h184c = await cargar({
+      antesDeThemeInit: (sandbox, doc, almacen) => {
+        sandbox.indexedDB = idb184c;
+        almacen.themeWallpaper = 'personal';
+        almacen.themeWallpaperImage = comp184;
+        almacen.themeWallpaperVeil = '0.55';
+      },
+    });
+    mockCanvas184(h184c);
+    h184c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h184c.ctx);
+    await esperar(1000);
+    const almacenIdb184c = idb184c.__tiendas.get('bookmarks-dashboard-apariencia')
+      .almacenes.get('fondo');
+    eq(almacenIdb184c.get('imagen'), comp184,
+      'una foto antigua se migra a IndexedDB en segundo plano');
+    ok(!('themeWallpaperImage' in h184c.almacen),
+      'y se retira la copia completa de localStorage');
+    eq(h184c.almacen.themeWallpaperPreview, prev184,
+      'dejando su preview guardado para el próximo arranque');
+  }
+
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
   if (fallos > 0) { console.log(`  ${fallos} FALLOS`); process.exitCode = 1; }
   else console.log('  SIN FALLOS');

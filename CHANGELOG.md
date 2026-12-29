@@ -4,6 +4,39 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.51.0] - 2026-12-29
+
+### Añadido
+- La foto completa del fondo propio se guarda en **IndexedDB**
+  (`bookmarks-dashboard-apariencia`, almacén `fondo`, clave `imagen`) cuando hay
+  preview y el navegador lo permite. En `localStorage` solo quedan el preview
+  pequeño y los metadatos; sin IndexedDB (tests/navegadores limitados) se mantiene
+  el respaldo en `localStorage` de siempre.
+- Migración en segundo plano de fotos antiguas guardadas en `localStorage`:
+  genera el preview si falta, copia la imagen completa a IndexedDB y solo retira
+  la copia local cuando ambas están confirmadas. Las copias en IndexedDB se leen
+  de forma asíncrona en `initTheme` tras el primer pintado y se aplican tras
+  `load` + dos frames; quitar/restablecer el fondo la borra también de la BD.
+- `?perf=1` vuelca ahora dos tablas: `marcasRendimientoInit` (pasos de `init()`)
+  y `marcasRendimientoCarga` (fases de `loadBookmarks`: espera de `getTree`,
+  `procesarArbol`, limpieza, estadísticas, navegación, pintado y total).
+- Prueba 184 con IndexedDB falso: subida que guarda solo preview en
+  `localStorage` y la completa en la BD, segunda pestaña que pinta preview y
+  aplica la completa tras `load` + frames, borrado al quitar el fondo, migración
+  de fotos antiguas y marcas de carga. El smoke real prueba el CRUD de la foto
+  completa en IndexedDB de Chrome.
+
+### Cambiado
+- `ajustes.js`: importar una copia con foto propia genera su preview y la guarda
+  por el mismo camino (IndexedDB si se puede; `localStorage` si no).
+- Perfilado de `init()` con `?perf=1` y 20.000 marcadores: todos los pasos de
+  `init()` salvo `columna lateral` (1 ms) marcan 0 ms y el total de `init` es
+  ~1 ms; el coste está en `loadBookmarks` (~103 ms): espera de `getTree` 95,4 ms,
+  `procesarArbol` 3,1 ms y `pintarNivelActual` 4,6 ms. **No hay ningún paso de
+  `init()` que merezca diferirse**; el siguiente margen estaría en la lectura del
+  árbol de Chrome, no en el arranque propio.
+- README actualizado (IndexedDB, migración, perfilado y regresiones).
+
 ## [1.50.0] - 2026-12-29
 
 ### Añadido
