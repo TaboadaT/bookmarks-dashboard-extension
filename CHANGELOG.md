@@ -4,6 +4,37 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.57.0] - 2026-12-29
+
+### Añadido
+- `scripts/compatibilidad.js`: auditoría estática de Chrome 105. Revisa los
+  JS/CSS de producción, comprueba `minimum_chrome_version` y `manifest_version`
+  y falla si aparece una API web, API de extensión o característica CSS
+  posterior a Chrome 105 sin guarda. `scheduler.yield` (Chrome 129) se acepta
+  porque `utilidades.js` lo protege con `typeof` y cae a `MessageChannel`.
+- `smoke-extension.js --headful`: quita `--headless=new` para probar
+  navegadores antiguos (Chromium 105 y anteriores), cuyo headless clásico no
+  carga extensiones. `smoke-paquete.ps1` añade `-Headful` para probar el zip
+  con ese modo.
+- `verificar.ps1`: paso 8 con la auditoría de compatibilidad y paso 9
+  opcional con un Chrome/Chromium 105 real si `CHROME_105` apunta al
+  ejecutable (se salta con `-OmitirChrome105`).
+- Prueba 189: mínimo 105 en manifest, auditoría real sin incidencias,
+  detección de `toSorted`, `chrome.sidePanel`, `scheduler.yield` sin guarda y
+  `color-mix()`, aceptación de `scheduler.yield` con guarda y de
+  `content-visibility`, herramientas `--headful`, `cederHilo` con
+  `MessageChannel` sin `scheduler`, arranque sin IndexedDB y Worker de fondo
+  sin `OffscreenCanvas`.
+
+### Verificado
+- **Chromium 105.0.5195.19 real** (headful, descargado aparte): el smoke
+  completo pasa, incluidos service worker, CSP, Workers de importación y de
+  fondo, `OffscreenCanvas`, IndexedDB, `content-visibility: auto`, edición de
+  marcadores y popup. La auditoría estática no encuentra ninguna
+  característica posterior a 105 sin guarda.
+- El límite `minimum_chrome_version: "105"` del manifest se mantiene.
+- Suite: **186 secciones y 2375 comprobaciones**.
+
 ## [1.56.0] - 2026-12-29
 
 ### Añadido

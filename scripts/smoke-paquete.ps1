@@ -10,7 +10,8 @@
 
     Uso:
         powershell -ExecutionPolicy Bypass -File .\scripts\smoke-paquete.ps1
-        powershell -ExecutionPolicy Bypass -File .\scripts\smoke-paquete.ps1 -Zip .\dist\bookmarks-dashboard-v1.55.0.zip
+        powershell -ExecutionPolicy Bypass -File .\scripts\smoke-paquete.ps1 -Zip .\dist\bookmarks-dashboard-v1.57.0.zip
+        ... -Chrome <exe> -Headful    # p. ej. Chromium 105 (sin headless nuevo)
 
     Salida: 0 si todo pasa; 1 si falla el empaquetado o el smoke; 2 si no hay
     Chrome for Testing (lo devuelve smoke-extension.js).
@@ -19,6 +20,7 @@
 param(
     [string]$Zip = '',
     [string]$Chrome = '',
+    [switch]$Headful,
     [switch]$Conservar
 )
 
@@ -58,6 +60,9 @@ try {
     $argumentos = @((Join-Path $Raiz 'scripts\smoke-extension.js'), '--dir', $destino)
     if (-not [string]::IsNullOrWhiteSpace($Chrome)) {
         $argumentos += @('--chrome', $Chrome)
+    }
+    if ($Headful) {
+        $argumentos += '--headful'
     }
     & node @argumentos
     $codigo = $LASTEXITCODE

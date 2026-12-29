@@ -16,6 +16,34 @@ leer los marcadores de otros navegadores es opcional y de sólo lectura.
   convivía con el antiguo `page_url`, y el comportamiento no era fiable hasta
   la 105.
 
+## Compatibilidad con Chrome 105
+
+- `manifest.json` declara `minimum_chrome_version: "105"` y Manifest V3.
+- **Auditoría estática reproducible:** `node scripts/compatibilidad.js` revisa
+  los JS/CSS de producción y falla si aparece una API web, API de extensión o
+  característica CSS posterior a Chrome 105 sin guarda. `scheduler.yield`
+  (Chrome 129) es la única posterior a 105 que se usa: `utilidades.js` la
+  protege con `typeof` y cae a `MessageChannel` (y luego a `setTimeout(0)`).
+  El resto de lo usado —`OffscreenCanvas`, `createImageBitmap`,
+  `content-visibility`, `inert`, `replaceChildren`, `IndexedDB`, etc.— existe
+  en 105.
+- **Probado con Chromium 105.0.5195.19 real** (headful): `--headless=new` no
+  existe en 105 y su headless clásico no carga extensiones, por eso
+  `smoke-extension.js --headful` quita esa opción. El smoke completo pasa en
+  105: service worker, CSP, Worker de importación, Worker de fondo con
+  `OffscreenCanvas`, `content-visibility: auto`, IndexedDB, edición de
+  marcadores con Undo y popup. También pasa el zip descomprimido.
+- Chrome for Testing oficial empieza en la 113; para la prueba real con 105 se
+  usó un Chromium 105 (build de Playwright). Es opcional:
+  `verificar.ps1` añade el paso 9 solo si defines `CHROME_105` con la ruta al
+  ejecutable; `-OmitirChrome105` lo salta.
+
+```powershell
+node scripts\compatibilidad.js                       # auditoría estática (paso 8)
+node scripts\smoke-extension.js --chrome $env:CHROME_105 --headful
+powershell -ExecutionPolicy Bypass -File .\scripts\smoke-paquete.ps1 -Chrome $env:CHROME_105 -Headful
+```
+
 ## Instalación (descomprimida)
 
 1. Abrir `chrome://extensions`.
@@ -61,10 +89,11 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `urls.js`, 2,4 KB; no carga `comun.js` ni los parsers). |
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
-| `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local, smoke real con la extensión cargada, smoke del paquete descomprimido y ayudante nativo opcional (compilación y protocolo en carpeta temporal; `-OmitirAyudante` lo salta). |
+| `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local, smoke real con la extensión cargada, smoke del paquete descomprimido, ayudante nativo opcional (`-OmitirAyudante`), auditoría de compatibilidad con Chrome 105 (paso 8) y smoke real con 105 si `CHROME_105` apunta al ejecutable (paso 9; `-OmitirChrome105`). |
+| `scripts/compatibilidad.js` | Auditoría estática de Chrome 105: revisa manifest, JS y CSS de producción y falla ante cualquier API o característica posterior a 105 sin guarda; lista las que sí están protegidas (`scheduler.yield`). |
 | `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing; `--sintetico 2000` siembra un perfil grande por la API de bookmarks, `--cache-arbol` compara primera pestaña sin caché con rondas cacheadas y `--fondo` mide un fondo pesado con preview) y análisis informativo de código/CSS sin uso. |
-| `scripts/smoke-local.ps1` / `scripts/smoke-extension.js` | Smoke `file://` sin extensión y smoke real con `--load-extension` por CDP (Chrome for Testing). `--dir <carpeta>` carga la extensión desde otra copia (por ejemplo el zip descomprimido). |
-| `scripts/smoke-paquete.ps1` | Genera el zip (o usa `-Zip`), lo descomprime en una carpeta temporal y ejecuta `smoke-extension.js --dir` sobre esa copia para detectar ficheros olvidados en el paquete. |
+| `scripts/smoke-local.ps1` / `scripts/smoke-extension.js` | Smoke `file://` sin extensión y smoke real con `--load-extension` por CDP (Chrome for Testing). `--dir <carpeta>` carga la extensión desde otra copia (por ejemplo el zip descomprimido) y `--headful` quita `--headless=new` para Chromium 105 o anterior. |
+| `scripts/smoke-paquete.ps1` | Genera el zip (o usa `-Zip`), lo descomprime en una carpeta temporal y ejecuta `smoke-extension.js --dir` sobre esa copia para detectar ficheros olvidados en el paquete; `-Chrome` y `-Headful` permiten probarlo con Chromium 105. |
 | `scripts/instalar-chrome-for-testing.ps1` | Descarga Chrome for Testing (el Chrome estable bloquea `--load-extension` desde la 137). |
 | `scripts/empaquetar.ps1` | Genera el zip de `dist/` (incluye `importacion-worker.js` y `fondo-worker.js`; deja fuera tests y herramientas). |
 | `CHANGELOG.md` | Historial breve de versiones; la más reciente coincide con `manifest.json`. |
@@ -1756,6 +1785,11 @@ node scripts\medir.js --fondo --rondas 3            # fondo pesado con preview
 # Paquete para distribuir (dist\bookmarks-dashboard-v<VERSION>.zip).
 powershell -ExecutionPolicy Bypass -File .\scripts\empaquetar.ps1
 
+# Compatibilidad con Chrome 105: auditoría estática y smoke real opcional.
+node scripts\compatibilidad.js
+$env:CHROME_105 = 'C:\ruta\a\chromium-105\chrome.exe'
+node scripts\smoke-extension.js --chrome $env:CHROME_105 --headful
+
 # Ayudante nativo: compila y habla el protocolo sin abrir el navegador.
 powershell -ExecutionPolicy Bypass -File .\native-host\install.ps1 -NoRegistry
 powershell -ExecutionPolicy Bypass -File .\native-host\probar-host.ps1
@@ -1771,7 +1805,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **185 secciones y 2346 comprobaciones**, todas
+Al final imprime el total: hoy son **186 secciones y 2375 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1941,6 +1975,7 @@ reintroducir:
 | La caché no se reescribe si la firma no cambia y se actualiza tras eventos | Que cada pestaña nueva reescriba 3 MB en IndexedDB sin cambios, que un evento dirigido deje la caché vieja, que el refresco completo duplique la lectura de `getTree`, o que `medir.js --cache-arbol` no reproduzca la comparación sin/con caché. |
 | La recompresión y el preview del fondo van al Worker; el ayudante y el zip se prueban solos | Que la subida de una foto vuelva a bloquear el hilo principal, que falte `fondo-worker.js` en el zip, que el smoke no pueda cargar el paquete descomprimido, que `probar-host.ps1` oculte un fallo del protocolo, o que `verificar.ps1` compile el ayudante fuera de una carpeta temporal o toque el registro. |
 | Editar un marcador desde la tarjeta con validación, foco y Undo | Que se guarde un título vacío o una URL no permitida, que `update` reciba campos que no cambiaron, que un fallo deje el diálogo cerrado o el estado `guardando` colgado, que se pierda el foco al cambiar la URL, que Undo no restaure, o que en modo selección se abra el editor. |
+| Compatibilidad con Chrome 105 auditada y probada en 105 real | Que se cuele una API, extensión de Chrome o CSS posterior a 105 sin guarda; que falte el respaldo de `scheduler.yield` (`MessageChannel`), que la app dependa de IndexedDB para arrancar, que el Worker de fondo sin `OffscreenCanvas` rompa en vez de avisar, o que el smoke de 105 use `--headless=new` (inexistente en 105). |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |
 | Soltar sobre una tarjeta reordena antes/después en su carpeta | Que ordenar exija salir al gestor nativo de Chrome. |

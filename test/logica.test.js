@@ -13111,7 +13111,8 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
 
     // Herramientas de scripts/.
     for (const nombre of ['verificar.ps1', 'smoke-local.ps1', 'smoke-extension.js',
-      'medir.js', 'analizar.js', 'instalar-chrome-for-testing.ps1', 'empaquetar.ps1']) {
+      'medir.js', 'analizar.js', 'instalar-chrome-for-testing.ps1', 'empaquetar.ps1',
+      'compatibilidad.js']) {
       ok(fs.existsSync(path.join(raiz179, 'scripts', nombre)), 'existe scripts/' + nombre);
     }
     const verificar179 = leer179(path.join('scripts', 'verificar.ps1'));
@@ -14621,6 +14622,149 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       'el refresco actualiza la URL de la copia seleccionada');
     eq(await leer(h188d.ctx, 'estadoSeleccion.marcadores.get("' + idSel188d + '").titulo'),
       'Cambiada fuera', 'y también su título');
+  }
+
+  console.log('\n== 189. Compatibilidad con Chrome 105: auditoría, reservas y Chrome 105 real ==');
+  {
+    const raiz189 = path.join(__dirname, '..');
+    const compat189 = require(path.join(raiz189, 'scripts', 'compatibilidad.js'));
+    const manifiesto189 = JSON.parse(fs.readFileSync(path.join(raiz189, 'manifest.json'), 'utf8'));
+    eq(compat189.CHROME_MINIMO, 105, 'la auditoría declara Chrome 105 como mínimo');
+    eq(String(manifiesto189.minimum_chrome_version), '105',
+      'manifest.json mantiene minimum_chrome_version en 105');
+    eq(manifiesto189.manifest_version, 3, 'y sigue siendo Manifest V3');
+
+    const auditoria189 = compat189.auditarCompatibilidad({ raiz: raiz189 });
+    ok(auditoria189.ok && auditoria189.incidencias.length === 0,
+      'la auditoría estática no encuentra características posteriores a 105 sin guarda' +
+      (auditoria189.incidencias.length ? ': ' + JSON.stringify(auditoria189.incidencias) : ''));
+    ok(auditoria189.guardadas.some((g) => g.id === 'scheduler.yield' &&
+      g.archivo === 'utilidades.js' && g.motivo.includes('guardada')),
+      'scheduler.yield (Chrome 129) está detectado y aceptado con guarda typeof');
+    ok(auditoria189.archivos.includes('app.js') && auditoria189.archivos.includes('styles.css') &&
+       auditoria189.archivos.includes('popup.css'),
+      'la auditoría revisa el JS y el CSS de producción');
+
+    // La auditoría de verdad detecta lo posterior a 105 y no marca lo permitido.
+    const maloA189 = compat189.analizarCodigo('const x = [3, 1].toSorted();', 'ejemplo.js');
+    ok(maloA189.incidencias.some((i) => i.id.includes('toSorted')),
+      'detecta Array.prototype.toSorted (Chrome 110)');
+    const maloB189 = compat189.analizarCodigo('chrome.sidePanel.open({ windowId: 1 });', 'fondo.js');
+    ok(maloB189.incidencias.some((i) => i.id === 'chrome.sidePanel'),
+      'detecta chrome.sidePanel (Chrome 114)');
+    const maloC189 = compat189.analizarCodigo('scheduler.yield();', 'ejemplo.js');
+    ok(maloC189.incidencias.some((i) => i.id === 'scheduler.yield'),
+      'detecta scheduler.yield sin guarda');
+    const buenoD189 = compat189.analizarCodigo(
+      "if (typeof scheduler !== 'undefined' && typeof scheduler.yield === 'function') scheduler.yield();",
+      'ejemplo.js');
+    ok(buenoD189.incidencias.length === 0 &&
+       buenoD189.guardadas.some((g) => g.id === 'scheduler.yield'),
+      'acepta scheduler.yield protegido con typeof');
+    const maloE189 = compat189.analizarCodigo(
+      '.x { color: color-mix(in srgb, red 50%, blue); }', 'x.css');
+    ok(maloE189.incidencias.some((i) => i.id === 'color-mix()'),
+      'detecta color-mix() (Chrome 111) en CSS');
+    const buenoF189 = compat189.analizarCodigo(
+      '.x { content-visibility: auto; contain-intrinsic-size: auto 74px; }', 'x.css');
+    eq(buenoF189.incidencias.length, 0, 'content-visibility (Chrome 85) sí está permitido');
+    ok(compat189.analizarCodigo('const x = 1; // uso normal', 'x.js').incidencias.length === 0,
+      'el código normal sin APIs nuevas no genera incidencias');
+
+    // Herramientas: verificar.ps1 y smoke-paquete.ps1 soportan la prueba con 105.
+    const verificar189 = fs.readFileSync(path.join(raiz189, 'scripts', 'verificar.ps1'), 'utf8');
+    ok(verificar189.includes('scripts\\compatibilidad.js') &&
+       verificar189.includes('CHROME_105') &&
+       verificar189.includes('-OmitirChrome105') &&
+       verificar189.includes('--headful'),
+      'verificar.ps1 ejecuta la auditoría y admite el smoke real con CHROME_105');
+    const smoke189 = fs.readFileSync(path.join(raiz189, 'scripts', 'smoke-extension.js'), 'utf8');
+    ok(smoke189.includes("argv.includes('--headful')") &&
+       smoke189.includes('...(headless ?'),
+      'smoke-extension.js acepta --headful para Chromium 105');
+    const paquete189 = fs.readFileSync(path.join(raiz189, 'scripts', 'smoke-paquete.ps1'), 'utf8');
+    ok(paquete189.includes('[switch]$Headful') && paquete189.includes("'--headful'"),
+      'smoke-paquete.ps1 puede probar el zip con Chromium 105 en headful');
+    const listaScripts189 = fs.readFileSync(path.join(raiz189, 'scripts', 'empaquetar.ps1'), 'utf8');
+    ok(!listaScripts189.includes("'compatibilidad.js'"),
+      'la auditoría de desarrollo no entra en el zip de producción');
+
+    // A) Chrome 105 no tiene scheduler.yield: cederHilo usa MessageChannel.
+    const h189a = await cargar();
+    let canales189 = 0;
+    vm.runInContext('delete globalThis.scheduler;', h189a.ctx);
+    h189a.sandbox.MessageChannel = class {
+      constructor() {
+        canales189++;
+        const self = this;
+        this.port1 = { onmessage: null, close() { self.cerrado = true; } };
+        this.port2 = {
+          postMessage() {
+            setTimeout(() => {
+              if (typeof self.port1.onmessage === 'function') self.port1.onmessage({ data: 0 });
+            }, 0);
+          },
+        };
+      }
+    };
+    eq(await leer(h189a.ctx, 'cederHilo().then(() => true)'), true,
+      'sin scheduler.yield (Chrome 105) cederHilo resuelve');
+    eq(canales189, 1, 'y usa MessageChannel, no setTimeout');
+
+    // B) Sin IndexedDB (o bloqueada) la app arranca y las cachés degradan.
+    const h189b = await cargar();
+    eq(await leer(h189b.ctx, "typeof indexedDB === 'undefined'"), true,
+      'el escenario simula Chrome sin IndexedDB');
+    eq(await leer(h189b.ctx, 'leerArbolDeCache().then((c) => c === null)'), true,
+      'sin IndexedDB leerArbolDeCache devuelve null sin lanzar');
+    h189b.sandbox.__arbol189 = h189b.arbol;
+    eq(await leer(h189b.ctx, 'guardarArbolDeCache(__arbol189).then((ok) => ok === false)'), true,
+      'sin IndexedDB guardarArbolDeCache devuelve false sin lanzar');
+    eq(await leer(h189b.ctx, 'leerImagenFondoDeBd().then((v) => v === "")'), true,
+      'sin IndexedDB la lectura de la foto de fondo degrada a cadena vacía');
+    h189b.doc.readyState = 'loading';
+    await vm.runInContext('init()', h189b.ctx);
+    await esperar(40);
+    ok(h189b.doc.getElementById('main-content-grid').querySelectorAll('.folder-card').length > 0,
+      'sin IndexedDB init() pinta igualmente las carpetas');
+
+    // C) El Worker de fondo, sin OffscreenCanvas/createImageBitmap, avisa y no rompe.
+    const mensajesWorker189 = [];
+    const sandboxWorker189 = {
+      console,
+      setTimeout,
+      clearTimeout,
+      Promise,
+      Uint8Array,
+      ArrayBuffer,
+      String,
+      Error,
+      Blob: global.Blob,
+      atob: (s) => Buffer.from(String(s), 'base64').toString('binary'),
+      btoa: (s) => Buffer.from(String(s), 'binary').toString('base64'),
+      postMessage: (m) => mensajesWorker189.push(m),
+    };
+    sandboxWorker189.self = sandboxWorker189;
+    const ctxWorker189 = vm.createContext(sandboxWorker189);
+    vm.runInContext(
+      fs.readFileSync(path.join(raiz189, 'fondo-worker.js'), 'utf8'),
+      ctxWorker189,
+      { filename: 'fondo-worker.js' }
+    );
+    eq(typeof sandboxWorker189.onmessage, 'function',
+      'fondo-worker.js registra self.onmessage');
+    await sandboxWorker189.onmessage({ data: { dataUrl: 'data:image/png;base64,AAAA' } });
+    ok(mensajesWorker189.length === 1 && mensajesWorker189[0].ok === false &&
+       String(mensajesWorker189[0].error).includes('OffscreenCanvas'),
+      'sin OffscreenCanvas el Worker responde {ok:false} y el hilo principal puede caer al canvas');
+    sandboxWorker189.onmessage = null;
+    eq(await leer(sandboxWorker189, 'typeof OffscreenCanvas'), 'undefined',
+      'el escenario del Worker no tenía OffscreenCanvas');
+
+    // D) El hilo principal sin Worker también degrada a null (canvas clásico).
+    const h189c = await cargar();
+    eq(await leer(h189c.ctx, 'procesarFondoEnWorker("data:image/png;base64,AAAA").then((r) => r === null)'),
+      true, 'sin Worker procesarFondoEnWorker devuelve null');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

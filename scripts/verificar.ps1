@@ -14,12 +14,18 @@
       7. Ayudante nativo (opcional): compila BookmarksHost.cs en una carpeta
          temporal sin tocar el registro y ejecuta probar-host.ps1. Se salta si
          no hay csc.exe de .NET Framework 4.
+      8. Compatibilidad con Chrome 105: análisis estático de APIs, APIs de
+         extensión y CSS posteriores a la 105 (scripts/compatibilidad.js).
+      9. Smoke real con Chrome 105 (opcional): si existe la variable de entorno
+         CHROME_105 con la ruta a un Chromium 105, ejecuta el smoke en modo
+         headful (el headless clásico de la 105 no carga extensiones).
 
     Uso:
         powershell -ExecutionPolicy Bypass -File .\scripts\verificar.ps1
         ... -OmitirSmokeExtension     # sin los pasos 5 y 6
         ... -OmitirSuite              # sin el paso 2 (iteración rápida)
         ... -OmitirAyudante           # sin el paso 7
+        ... -OmitirChrome105          # sin el paso 9
 
     Sale con código 0 si todo pasa y 1 si algo falla.
 #>
@@ -27,7 +33,8 @@
 param(
     [switch]$OmitirSmokeExtension,
     [switch]$OmitirSuite,
-    [switch]$OmitirAyudante
+    [switch]$OmitirAyudante,
+    [switch]$OmitirChrome105
 )
 
 $ErrorActionPreference = 'Continue'
@@ -112,6 +119,22 @@ try {
         } else {
             Write-Host ""
             Write-Host '== 7. Ayudante nativo: omitido (no hay csc.exe de .NET Framework 4) =='
+        }
+    }
+
+    Paso '8. Compatibilidad con Chrome 105 (análisis estático)' {
+        node scripts\compatibilidad.js
+    }
+
+    if (-not $OmitirChrome105) {
+        $chrome105 = $env:CHROME_105
+        if (-not [string]::IsNullOrWhiteSpace($chrome105) -and (Test-Path -LiteralPath $chrome105)) {
+            Paso '9. Smoke real con Chrome 105 (headful)' {
+                node scripts\smoke-extension.js --chrome $chrome105 --headful
+            }
+        } else {
+            Write-Host ""
+            Write-Host '== 9. Smoke real con Chrome 105: omitido (define CHROME_105 con la ruta al ejecutable) =='
         }
     }
 } finally {

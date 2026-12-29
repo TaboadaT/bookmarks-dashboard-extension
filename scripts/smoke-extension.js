@@ -12,8 +12,10 @@
  * falta Chrome for Testing (scripts/instalar-chrome-for-testing.ps1). La ruta
  * se puede pasar con --chrome <exe> o la variable CHROME_FOR_TESTING.
  *
- * Uso: node scripts/smoke-extension.js [--chrome <ruta>] [--dir <carpeta>] [--verbose]
+ * Uso: node scripts/smoke-extension.js [--chrome <ruta>] [--dir <carpeta>] [--headful] [--verbose]
  *   --dir carga la extensión desde otra carpeta (p. ej. el zip descomprimido).
+ *   --headful quita --headless=new: hace falta para Chromium 105 o anterior,
+ *   cuyo headless clásico no carga extensiones.
  * Salida: 0 si todo pasa, 1 si algo falla, 2 si no hay Chrome for Testing.
  * También exporta utilidades para scripts/medir.js.
  */
@@ -140,12 +142,17 @@ function erroresDe(cdp, opciones = {}) {
   return salida;
 }
 
-/** Lanza Chrome for Testing con la extensión cargada y un perfil limpio. */
-async function lanzarChromeForTesting(exe, extraArgs = [], directorioExtension = RAIZ) {
+/**
+ * Lanza Chrome for Testing con la extensión cargada y un perfil limpio.
+ * `headless` se puede desactivar (--headful) para navegadores antiguos que no
+ * traen el modo headless nuevo (Chromium 105 y anteriores): el headless
+ * clásico no carga extensiones.
+ */
+async function lanzarChromeForTesting(exe, extraArgs = [], directorioExtension = RAIZ, headless = true) {
   const puerto = await puertoLibre();
   const perfil = fs.mkdtempSync(path.join(os.tmpdir(), 'bd-cft-'));
   const args = [
-    '--headless=new',
+    ...(headless ? ['--headless=new'] : []),
     '--disable-gpu',
     '--no-first-run',
     '--no-default-browser-check',
@@ -274,6 +281,7 @@ async function main() {
     directorioExtension = path.resolve(valor);
   }
   const verbose = argv.includes('--verbose');
+  const headless = !argv.includes('--headful');
 
   if (!fs.existsSync(path.join(directorioExtension, 'manifest.json'))) {
     console.error('No hay manifest.json en la carpeta de extensión: ' + directorioExtension);
@@ -297,7 +305,7 @@ async function main() {
   };
 
   try {
-    sesion = await lanzarChromeForTesting(exe, [], directorioExtension);
+    sesion = await lanzarChromeForTesting(exe, [], directorioExtension, headless);
     const encontrado = await esperarServiceWorker(sesion.puerto);
     if (!encontrado) throw new Error('No apareció el service worker background.js de la extensión.');
     const { sw, id } = encontrado;
