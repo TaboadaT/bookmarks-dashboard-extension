@@ -3603,7 +3603,24 @@ function abrirEditorMarcador(item, origen) {
 function cerrarEditorMarcador() {
   if (estadoEditorMarcador.guardando) return;
   const modal = document.getElementById('edit-modal');
-  if (modal) cerrarDialogo(modal, estadoEditorMarcador);
+  if (modal) {
+    /*
+     * Si un repintado (por ejemplo por un evento de bookmarks de otra ventana)
+     * reemplazó la tarjeta mientras el diálogo estaba abierto, el botón que lo
+     * abrió ya no está en el DOM. Se busca el control equivalente por el id
+     * estable del marcador para no dejar el foco en <body>.
+     */
+    const origen = estadoEditorMarcador.focoOrigen;
+    if (origen && !document.contains(origen) && estadoEditorMarcador.id) {
+      const grid = document.getElementById('main-content-grid');
+      const rol = origen.getAttribute ? origen.getAttribute('data-nodo-rol') : '';
+      const reemplazo = buscarControlDeMarcador(
+        grid, estadoEditorMarcador.id, rol || 'marcador-editar'
+      );
+      if (reemplazo) estadoEditorMarcador.focoOrigen = reemplazo;
+    }
+    cerrarDialogo(modal, estadoEditorMarcador);
+  }
   estadoEditorMarcador.id = '';
   estadoEditorMarcador.tituloOriginal = '';
   estadoEditorMarcador.urlOriginal = '';

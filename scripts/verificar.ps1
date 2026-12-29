@@ -19,6 +19,9 @@
       9. Smoke real con Chrome 105 (opcional): si existe la variable de entorno
          CHROME_105 con la ruta a un Chromium 105, ejecuta el smoke en modo
          headful (el headless clásico de la 105 no carga extensiones).
+     10. Auditoría de accesibilidad y casos reales
+         (scripts/auditoria-accesibilidad.js): nombres accesibles, foco y
+         trampa real, zoom 200 %, alto contraste y movimiento reducido.
 
     Uso:
         powershell -ExecutionPolicy Bypass -File .\scripts\verificar.ps1
@@ -26,6 +29,7 @@
         ... -OmitirSuite              # sin el paso 2 (iteración rápida)
         ... -OmitirAyudante           # sin el paso 7
         ... -OmitirChrome105          # sin el paso 9
+        ... -OmitirAuditoria          # sin el paso 10
 
     Sale con código 0 si todo pasa y 1 si algo falla.
 #>
@@ -34,7 +38,8 @@ param(
     [switch]$OmitirSmokeExtension,
     [switch]$OmitirSuite,
     [switch]$OmitirAyudante,
-    [switch]$OmitirChrome105
+    [switch]$OmitirChrome105,
+    [switch]$OmitirAuditoria
 )
 
 $ErrorActionPreference = 'Continue'
@@ -135,6 +140,19 @@ try {
         } else {
             Write-Host ""
             Write-Host '== 9. Smoke real con Chrome 105: omitido (define CHROME_105 con la ruta al ejecutable) =='
+        }
+    }
+
+    if (-not $OmitirAuditoria) {
+        $cftA11y = Join-Path $env:LOCALAPPDATA 'chrome-for-testing\chrome-win64\chrome.exe'
+        if ($env:CHROME_FOR_TESTING) { $cftA11y = $env:CHROME_FOR_TESTING }
+        if (Test-Path -LiteralPath $cftA11y) {
+            Paso '10. Auditoría de accesibilidad y casos reales' {
+                node scripts\auditoria-accesibilidad.js --chrome $cftA11y
+            }
+        } else {
+            Write-Host ""
+            Write-Host '== 10. Auditoría de accesibilidad: omitida (no hay Chrome for Testing) =='
         }
     }
 } finally {

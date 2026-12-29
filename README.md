@@ -89,8 +89,9 @@ panel en una pestaña normal (el service worker usa `chrome.action.onClicked`).
 | `background.js` | Service worker: omnibox `bm`, atajos globales (`Alt+B` / `Alt+Shift+B`), dueño único del menú contextual y guardado deduplicado (normaliza con `urls.js`, 2,4 KB; no carga `comun.js` ni los parsers). |
 | `native-host/` | Ayudante nativo opcional (C#): detecta todos los navegadores instalados en un clic. Ver su propio `README.md`. |
 | `test/logica.test.js` | Pruebas de lógica sin dependencias (mini-DOM + API simulada). |
-| `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local, smoke real con la extensión cargada, smoke del paquete descomprimido, ayudante nativo opcional (`-OmitirAyudante`), auditoría de compatibilidad con Chrome 105 (paso 8) y smoke real con 105 si `CHROME_105` apunta al ejecutable (paso 9; `-OmitirChrome105`). |
+| `scripts/verificar.ps1` | Verificación completa: sintaxis, suite, análisis, smoke local, smoke real con la extensión cargada, smoke del paquete descomprimido, ayudante nativo opcional (`-OmitirAyudante`), auditoría de compatibilidad con Chrome 105 (paso 8), smoke real con 105 si `CHROME_105` apunta al ejecutable (paso 9; `-OmitirChrome105`) y auditoría de accesibilidad en Chrome real (paso 10; `-OmitirAuditoria`). |
 | `scripts/compatibilidad.js` | Auditoría estática de Chrome 105: revisa manifest, JS y CSS de producción y falla ante cualquier API o característica posterior a 105 sin guarda; lista las que sí están protegidas (`scheduler.yield`). |
+| `scripts/auditoria-accesibilidad.js` | Auditoría real en Chrome for Testing (CDP): nombres accesibles en el árbol AX, ids y referencias ARIA, foco de teclado y trampa de foco del editor con `Tab`/`Escape`, zoom 200 % (640×360), alto contraste, movimiento reducido y errores de consola. 26 comprobaciones. |
 | `scripts/medir.js` / `scripts/analizar.js` | Medición reproducible (tamaños + carga real en Chrome for Testing; `--sintetico 2000` siembra un perfil grande por la API de bookmarks, `--cache-arbol` compara primera pestaña sin caché con rondas cacheadas y `--fondo` mide un fondo pesado con preview) y análisis informativo de código/CSS sin uso. |
 | `scripts/smoke-local.ps1` / `scripts/smoke-extension.js` | Smoke `file://` sin extensión y smoke real con `--load-extension` por CDP (Chrome for Testing). `--dir <carpeta>` carga la extensión desde otra copia (por ejemplo el zip descomprimido) y `--headful` quita `--headless=new` para Chromium 105 o anterior. |
 | `scripts/smoke-paquete.ps1` | Genera el zip (o usa `-Zip`), lo descomprime en una carpeta temporal y ejecuta `smoke-extension.js --dir` sobre esa copia para detectar ficheros olvidados en el paquete; `-Chrome` y `-Headful` permiten probarlo con Chromium 105. |
@@ -1754,6 +1755,34 @@ El panel tiene su propio historial, independiente del de la pestaña:
 - **El RSS recién añadido se refresca solo** en el mismo gesto, reutilizando el
   permiso ya pedido (`refrescarFeedsRss({ fuentes, permisoConcedido: true })`):
   no hay que pulsar Refresh ni se vuelve a pedir permiso.
+- **Auditoría automática en Chrome real** (`scripts/auditoria-accesibilidad.js`,
+  26 comprobaciones): usa el árbol AX de CDP para exigir nombre accesible a
+  todos los controles visibles; revisa ids duplicados, referencias ARIA rotas,
+  imágenes sin `alt`, un solo `h1`/`main`, las tres regiones vivas e `lang`;
+  pulsa `Tab` de verdad y mide el anillo de foco (≥2 px); abre el editor,
+  comprueba etiquetas `Title`/`URL`, recorre con `Tab` sin salir del diálogo,
+  pulsa `Escape` y exige que el foco vuelva al botón de editar; a **zoom 200 %**
+  (viewport CSS 640×360) exige cero scroll horizontal y que editor y panel de
+  apariencia quepan en pantalla; emula **alto contraste** y **movimiento
+  reducido**; y falla si hay errores de consola. Se ejecuta en el paso 10 de
+  `verificar.ps1` (`-OmitirAuditoria` lo salta) y se validó tanto en Chrome for
+  Testing 159 como en Chromium 105 reales.
+- **Alto contraste (`forced-colors: active`)**: `styles.css` fija el anillo de
+  foco y el contorno de la tarjeta seleccionada con `Highlight`, el contorno de
+  las opciones pulsadas (`aria-pressed="true"`) y la casilla de selección con
+  colores del sistema (`Canvas`, `CanvasText`, `HighlightText`), para que la
+  selección no dependa del color de acento.
+- **El foco sobrevive a un repintado con el editor abierto**: si un evento de
+  bookmarks reemplaza la tarjeta mientras el diálogo está abierto, al cerrar
+  se busca el botón equivalente por `data-marcador-id` (y su `data-nodo-rol`)
+  en la rejilla nueva; el foco no cae al `<body>`.
+- **Movimiento reducido**: `@media (prefers-reduced-motion: reduce)` deja las
+  transiciones y animaciones en 0,01 ms y desactiva los `transform` de hover;
+  la auditoría lo comprueba con el estilo calculado real.
+- **Límite de la automatización**: la voz de un lector de pantalla real
+  (NVDA/Narrator), el escalado de Windows y un perfil personal grande siguen
+  siendo una pasada manual recomendable antes de distribuir. La auditoría cubre
+  nombres accesibles, orden de foco, zoom y medios emulados, no la salida de voz.
 
 ## Desarrollo
 
@@ -1766,13 +1795,17 @@ Comprobaciones rápidas:
 node --check app.js          # sintaxis
 node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'))"
 
-# Verificación completa: sintaxis, suite, análisis, smoke local, smoke real,
-# smoke del paquete y ayudante nativo (se salta con -OmitirAyudante).
+# Verificación completa: sintaxis, suite, análisis, smokes, ayudante nativo,
+# compatibilidad con Chrome 105 y auditoría de accesibilidad.
+# Se saltan con -OmitirAyudante, -OmitirChrome105 u -OmitirAuditoria.
 powershell -ExecutionPolicy Bypass -File .\scripts\verificar.ps1
 
 # Smoke de instalación desde el zip (genera uno temporal o usa -Zip <ruta>).
 powershell -ExecutionPolicy Bypass -File .\scripts\smoke-paquete.ps1
-powershell -ExecutionPolicy Bypass -File .\scripts\smoke-paquete.ps1 -Zip .\dist\bookmarks-dashboard-v1.55.0.zip
+powershell -ExecutionPolicy Bypass -File .\scripts\smoke-paquete.ps1 -Zip .\dist\bookmarks-dashboard-v1.58.0.zip
+
+# Auditoría de accesibilidad y casos reales (Chrome for Testing).
+node scripts\auditoria-accesibilidad.js
 
 # Medición reproducible (requiere Chrome for Testing y Node 22+).
 powershell -ExecutionPolicy Bypass -File .\scripts\instalar-chrome-for-testing.ps1
@@ -1805,7 +1838,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **186 secciones y 2375 comprobaciones**, todas
+Al final imprime el total: hoy son **187 secciones y 2391 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1975,6 +2008,7 @@ reintroducir:
 | La caché no se reescribe si la firma no cambia y se actualiza tras eventos | Que cada pestaña nueva reescriba 3 MB en IndexedDB sin cambios, que un evento dirigido deje la caché vieja, que el refresco completo duplique la lectura de `getTree`, o que `medir.js --cache-arbol` no reproduzca la comparación sin/con caché. |
 | La recompresión y el preview del fondo van al Worker; el ayudante y el zip se prueban solos | Que la subida de una foto vuelva a bloquear el hilo principal, que falte `fondo-worker.js` en el zip, que el smoke no pueda cargar el paquete descomprimido, que `probar-host.ps1` oculte un fallo del protocolo, o que `verificar.ps1` compile el ayudante fuera de una carpeta temporal o toque el registro. |
 | Editar un marcador desde la tarjeta con validación, foco y Undo | Que se guarde un título vacío o una URL no permitida, que `update` reciba campos que no cambiaron, que un fallo deje el diálogo cerrado o el estado `guardando` colgado, que se pierda el foco al cambiar la URL, que Undo no restaure, o que en modo selección se abra el editor. |
+| Auditoría de accesibilidad en Chrome real; alto contraste y foco tras repintado | Que vuelva un control sin nombre accesible, una referencia ARIA rota, un modal que deje salir `Tab`, un foco perdido al cerrar o al repintar, scroll horizontal al 200 %, una selección invisible en alto contraste o transiciones largas con movimiento reducido. |
 | Compatibilidad con Chrome 105 auditada y probada en 105 real | Que se cuele una API, extensión de Chrome o CSS posterior a 105 sin guarda; que falte el respaldo de `scheduler.yield` (`MessageChannel`), que la app dependa de IndexedDB para arrancar, que el Worker de fondo sin `OffscreenCanvas` rompa en vez de avisar, o que el smoke de 105 use `--headless=new` (inexistente en 105). |
 | Usar el Undo retira la entrada de la papelera | Que lo mismo se pueda restaurar dos veces. |
 | La papelera purga a los 30 días y se vacía en dos clics | Que lo borrado viva para siempre o desaparezca con un clic accidental. |

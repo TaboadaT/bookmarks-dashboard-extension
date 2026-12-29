@@ -4016,6 +4016,39 @@ html[data-fondo] {
     margin: 8px 0 2px;
 }
 
+/* ------------------------------------------------- Alto contraste (Windows) */
+
+@media (forced-colors: active) {
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+    }
+
+    .bookmark-card.is-seleccionado,
+    .ap-opcion[aria-pressed="true"],
+    .ap-segmento[aria-pressed="true"],
+    .vista-filtro[aria-pressed="true"],
+    .color-swatch[aria-pressed="true"] {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+    }
+
+    .bookmark-card.is-seleccionable::after {
+        border-color: CanvasText;
+        background-color: Canvas;
+    }
+
+    .bookmark-card.is-seleccionado::after {
+        border-color: Highlight;
+        background-color: Highlight;
+        color: HighlightText;
+    }
+}
+
 /* ------------------------------------------------- Movimiento reducido */
 
 @media (prefers-reduced-motion: reduce) {

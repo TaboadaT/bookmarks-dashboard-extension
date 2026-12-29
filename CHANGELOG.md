@@ -4,6 +4,38 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.58.0] - 2026-12-29
+
+### Añadido
+- `scripts/auditoria-accesibilidad.js`: auditoría en Chrome real por CDP con 26
+  comprobaciones: nombres accesibles de todos los controles visibles con el
+  árbol AX, ids duplicados, referencias ARIA rotas, imágenes sin `alt`, un solo
+  `h1`/`main`, regiones vivas y `lang`; foco de teclado real con `Tab` y anillo
+  visible; editor de marcador con etiquetas asociadas, trampa de foco recorrida
+  con `Tab`, `Escape` y retorno de foco; zoom 200 % (viewport CSS 640×360) sin
+  scroll horizontal y con editor/panel de apariencia dentro de pantalla; alto
+  contraste (`forced-colors: active`) y movimiento reducido emulados; y cero
+  errores de consola.
+- `scripts/verificar.ps1`: paso 10 con la auditoría de accesibilidad cuando hay
+  Chrome for Testing (`-OmitirAuditoria` lo salta).
+- `styles.css`: reglas `@media (forced-colors: active)` para que el foco, la
+  tarjeta seleccionada, las opciones pulsadas y la casilla de selección usen
+  `Highlight`/`HighlightText`/`Canvas`/`CanvasText` y no dependan del color de
+  acento.
+- Prueba 190: auditoría real, helper `nombresAx`, paso de `verificar.ps1`,
+  reglas de alto contraste y movimiento reducido, `lang` y README.
+
+### Corregido
+- Si un repintado reemplaza la tarjeta mientras el editor de marcador está
+  abierto, al cerrar el foco vuelve al botón equivalente de la tarjeta nueva
+  (se busca por `data-marcador-id` y `data-nodo-rol`) en vez de caer a `<body>`.
+  Lo detectó la auditoría real al pulsar `Tab` y luego `Escape`.
+
+### Verificado
+- Auditoría de accesibilidad: **26/26** en Chrome for Testing 159 headless y
+  también en Chromium 105.0.5195.19 real headful.
+- Suite: **187 secciones y 2391 comprobaciones**.
+
 ## [1.57.0] - 2026-12-29
 
 ### Añadido

@@ -13112,7 +13112,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     // Herramientas de scripts/.
     for (const nombre of ['verificar.ps1', 'smoke-local.ps1', 'smoke-extension.js',
       'medir.js', 'analizar.js', 'instalar-chrome-for-testing.ps1', 'empaquetar.ps1',
-      'compatibilidad.js']) {
+      'compatibilidad.js', 'auditoria-accesibilidad.js']) {
       ok(fs.existsSync(path.join(raiz179, 'scripts', nombre)), 'existe scripts/' + nombre);
     }
     const verificar179 = leer179(path.join('scripts', 'verificar.ps1'));
@@ -14554,6 +14554,19 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
       JSON.stringify({ title: 'Doc B' }),
       'y su Undo restaura sólo title');
 
+    // Un repintado mientras el editor está abierto no pierde el foco al cerrar.
+    const botonC188b = h188b.doc.getElementById('main-content-grid').querySelectorAll('.bookmark-edit')
+      .find((b) => b.getAttribute('data-marcador-id') === String(work188b.children[2].id));
+    botonC188b.click();
+    await vm.runInContext('refrescarVistaActual()', h188b.ctx);
+    await esperar(20);
+    ok(!h188b.doc.contains(botonC188b), 'el repintado reemplaza la tarjeta con el editor abierto');
+    h188b.doc.dispatch('keydown', { key: 'Escape' });
+    const activo188b = h188b.doc.activeElement;
+    ok(!!activo188b && activo188b.classList.contains('bookmark-edit') &&
+       activo188b.getAttribute('data-marcador-id') === String(work188b.children[2].id),
+      'al cerrar, el foco vuelve al botón equivalente de la tarjeta nueva');
+
     // C) Si Chrome rechaza la actualización, el diálogo sigue abierto y avisa.
     const h188c = await cargar();
     const bar188c = h188c.arbol.children[0];
@@ -14765,6 +14778,58 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const h189c = await cargar();
     eq(await leer(h189c.ctx, 'procesarFondoEnWorker("data:image/png;base64,AAAA").then((r) => r === null)'),
       true, 'sin Worker procesarFondoEnWorker devuelve null');
+  }
+
+  console.log('\n== 190. Accesibilidad y casos reales: auditoría en Chrome, alto contraste y foco ==');
+  {
+    const raiz190 = path.join(__dirname, '..');
+    const leer190 = (rel) => fs.readFileSync(path.join(raiz190, rel), 'utf8');
+    const rutaAudit190 = path.join(raiz190, 'scripts', 'auditoria-accesibilidad.js');
+    ok(fs.existsSync(rutaAudit190), 'existe scripts/auditoria-accesibilidad.js');
+    const audit190 = leer190(path.join('scripts', 'auditoria-accesibilidad.js'));
+    ok(audit190.includes("'Accessibility.getFullAXTree'"),
+      'la auditoría usa el árbol AX real de CDP para los nombres accesibles');
+    ok(audit190.includes('forced-colors') && audit190.includes('prefers-reduced-motion'),
+      'emula alto contraste y movimiento reducido');
+    ok(audit190.includes('width: 640, height: 360'),
+      'prueba zoom 200 % con viewport CSS 640×360');
+    ok(audit190.includes("'Tab'") && audit190.includes("'Escape'"),
+      'pulsa Tab y Escape de verdad con CDP');
+    ok(audit190.includes('chrome.bookmarks.create') && audit190.includes('chrome.bookmarks.remove'),
+      'crea un marcador temporal real y lo limpia al terminar');
+
+    const { nombresAx } = require(rutaAudit190);
+    eq(JSON.stringify(nombresAx({
+      nodes: [
+        { ignored: false, role: { value: 'button' }, name: { value: '' } },
+        { ignored: false, role: { value: 'button' }, name: { value: 'Save' } },
+        { ignored: true, role: { value: 'button' }, name: { value: '' } },
+        { ignored: false, role: { value: 'heading' }, name: { value: '' } },
+        { ignored: false, role: { value: 'textbox' }, name: { value: '  ' } },
+      ],
+    })), JSON.stringify(['button', 'textbox']),
+    'nombresAx detecta controles sin nombre e ignora los nodos ignorados o estáticos');
+
+    const verificar190 = leer190(path.join('scripts', 'verificar.ps1'));
+    ok(verificar190.includes('scripts\\auditoria-accesibilidad.js') &&
+       verificar190.includes('-OmitirAuditoria'),
+      'verificar.ps1 ejecuta la auditoría de accesibilidad (se salta con -OmitirAuditoria)');
+
+    const css190 = leer190('styles.css');
+    ok(/@media\s*\(forced-colors:\s*active\)/.test(css190) &&
+       /outline:\s*2px\s+solid\s+Highlight/.test(css190) &&
+       /CanvasText/.test(css190) && /HighlightText/.test(css190),
+      'styles.css tiene reglas de alto contraste con Highlight y colores del sistema');
+    ok(/\.bookmark-card\.is-seleccionado[\s\S]{0,260}outline:\s*2px\s+solid\s+Highlight/.test(css190),
+      'la tarjeta seleccionada conserva un contorno Highlight en alto contraste');
+    ok(/@media\s*\(prefers-reduced-motion:\s*reduce\)/.test(css190) &&
+       /transition-duration:\s*0\.01ms/.test(css190) && /transform:\s*none/.test(css190),
+      'styles.css mantiene el movimiento reducido (transiciones 0,01 ms y sin transform)');
+    ok(/<html[^>]*\blang="en"/.test(leer190('index.html')),
+      'index.html declara el idioma (lang="en")');
+    const readme190 = leer190('README.md');
+    ok(readme190.includes('auditoria-accesibilidad.js') && readme190.includes('OmitirAuditoria'),
+      'README documenta la auditoría de accesibilidad y su interruptor');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);
