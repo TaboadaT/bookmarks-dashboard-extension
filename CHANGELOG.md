@@ -4,6 +4,44 @@ Todas las versiones visibles de Bookmarks Dashboard. El número de versión sale
 siempre de `manifest.json`; aquí solo se resume qué cambió en cada tanda.
 Formato inspirado en [Keep a Changelog](https://keepachangelog.com/es-ES/).
 
+## [1.58.1] - 2026-12-29
+
+### Seguridad
+- **Los redirects ya no se siguen automáticamente** en la comprobación de
+  enlaces ni en RSS. Antes `fetch` usaba `redirect: 'follow'`: un enlace o feed
+  público podía redirigir a `localhost`/LAN y el `GET` ya se había hecho antes
+  de comprobar la URL final. Ahora se usa `mode: 'no-cors'` +
+  `redirect: 'manual'`: un 3xx llega como `opaqueredirect` sin destino legible
+  y no se sigue. En enlaces queda como no comprobable con motivo `redireccion`
+  (*Redirect (not followed)*); en RSS el feed se salta y se avisa
+  `Feed redirected: not followed for safety`. La comprobación de URL final se
+  conserva como defensa en profundidad. **Coste asumido:** los enlaces y feeds
+  que redirigen ya no se verifican automáticamente; hay que abrirlos.
+- `esDominioLocal` amplía los rangos no públicos: multicast IPv4 (`224/4`),
+  reservadas (`240/4`, incluido `255.255.255.255`), `192.0.0.0/24`, rangos de
+  documentación (`192.0.2/24`, `198.51.100/24`, `203.0.113/24`, `2001:db8::/32`),
+  `192.88.99/24`, multicast IPv6 (`ff00::/8`) y `.home.arpa`.
+- Sigue como límite conocido un nombre DNS público que resuelva a una IP
+  privada (DNS rebinding / comodines tipo `nip.io`), que no se detecta solo con
+  el hostname.
+
+### Corregido
+- La copia de ajustes con foto de fondo propia ya se puede reimportar: el tope
+  de importación sube de 1 MB a 3 MB, suficiente para la imagen máxima de
+  1,5 M de caracteres más el resto del JSON. Antes el propio export podía ser
+  rechazado al importarlo.
+- `aplicarAjustesRemotos()` ahora espera a `aplicarAjustesNormalizados()` antes
+  de bajar `sincronizandoAplicando` y guardar la marca de sync.
+- El texto de ayuda de Settings en Apariencia ya no menciona notas ni
+  etiquetas (funciones retiradas): solo apariencia, colores y búsquedas.
+
+### Pruebas
+- Nueva sección 191: rangos locales nuevos, `redirect: manual`/`mode: no-cors`
+  en enlaces y RSS, `opaqueredirect` sin leer cuerpo, motivo `redireccion`,
+  aviso de RSS, ida y vuelta de ajustes con foto de 1,2 M de caracteres, `await`
+  en la aplicación de sync y texto de Apariencia sin notas/etiquetas.
+- Suite: **188 secciones y 2425 comprobaciones**.
+
 ## [1.58.0] - 2026-12-29
 
 ### Añadido

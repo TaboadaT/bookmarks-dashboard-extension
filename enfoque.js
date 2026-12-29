@@ -487,6 +487,7 @@ async function refrescarFeedsRss(opciones = {}) {
 
     const mapa = leerEntradasRss();
     let actualizados = 0;
+    let redirigidos = 0;
     for (const urlFuente of fuentes) {
       let control = null;
       let temporizador = null;
@@ -503,6 +504,11 @@ async function refrescarFeedsRss(opciones = {}) {
       }
       try {
         const r = await fetch(urlFuente, {
+          // Los redirects no se siguen: `manual` + `no-cors` convierte un 3xx
+          // en `opaqueredirect` sin destino legible y evita que un feed público
+          // rebote a un servicio de la LAN. Un feed que redirige se salta.
+          mode: 'no-cors',
+          redirect: 'manual',
           credentials: 'omit',
           cache: 'no-store',
           // Igual que el comprobador de enlaces: no se filtra el origen
@@ -510,8 +516,12 @@ async function refrescarFeedsRss(opciones = {}) {
           referrerPolicy: 'no-referrer',
           signal: control ? control.signal : undefined,
         });
+        if (r && r.type === 'opaqueredirect') {
+          redirigidos++;
+          continue;
+        }
         if (!r || !r.ok) continue;
-        // Un feed que redirige a la red local no se lee (misma regla anti-LAN).
+        // Defensa en profundidad por si un navegador antiguo siguiera el salto.
         const finalFeed = String((r && r.url) || '');
         if (finalFeed && esFuenteRssLocal(finalFeed)) continue;
         const items = extraerTitularesRss(await leerTextoConTope(r, 1024 * 1024));
@@ -529,7 +539,11 @@ async function refrescarFeedsRss(opciones = {}) {
     pintarFeedsRss();
     anunciar(
       'copiar-live',
-      actualizados > 0 ? 'Feeds refreshed' : 'Could not refresh any feed'
+      actualizados > 0
+        ? 'Feeds refreshed'
+        : redirigidos > 0
+          ? 'Feed redirected: not followed for safety'
+          : 'Could not refresh any feed'
     );
     return actualizados > 0;
   } finally {

@@ -144,6 +144,15 @@ async function solicitarPermisoDeRed() {
  * mandar cookies) y `cache: 'no-store'` para que conteste el servidor, no la
  * copia que guardó Chrome.
  *
+ * Los redirects NO se siguen: `redirect: 'manual'` + `mode: 'no-cors'` deja
+ * una respuesta normal como `basic` (con permiso de host) pero convierte un
+ * 3xx en `opaqueredirect` sin destino legible. Antes `redirect: 'follow'`
+ * seguía el salto antes de que el código pudiera mirar la URL final, así que
+ * un enlace público podía golpear un router o un servicio de la LAN. Ahora un
+ * redirect se devuelve como `{ error: 'redireccion' }` y se queda en no
+ * comprobable; el guardia de URL final se conserva por si un navegador antiguo
+ * no respeta `manual`.
+ *
  * Devuelve siempre un objeto plano: la página entera no cabe en memoria si no
  * se pidió el cuerpo (`pedirTexto`).
  */
@@ -163,12 +172,19 @@ async function solicitarDeRed(url, opciones = {}) {
   try {
     const respuesta = await fetch(String(url), {
       method: 'GET',
+      mode: 'no-cors',
       credentials: 'omit',
       cache: 'no-store',
-      redirect: 'follow',
+      redirect: 'manual',
       referrerPolicy: 'no-referrer',
       signal: senalDeCorte || undefined,
     });
+
+    // `opaqueredirect`: el servidor contestó 3xx y el navegador no nos da el
+    // Location. No se sigue el salto (podría acabar en localhost/LAN).
+    if (respuesta && respuesta.type === 'opaqueredirect') {
+      return { error: 'redireccion' };
+    }
 
     const cabeceras = respuesta && respuesta.headers;
     const tipoContenido = String(
@@ -188,20 +204,15 @@ async function solicitarDeRed(url, opciones = {}) {
      * link-check.js y protege de una respuesta de tamaño imposible.
      */
     /*
-     * El redirect puede acabar en una dirección privada aunque la URL pedida no
-     * lo fuera: un marcador manipulado (o importado de un HTML ajeno) puede
-     * apuntar a un router de la LAN. El estado se informa, pero su HTML no se
-     * lee como si fuera una página pública.
+     * Defensa en profundidad: con `redirect: 'manual'` la URL final debería
+     * ser la pedida. Si algún navegador devolviera otra cosa que acabe en una
+     * dirección local/privada, no se lee su cuerpo ni se informa como sana.
      */
     const finalEsLocal =
       typeof esDominioLocal === 'function' &&
       typeof dominioDe === 'function' &&
       esDominioLocal(dominioDe(salida.urlFinal));
 
-    /*
-     * Un redirect que acaba en una dirección local/privada no se da por sano
-     * ni se lee su cuerpo: misma regla que con un enlace local directo.
-     */
     if (finalEsLocal) return { error: 'redireccion-local' };
 
     if (opciones.pedirTexto && /text\/html|application\/xml|text\/plain/i.test(tipoContenido)) {

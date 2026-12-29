@@ -111,6 +111,10 @@ function esDominioLocal(dominio) {
     if (ip === '::1' || ip === '::') return true;
     if (/^f[cd][0-9a-f]{2}:/.test(ip)) return true;
     if (/^fe[89ab][0-9a-f]:/.test(ip)) return true;
+    // Multicast IPv6 (ff00::/8) y el rango de documentación (2001:db8::/32):
+    // no son destinos públicos que un comprobador deba sondear.
+    if (/^ff[0-9a-f]{2}:/.test(ip)) return true;
+    if (/^2001:db8:/.test(ip)) return true;
     if (/^::ffff:/.test(ip)) {
       const v4 = ip.slice('::ffff:'.length);
       if (/^[0-9.]+$/.test(v4)) return esDominioLocal(v4);
@@ -130,24 +134,29 @@ function esDominioLocal(dominio) {
     if (host === '::1' || host === '::') return true;
     if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;
     if (/^fe[89ab][0-9a-f]:/.test(host)) return true;
+    if (/^ff[0-9a-f]{2}:/.test(host)) return true;
+    if (/^2001:db8:/.test(host)) return true;
     return false;
   }
 
   if (/^[0-9.]+$/.test(host)) {
     /*
-     * 0.0.0.0, 10/8, 127/8, link-local, 192.168/16, CGNAT (100.64/10),
-     * 172.16/12 y el 198.18/15 de los bancos de pruebas.
+     * Rangos que no son una web pública: 0/8 (este equipo), 10/8, 127/8,
+     * 169.254/16 (link-local), 172.16/12, 192.168/16, CGNAT 100.64/10,
+     * 192.0.0/24, documentación 192.0.2/24, 198.51.100/24 y 203.0.113/24,
+     * 6to4 relay 192.88.99/24, bancos de pruebas 198.18/15 y multicast o
+     * reservadas 224/4 y 240/4 (incluye el broadcast 255.255.255.255).
      */
-    return /^(0\.|10\.|127\.|169\.254\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|198\.(1[89])\.)/.test(host);
+    return /^(0\.|10\.|127\.|169\.254\.|192\.168\.|192\.0\.(?:0|2)\.|192\.88\.99\.|198\.(?:1[89]|51\.100)\.|203\.0\.113\.|22[4-9]\.|23\d\.|24\d\.|25[0-5]\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host);
   }
 
   /*
    * Los nombres ".local" son los que usan el mDNS de casa (nas.local,
-   * servidor.local) y los ".internal"/".lan"/".home" de algunas redes. Un
-   * equipo apagado deja el nombre sin resolver, que NO significa que el
-   * marcador esté roto.
+   * servidor.local), los ".internal"/".lan"/".home" de algunas redes y
+   * ".home.arpa" (dominio reservado para redes locales). Un equipo apagado
+   * deja el nombre sin resolver, que NO significa que el marcador esté roto.
    */
-  if (/\.(local|internal|lan|home)$/.test(host)) return true;
+  if (/\.(local|internal|lan|home\.arpa|home)$/.test(host)) return true;
 
   return /^[a-z0-9-]+$/.test(host); // un nombre sin puntos: red de casa
 }

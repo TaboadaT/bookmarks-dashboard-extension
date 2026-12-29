@@ -4129,11 +4129,11 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     eq(opt.method, 'GET', 'GET simple: sin metodos raros que eleven un preflight');
     eq(opt.credentials, 'omit', 'sin cookies: no hace falta la sesion del usuario para mirar un codigo de estado');
     eq(opt.cache, 'no-store', 'ni copia local: lo que interesa es lo que contesta el servidor ahora mismo');
-    eq(opt.redirect, 'follow', 'se siguen los reenvios, que es como se detectan los dominios nuevos');
+    eq(opt.redirect, 'manual', 'los reenvios no se siguen automaticamente (evita saltos a la LAN)');
+    eq(opt.mode, 'no-cors', 'con mode no-cors + host permission la respuesta normal sigue siendo basic');
     eq(opt.referrerPolicy, 'no-referrer', 'y no se manda el origen de la extension a cada sitio comprobado');
     ok(!('headers' in opt) || opt.headers === undefined,
       'sin cabeceras propias en la peticion');
-    ok(!('mode' in opt) || opt.mode === undefined, 'y sin modo de CORS raro: el mismo de siempre');
 
     const senal = opt.signal;
     ok(senal && typeof senal.aborted === 'boolean', 'la senal de corte esta puesta (la crea AbortController)');
@@ -11267,7 +11267,7 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
        !origenesPedidos169.some((o) => o.includes('192.168.1.1')),
       'y el permiso no incluye el origen de la LAN: ' + JSON.stringify(origenesPedidos169));
 
-    // S5) Importar ajustes rechaza ficheros de más de 1 MB sin leerlos.
+    // S5) Importar ajustes rechaza ficheros de más de 3 MB sin leerlos.
     const h169d = await cargar();
     h169d.doc.readyState = 'loading';
     await vm.runInContext('init()', h169d.ctx);
@@ -11276,10 +11276,10 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const importar169d = await leer(h169d.ctx, 'importarAjustesDesdeArchivo');
     const grande169d = await importar169d({
       name: 'gordo.json',
-      size: 2 * 1024 * 1024,
+      size: 4 * 1024 * 1024,
       text: async () => { leido169d = true; return '{}'; },
     });
-    eq(grande169d, false, 'un fichero de ajustes de más de 1 MB se rechaza');
+    eq(grande169d, false, 'un fichero de ajustes de más de 3 MB se rechaza');
     eq(leido169d, false, 'sin llegar a leerlo');
     ok(h169d.doc.getElementById('copiar-live').textContent.includes('too large'),
       'y se avisa de que es demasiado grande');
@@ -14830,6 +14830,136 @@ async function leer(ctx, expr) { return vm.runInContext(expr, ctx); }
     const readme190 = leer190('README.md');
     ok(readme190.includes('auditoria-accesibilidad.js') && readme190.includes('OmitirAuditoria'),
       'README documenta la auditoría de accesibilidad y su interruptor');
+  }
+
+  console.log('\n== 191. Revisión v1.58.1: redirects sin seguirlos, copia de ajustes con foto y textos ==');
+  {
+    // A) Más rangos no públicos en esDominioLocal.
+    const h191a = await cargar();
+    const local191 = (v) => leer(h191a.ctx, 'esDominioLocal(' + JSON.stringify(v) + ')');
+    ok(await local191('224.0.0.1'), 'multicast IPv4 (224/4) es local/no pública');
+    ok(await local191('240.0.0.1'), 'rango reservado 240/4 es local/no público');
+    ok(await local191('255.255.255.255'), 'el broadcast 255.255.255.255 se reconoce');
+    ok(await local191('192.0.0.8'), '192.0.0.0/24 se reconoce');
+    ok(await local191('203.0.113.5'), 'el rango de documentación 203.0.113/24 se reconoce');
+    ok(await local191('[ff02::1]'), 'multicast IPv6 ff00::/8 se reconoce');
+    ok(await local191('[2001:db8::1]'), 'el rango de documentación IPv6 2001:db8::/32 se reconoce');
+    ok(await local191('nas.home.arpa'), '.home.arpa se considera red local');
+    eq(await local191('8.8.8.8'), false, 'una IP pública sigue siendo pública');
+    eq(await local191('example.com'), false, 'un dominio público sigue siendo público');
+
+    // B) solicitarDeRed no sigue redirects y los clasifica como no comprobables.
+    const cabeceras191 = (pares) => ({ get: (n) => (n in pares ? pares[n] : null) });
+    let opciones191 = null;
+    let leidoRedirect191 = false;
+    h191a.sandbox.fetchImpl = (url, opciones) => {
+      opciones191 = opciones;
+      return Promise.resolve({
+        type: 'opaqueredirect',
+        status: 0,
+        url,
+        headers: cabeceras191({}),
+        text: async () => { leidoRedirect191 = true; return '<title>LAN</title>'; },
+      });
+    };
+    const redir191 = await leer(h191a.ctx,
+      "solicitarDeRed('https://publico191.example/x', { pedirTexto: true, temporizadorMs: 0 })");
+    eq(opciones191 && opciones191.redirect, 'manual', 'solicitarDeRed pide redirect: manual');
+    eq(opciones191 && opciones191.mode, 'no-cors', 'y mode: no-cors para ver el 3xx como opaqueredirect');
+    eq(redir191.error, 'redireccion', 'un 3xx queda como error redireccion');
+    eq(redir191.estado, undefined, 'sin estado inventado');
+    eq(leidoRedirect191, false, 'y no se lee el cuerpo del destino');
+    const clasifRedir191 = await leer(h191a.ctx,
+      "clasificarRespuesta('https://publico191.example/x', { error: 'redireccion' })");
+    eq(clasifRedir191.severidad, 'no-comprobable', 'el clasificador deja el redirect en no comprobable');
+    eq(clasifRedir191.motivo, 'redireccion', 'con motivo redireccion');
+    ok(clasifRedir191.detalle.includes('not followed'), 'y un detalle que explica que no se sigue');
+    ok((await leer(h191a.ctx, "descripcionDeMotivo('redireccion')")).includes('does not follow redirects'),
+      'la descripción del motivo explica el riesgo de la LAN');
+    eq((await leer(h191a.ctx, "etiquetaDeMotivo('redireccion')")), 'Redirect (not followed)',
+      'con etiqueta propia en la interfaz');
+
+    // C) RSS: un feed que redirige no se sigue, no se lee y se avisa.
+    const h191b = await cargar();
+    let leidoRss191 = false;
+    let opcionesRss191 = null;
+    h191b.sandbox.fetchImpl = (url, opciones) => {
+      opcionesRss191 = opciones;
+      return Promise.resolve({
+        type: 'opaqueredirect',
+        status: 0,
+        url,
+        headers: cabeceras191({}),
+        text: async () => {
+          leidoRss191 = true;
+          return '<rss><channel><item><title>No debería leerse</title><link>https://x191.test/</link></item></channel></rss>';
+        },
+      });
+    };
+    const rss191 = await leer(h191b.ctx, `(async () => {
+      guardarFuentesRss(['https://redir191.example/rss']);
+      const ok = await refrescarFeedsRss({
+        fuentes: ['https://redir191.example/rss'],
+        permisoConcedido: true,
+        temporizadorMs: 200,
+      });
+      return {
+        ok,
+        aviso: document.getElementById('copiar-live').textContent,
+        entradas: localStorage.getItem('rssEntradas') || '',
+      };
+    })()`);
+    eq(opcionesRss191 && opcionesRss191.redirect, 'manual', 'el RSS pide redirect: manual');
+    eq(opcionesRss191 && opcionesRss191.mode, 'no-cors', 'y mode: no-cors');
+    eq(rss191.ok, false, 'un feed que redirige no cuenta como actualizado');
+    eq(leidoRss191, false, 'no se lee su cuerpo');
+    ok(!rss191.entradas.includes('No debería leerse'), 'no se guardan titulares del destino');
+    eq(rss191.aviso, 'Feed redirected: not followed for safety', 'y se avisa de que no se sigue');
+
+    // D) Copia de ajustes con foto grande: exporta e importa (antes fallaba a 1 MB).
+    const h191c = await cargar();
+    h191c.doc.readyState = 'loading';
+    await vm.runInContext('init()', h191c.ctx);
+    await esperar(40);
+    eq(await leer(h191c.ctx, 'MAX_BYTES_AJUSTES'), 3 * 1024 * 1024,
+      'el tope de importación de ajustes sube a 3 MB');
+    const prefijo191 = 'data:image/png;base64,';
+    const idaVuelta191 = await leer(h191c.ctx, `(async () => {
+      const imagen = 'data:image/png;base64,' + 'A'.repeat(1200000);
+      apariencia.fondo = 'personal';
+      apariencia.imagen = imagen;
+      const copia = construirCopiaAjustes();
+      const texto = JSON.stringify(copia, null, 2);
+      const saneada = sanearCopiaAjustes(copia);
+      const importado = await importarAjustesDesdeArchivo({
+        name: 'ajustes-con-foto.json',
+        size: texto.length,
+        text: async () => texto,
+      });
+      return {
+        bytes: texto.length,
+        ok: saneada.ok,
+        importado,
+        fondo: apariencia.fondo,
+        imagen: apariencia.imagen,
+      };
+    })()`);
+    ok(idaVuelta191.bytes > 1024 * 1024,
+      'una copia con foto de 1,2 M de caracteres supera 1 MB (' + idaVuelta191.bytes + ' bytes)');
+    eq(idaVuelta191.ok, true, 'sanearCopiaAjustes acepta la copia con la foto');
+    eq(idaVuelta191.importado, true, 'importarAjustesDesdeArchivo importa esa copia sin rechazarla por tamaño');
+    eq(idaVuelta191.fondo, 'personal', 'y el fondo personal queda restaurado');
+    eq(idaVuelta191.imagen.length, prefijo191.length + 1200000,
+      'con la imagen completa conservada');
+    ok(await leer(h191c.ctx,
+      'aplicarAjustesRemotos.toString().includes("await aplicarAjustesNormalizados")'),
+      'aplicarAjustesRemotos espera a aplicarAjustesNormalizados antes de bajar el flag');
+
+    // E) El texto de Apariencia ya no menciona notas ni etiquetas.
+    const index191 = fs.readFileSync(INDEX, 'utf8');
+    ok(index191.includes('Back up appearance, folder colours and saved searches to a file') &&
+       !index191.includes('notes, tags'),
+      'el texto de copia de ajustes ya no menciona notas ni etiquetas');
   }
 
   console.log(`  ${pasos - fallos}/${pasos} comprobaciones correctas`);

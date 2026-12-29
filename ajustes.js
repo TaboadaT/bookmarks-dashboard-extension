@@ -21,8 +21,13 @@
  */
 const AJUSTES_TIPO = 'bookmarks-dashboard-ajustes';
 const AJUSTES_VERSION = 1;
-/* Tope de tamaño de un fichero de ajustes importado (un respaldo real pesa KB). */
-const MAX_BYTES_AJUSTES = 1024 * 1024;
+/*
+ * Tope de tamaño de un fichero de ajustes importado. Un respaldo normal pesa
+ * KB, pero el export incluye la foto de fondo completa (hasta 1.500.000
+ * caracteres de data URL); con 1 MB el propio export con una foto grande se
+ * rechazaba al reimportarlo. 3 MB cubre la imagen máxima más el resto del JSON.
+ */
+const MAX_BYTES_AJUSTES = 3 * 1024 * 1024;
 
 function construirCopiaAjustes() {
   const colores = {};
@@ -432,7 +437,7 @@ async function aplicarAjustesRemotos(payload) {
 
   sincronizandoAplicando = true;
   try {
-    aplicarAjustesNormalizados(resultado.ajustes);
+    await aplicarAjustesNormalizados(resultado.ajustes);
   } finally {
     sincronizandoAplicando = false;
   }

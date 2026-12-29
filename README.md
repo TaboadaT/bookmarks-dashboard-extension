@@ -174,14 +174,17 @@ es lógica pura: recibe la función de red por parámetro (`solicitar`) y devuel
 siempre objetos planos. Así el arnés simula un 404, un 500 o un vídeo borrado sin
 tocar la red real, y `app.js` es el único sitio donde hay `fetch`.
 
-**`fetch` a pelo, sin cabeceras propias.** `GET` con `credentials: 'omit'`,
-`cache: 'no-store'`, `redirect: 'follow'` y `referrerPolicy: 'no-referrer'`.
-Cualquier cabecera propia (un `User-Agent` "de navegador", un `Accept` raro)
-convierte la petición en un *preflight* CORS y el sitio se niega a contestar: la
-comprobación se volvería contra sí misma. El cuerpo **sólo se lee** si se pidió
-(`pedirTexto`) y si el `content-type` parece una página: los vídeos pesan
-gigabytes y el tope (`COMPROBACION_TOPE_TEXTO`, 200 000 caracteres) protege la
-memoria de la pestaña.
+**`fetch` a pelo, sin cabeceras propias.** `GET` con `mode: 'no-cors'`,
+`redirect: 'manual'`, `credentials: 'omit'`, `cache: 'no-store'` y
+`referrerPolicy: 'no-referrer'`. Cualquier cabecera propia (un `User-Agent` "de
+navegador", un `Accept` raro) convierte la petición en un *preflight* CORS y el
+sitio se niega a contestar: la comprobación se volvería contra sí misma. Con
+permiso de host, `no-cors` sigue devolviendo una respuesta `basic` legible para
+un 200; un 3xx se convierte en `opaqueredirect` (sin `Location`) y **no se
+sigue**. El cuerpo **sólo se lee** si se pidió (`pedirTexto`) y si el
+`content-type` parece una página: los vídeos pesan gigabytes y el tope
+(`COMPROBACION_TOPE_TEXTO`, 200 000 caracteres) protege la memoria de la
+pestaña.
 
 **El permiso de acceso web es OPCIONAL y se pide con un clic.** Igual que
 `management`: se declara en `optional_host_permissions` del manifest, **no** en
@@ -898,15 +901,23 @@ Mientras dura la pasada hay progreso (`4 / 37`). Si se corta, el aviso dice lo q
 comprobar.
 
 **Una dirección privada no se comprueba por red, ni se lee.** Un enlace a
-`localhost`, `192.168.x.x`, `[fd00::1]`, `fe80::…` o CGNAT (`100.64/10`) se queda
-en *Cannot be checked*: no se le hace **ninguna** petición (`red-local`). Antes se
-le hacía un `GET` y sólo se evitaba leer el cuerpo, así que un marcador
-manipulado o importado de un HTML ajeno podía sondear la LAN. La misma guardia se
-aplica a la URL **final** de un redirect (`solicitarDeRed`): si un enlace
-público acaba en un router interno, la respuesta no se da por sana ni se lee su
-cuerpo; queda como *no comprobable* con motivo `red-local`
-(`redireccion-local`). En RSS un redirect a la red local no se lee ni guarda
-titulares. Las pruebas 97a y 96h lo cubren.
+`localhost`, `192.168.x.x`, `[fd00::1]`, `fe80::…`, multicast/reservadas,
+rangos de documentación, `.home.arpa` o CGNAT (`100.64/10`) se queda en *Cannot
+be checked*: no se le hace **ninguna** petición (`red-local`). Antes se le hacía
+un `GET` y sólo se evitaba leer el cuerpo, así que un marcador manipulado o
+importado de un HTML ajeno podía sondear la LAN.
+
+**Los redirects no se siguen.** `solicitarDeRed` y el lector de RSS usan
+`redirect: 'manual'` + `mode: 'no-cors'`: un 3xx llega como `opaqueredirect` sin
+destino legible. No se sigue el salto, así que un enlace público no puede
+rebotar la petición a un router o servicio local (antes `redirect: 'follow'` ya
+había hecho el `GET` al destino antes de mirar la URL final). En enlaces el
+resultado queda como *no comprobable* con motivo `redireccion` (*Redirect (not
+followed)*); en RSS el feed se salta y se avisa `Feed redirected: not followed
+for safety`. Se conserva una comprobación de URL final como defensa en
+profundidad (`redireccion-local`). Coste asumido: un marcador o feed que
+redirige ya no se verifica automáticamente; hay que abrirlo. Las pruebas 96h,
+176f y 191 lo cubren.
 
 El progreso **no repinta una vez por dirección**: `alAvanzar` suena por cada URL
 distinta (hasta 3 000) y cada repintado volvía a agrupar la lista entera. Se
@@ -934,20 +945,21 @@ privilegio posible sin convertir la concesión en un diálogo con cincuenta
 nombres.
 
 **Red local y límites de la comprobación.** El filtro de direcciones locales
-(`esDominioLocal`) cubre localhost, IPv4/IPv6 privadas, CGNAT, `.local`,
-`.internal`, `.lan`, `.home` y nombres sin puntos, **también con punto final**
-(`localhost.`, `nas.local.`, que antes se colaban como dominios públicos).
-Quedan dos límites asumidos: un **nombre DNS público que resuelva a una IP
-privada** (`localtest.me`, `127.0.0.1.nip.io`) no se puede detectar sin resolver
-DNS, y un **redirect** del comprobador hace la petición antes de saber dónde
-acaba (si la URL final es local no se lee su cuerpo y el resultado queda como
-*no comprobable*, nunca sano). El cuerpo de la página se lee
-siempre en streaming con tope de 200 KB (`leerTextoConTope`), aunque falte
-`content-length` o mienta; sin streams (Chrome 105 ya los tiene) se respeta al
-menos `content-length` antes de leer. Los feeds RSS rechazan los hosts
-locales/LAN y nunca piden permiso para ellos; importar ajustes rechaza ficheros
-de más de 1 MB; y el service worker solo atiende mensajes cuyo remitente es la
-propia extensión.
+(`esDominioLocal`) cubre localhost, IPv4/IPv6 privadas, CGNAT, multicast y
+reservadas (`224/4`, `240/4`, `ff00::/8`), rangos de documentación, `.local`,
+`.internal`, `.lan`, `.home`, `.home.arpa` y nombres sin puntos, **también con
+punto final** (`localhost.`, `nas.local.`, que antes se colaban como dominios
+públicos). Los redirects ya no se siguen (ver arriba). Queda un límite asumido:
+un **nombre DNS público que resuelva a una IP privada** (`localtest.me`,
+`127.0.0.1.nip.io`) no se puede detectar solo con el hostname sin resolver DNS
+(confiar en el bloqueo de red privada del navegador es la única barrera extra).
+El cuerpo de la página se lee siempre en streaming con tope de 200 KB
+(`leerTextoConTope`), aunque falte `content-length` o mienta; sin streams
+(Chrome 105 ya los tiene) se respeta al menos `content-length` antes de leer.
+Los feeds RSS rechazan los hosts locales/LAN y nunca piden permiso para ellos;
+importar ajustes rechaza ficheros de más de 3 MB (la foto de fondo puede ocupar
+1,5 M de caracteres); y el service worker solo atiende mensajes cuyo remitente
+es la propia extensión.
 
 ### Severidades, no un "sí o no"
 
@@ -955,8 +967,8 @@ propia extensión.
 | --- | --- | --- |
 | `roto` | La respuesta dice que el elemento ya no está. | `no-encontrado` (404), `borrado` (410), `bloqueado-legal` (451), `contenido-eliminado` (lo confirma el endpoint del anfitrión), `sin-conexion` (fallo de red en un `https:`). |
 | `aviso` | Puede estar bien o estar roto: el sitio no lo aclara. | `acceso-denegado` (401/403), `error-4xx`, `servidor` (5xx), `tiempo-limite`, `pagina-de-error` (200 con título de error), `red-privada` (una dirección de casa o de la LAN que no contesta). |
-| `no-comprobable` | No hay forma de preguntarle por red. | `chrome://`, `chrome-extension://`, `file://`, `about:`, `data:`, `javascript:` y `red-local` (localhost, LAN o IPv6 privada: no se envía nada). |
-| `sano` | Contesta con un 2xx. | `sano`. El reenvío a otro dominio se cuenta en el detalle (`Now at https://…`), no como problema. |
+| `no-comprobable` | No hay forma de preguntarle por red. | `chrome://`, `chrome-extension://`, `file://`, `about:`, `data:`, `javascript:`, `red-local` (localhost, LAN o IPv6 privada: no se envía nada) y `redireccion` (el enlace redirige y no se sigue el salto). |
+| `sano` | Contesta con un 2xx. | `sano`. Un 3xx no se sigue: queda como `redireccion` no comprobable, no como sano. |
 
 Sólo lo `roto` y lo `aviso` entran en la lista de borrado, y lo `no comprobable`
 queda aparte: meterlo en el recuento haría que el número mintiera. La tabla de
@@ -1461,7 +1473,8 @@ vista, colores de carpeta y búsquedas guardadas; **Import
 settings…** lo restaura en otro equipo *saneando cada campo* con los mismos
 validadores del arranque (un fichero a mano no puede colar un tema inexistente)
 y *reemplazando* colores y búsquedas; el campo de notas de una copia antigua
-se ignora al importar. Y el
+se ignora al importar. El tope de importación es de 3 MB para que una copia con
+la foto de fondo completa (hasta 1,5 M de caracteres) quepa al reimportarla. Y el
 botón **Sync settings** activa —pidiendo el permiso `storage` en ese clic, la
 instalación sigue sin aviso de permisos— la sincronización entre equipos de
 apariencia (sin la foto), preferencias, vista y colores, vía
@@ -1838,7 +1851,7 @@ observable: DOM pintado, estado interno y llamadas a la API. Sin dependencias.
 node test\logica.test.js
 ```
 
-Al final imprime el total: hoy son **187 secciones y 2391 comprobaciones**, todas
+Al final imprime el total: hoy son **188 secciones y 2425 comprobaciones**, todas
 en verde. El arnés ejecuta `theme-init.js` **antes que `app.js`**, como en la
 página real, y `cargar({ sinTemaInit: true })` ejercita el camino de respaldo
 (qué pasa si el arranque de apariencia se bloquea: el panel sigue valiendo con
@@ -1951,7 +1964,7 @@ reintroducir:
 | El cuerpo comprobado se lee en streaming con tope | Que una página hostil con `chunked` o `content-length` mentido agote la memoria con `respuesta.text()`. |
 | RSS rechaza hosts locales y no pide su permiso | Que se pueda añadir/sondear `192.168.x.x` o `localhost` como feed saltándose la regla anti-LAN. |
 | El SW solo atiende mensajes de la propia extensión | Que cualquier emisor que alcance `onMessage` pueda recrear los menús. |
-| Importar ajustes rechaza ficheros de más de 1 MB | Que un JSON enorme elegido a mano se cargue entero en memoria con `file.text()`. |
+| Importar ajustes rechaza ficheros de más de 3 MB | Que un JSON enorme elegido a mano se cargue entero en memoria con `file.text()`. |
 | Sin enlaces públicos no se pide el comodín de red | Que una biblioteca de solo locales o vacía dispare el diálogo de «todos los sitios» sin nada que comprobar. |
 | Doble clic en «Save bookmark» sólo crea un marcador | Que dos clics seguidos, antes de que termine el primer alta, pasen ambos la comprobación de duplicado. |
 | RSS y Wayback no mandan referrer | Que el `fetch` filtre el origen `chrome-extension://` de la extensión al servidor del feed o al archivo. |
@@ -1985,7 +1998,9 @@ reintroducir:
 | El Markdown escapa `(` y `)` y los saltos; el desplegable de importación avisa del tope de 50 | Que una URL con paréntesis rompa el enlace o que se oculten carpetas sin decirlo. |
 | El fallback sin streams de `leerTextoConTope` respeta `content-length` | Que sin `getReader` se lea un cuerpo enorme cuyo tamaño ya se declaró. |
 | Las creaciones de la importación comparten un tope global de 8 | Que varias carpetas hermanas multipliquen las llamadas en vuelo (8 × nº de carpetas). |
-| Un redirect a la red local no se da por sano ni se lee (enlaces y RSS) | Que un enlace público que acaba en un router interno figure como sano, o que un feed lea y guarde titulares de la LAN. |
+| Los redirects no se siguen (enlaces y RSS) | Que un enlace público rebote con `redirect: follow` a un router interno antes de mirar la URL final, que un enlace redirigido figure como sano, o que un feed lea y guarde titulares de la LAN. |
+| Copia de ajustes con foto grande: ida y vuelta | Que el export incluya hasta 1,5 M de imagen y el import lo rechace por el tope de 1 MB; ahora el tope es 3 MB y la prueba 191 hace el viaje completo. |
+| El texto de Apariencia no menciona notas ni etiquetas retiradas | Que la ayuda de Settings vuelva a prometer funciones que ya no existen. |
 | Un fallo de carga de módulo deja aviso visible | Que un módulo que no carga deje la interfaz muda; el botón Sync arranca neutro («…») hasta que `ajustes.js` pinta el estado real y el reloj se actualiza al cambiar de minuto (no con un intervalo de 20 s). |
 | El smoke real carga la extensión en Chrome for Testing | Que la CSP real de `extension_pages`, el service worker, el Worker de importación, los cinco módulos ligeros en idle, el popup o la consola se rompan solo al cargar la extensión de verdad (el smoke local `file://` no lo ve). Chrome estable bloquea `--load-extension` desde la 137. |
 | Contraste AA de todos los temas y acentos | Que un acento claro quede ilegible sobre papel, que el texto de acento use el tono de hover o que el naranja no se lea en claro/sepia; el test 177 audita 504 combinaciones. |

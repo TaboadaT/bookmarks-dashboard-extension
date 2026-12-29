@@ -87,6 +87,12 @@ const MOTIVOS = {
     descripcion:
       'This points to your own computer or your local network; the checker does not send requests there',
   },
+  redireccion: {
+    severidad: SEVERIDAD_NO_COMPROBABLE,
+    etiqueta: 'Redirect (not followed)',
+    descripcion:
+      'This link redirects. The checker does not follow redirects automatically so a public link cannot bounce the request into your local network; open it to check where it leads',
+  },
   'no-comprobable': { severidad: SEVERIDAD_NO_COMPROBABLE, etiqueta: 'Cannot be checked' },
 };
 
@@ -486,7 +492,7 @@ function motivoDeVerificacionDeContenido(verificacion) {
  * Decide la severidad de un enlace a partir de lo que respondió su página.
  *
  * `respuesta` es lo que devolvió `solicitar`:
- *    { error: 'sin-conexion' | 'tiempo-limite' | 'sin-red', detalle }  -> fallo
+ *    { error: 'sin-conexion' | 'tiempo-limite' | 'sin-red' | 'redireccion', detalle } -> fallo o salto
  *    { estado, tipoContenido, texto, urlFinal }                       -> HTTP
  *
  * La heurística de "página de error" sólo se aplica con `texto` a la mano, que
@@ -518,6 +524,12 @@ function clasificarRespuesta(url, respuesta, opciones = {}) {
       decision.severidad = SEVERIDAD_NO_COMPROBABLE;
       decision.motivo = 'no-comprobable';
       decision.detalle = 'This browser cannot send web requests';
+      return decision;
+    }
+    if (respuesta.error === 'redireccion') {
+      decision.severidad = SEVERIDAD_NO_COMPROBABLE;
+      decision.motivo = 'redireccion';
+      decision.detalle = 'Redirected: not followed (automatic redirects are disabled for safety)';
       return decision;
     }
     /*
